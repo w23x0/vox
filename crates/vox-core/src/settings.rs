@@ -198,7 +198,39 @@ impl Settings {
     }
 }
 
-/// 全部设置。
+/// 媒体面（网络音频进出）。**缺省全关**，与 `ControlSettings` 同款 fail-closed。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetSettings {
+    pub enabled: bool,
+    pub listen: Option<String>,
+    pub peer: Option<String>,
+    pub rate_hz: u32,
+    pub jitter_ms: u32,
+    pub pad_ms: u32,
+    pub queue_ms: u32,
+    pub keepalive_ms: u32,
+    pub peer_timeout_ms: u32,
+    pub allowed_origins: Vec<String>,
+}
+
+impl Default for NetSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: None,
+            peer: None,
+            rate_hz: 16000,
+            jitter_ms: 40,
+            pad_ms: 200,
+            queue_ms: 160,
+            keepalive_ms: 1000,
+            peer_timeout_ms: 3000,
+            allowed_origins: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -218,7 +250,9 @@ pub struct Settings {
     pub ui_language: String,
     /// Agent 控制面（MCP / CLI）的开关与授权位。
     pub control: ControlSettings,
-    /// 阿里云百炼走哪个地区的接入点。老配置没有这一格，读出来是国内站（行为不变）。
+    /// 媒体面（网络音频进出）。**缺省全关**。
+    #[serde(default)]
+    pub net: NetSettings,
     pub aliyun_region: AliyunRegion,
     /// 自定义接入点（工作空间专属 `wss://…`）。空 = 按 `aliyun_region` 缺省。
     /// 环境变量 `VOX_ALIYUN_ENDPOINT` 优先级更高，但那是调试后门。
@@ -245,8 +279,9 @@ impl Default for Settings {
             subtitle: SubtitleSettings::default(),
             autostart: false,
             start_minimized: false,
-            ui_language: DEFAULT_UI_LANGUAGE.to_string(),
             control: ControlSettings::default(),
+            net: NetSettings::default(),
+            ui_language: DEFAULT_UI_LANGUAGE.to_string(),
             aliyun_region: AliyunRegion::default(),
             aliyun_endpoint: String::new(),
             network: NetworkSettings::default(),

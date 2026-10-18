@@ -356,7 +356,7 @@ Windows/macOS/Linux/Android/iOS/浏览器）—— 那次没有拉到平台清�
 | --- | --- | --- |
 | `docs/architecture/DECISIONS.md` B9 | 拿**真 key** 抓一次报文，确认 LiveTranslate 流式字段 | 要真 key |
 | `docs/architecture/DECISIONS.md` B12 / `docs/platform/WINDOW_BEHAVIOR.md` | ① 12px 大圆角真机没渲染（优先）② 最小高度锁不到 38 | 只能真机（Win） |
-| `docs/protocols/VRC_OSC_PROTOCOL.md` §5.6 | VRChat 真机抓包（文档自称"影响可见功能的待办，优先级最高"） | 要真机 + 真 VRChat |
+| `docs/protocols/VRC_OSC_PROTOCOL.md` §5.6 | VRChat 真机抓包（文档自称"影响可见功能的待办，优先级最高"）——**2026-10-17 已测到**：VRChat 侧没开 OSC 时 9000 无监听、9001 无输出，Vox 帧合法；剩下「开了之后 ChatBox 真能看到字」要人在 VRChat 里拨开关 | 要人在 VRChat 里开 OSC |
 | `docs/protocols/VRC_OSC_PROTOCOL.md` §5.1–5.5 | ChatBox 推送节奏 / 截断提示 / avatar 参数名 / 是否改写 VRC `config.json` / 是否读 VRC 反馈 | 未拍板（代码已落地，见 §7） |
 | `docs/architecture/DECISIONS.md` B13 / `docs/protocols/DISCORD_PROTOCOL.md` | Discord 按人独立：Q1 分叉 + D1 opus 解码 / D2 协议层 / D3 Bot 部署 / D4 延迟 | 六问全待答 |
 | `docs/architecture/DECISIONS.md` B3 | 「听人说话」老系统的整机环回兜底要不要做 | 未答 |
@@ -390,6 +390,9 @@ Windows/macOS/Linux/Android/iOS/浏览器）—— 那次没有拉到平台清�
   （`app/src-tauri/src/catalog_updater.rs`）。**路径 A**（整程序自动更新）仍是"以后需要时再做"。
 - **VRChat OSC**：`crates/vox-osc/` + `osc_start/osc_update/osc_stop/osc_send_chatbox/osc_set_avatar`
   命令 + `sections/Vrchat.tsx` 都已落地 —— `docs/protocols/VRC_OSC_PROTOCOL.md` §6"没动代码"已过期。
+  **2026-10-17 补**：`OscClient::listener_present()`（本地试绑目标端口：绑得上 = 没人听）成了
+  「测试发送」的前置判断——VRChat 侧 OSC 没开时 `osc_send_chatbox` 返回 `error.oscNoListener`
+  而不是假的「已发送」。本机实测与待验证项见该稿 §5.6。
 - **Linux 端 P0–P4 全部落地**（`docs/platform/LINUX.md` §0/§8），剩余见 §2 遗留项。
 - **S4-C 半双工门 + 廉价重采样档 已落地**（2026-10-11 本轮；稿子 [`docs/plans/S4-C-GATE-RESAMPLE.md`](../plans/S4-C-GATE-RESAMPLE.md)）：
   符号名 —— `gate::HalfDuplex`（`DEFAULT_TAIL_MS = 300`）、`GateConfig::half_duplex`、

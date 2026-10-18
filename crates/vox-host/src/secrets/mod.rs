@@ -78,6 +78,18 @@ impl SecretStore for UnavailableStore {
     fn clear_api_key(&self) -> PortResult<()> {
         Err(PortError::new(self.0))
     }
+
+    fn load_secret(&self, _key: &str) -> PortResult<Option<String>> {
+        Err(PortError::new(self.0))
+    }
+
+    fn store_secret(&self, _key: &str, _value: &str) -> PortResult<()> {
+        Err(PortError::new(self.0))
+    }
+
+    fn clear_secret(&self, _key: &str) -> PortResult<()> {
+        Err(PortError::new(self.0))
+    }
 }
 
 #[cfg(test)]

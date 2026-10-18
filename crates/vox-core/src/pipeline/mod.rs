@@ -100,12 +100,16 @@ pub type ResampleFactory = Box<dyn Fn(u32, u32) -> Box<dyn Resample> + Send + Sy
 /// 回声消除器工厂，参数是**采集率**。造不出来（采集率不在 `AEC_RATES` 里、分配失败）
 /// 就返回 `Err`，此时**降级为不消回声**，不让整条流水线挂掉。
 pub type AecFactory = Box<dyn Fn(u32) -> PortResult<Box<dyn Aec>> + Send + Sync>;
+/// 网络出口工厂：pipe 名 → 一个"看起来像播放汇"的东西（f32 进、网络出）。
+pub type NetOutFactory = Box<dyn Fn(&str) -> Box<dyn PlaybackSink> + Send + Sync>;
 
 /// 流水线要用的一整套平台能力。外壳启动时装好，之后只读。
 pub struct Deps {
     pub transport: TransportFactory,
     pub capture: CaptureFactory,
     pub playback: PlaybackFactory,
+    /// `None` = 这个外壳不接媒体面（桌面/Android 今天就是这样）。
+    pub net_out: Option<NetOutFactory>,
     pub denoise: DenoiseFactory,
     pub aec: AecFactory,
     pub resample: ResampleFactory,
@@ -129,7 +133,8 @@ pub(crate) struct Plan {
     pub passthrough: bool,
     /// 收到的语音往哪放。`None` = 这条会话不出声（纯文字）。
     pub playback_device: Option<Option<String>>,
-    /// 是否把同一份译音额外回放到系统默认播放设备。
+    /// 网络出口的 pipe 名（`None` = 这条腿不出网）。
+    pub net_out: Option<String>,
     pub monitor_translation: bool,
     /// 认不认 `HotUpdate`。只有"对外说话"认。
     pub hot_update: bool,
@@ -139,8 +144,6 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// 按 `SessionConfig` + **这台机器的事实**派活：先造清单（[`Composition::of`]，位为假的格子
-    /// 在这一步被关掉），再由清单推出作业单（[`Plan::from`]）。
-    ///
     /// 语言 / 音色这些已经在 `Runtime::session_config` 里按流水线定好了，这里只管把平台侧的
     /// 活儿排出来。`facts` 只影响两处：哪一格进不进清单、虚拟麦的缺省设备。
     pub(crate) fn build(config: &SessionConfig, facts: &HostFacts) -> PortResult<Self> {
@@ -168,10 +171,11 @@ impl Plan {
                 executable: executable.clone(),
                 include_tree: *include_tree,
             },
-            // 网络进 / 宿主喂进来的声音：清单先占名，实现归 S3。
-            Some(Input::NetIn { .. } | Input::HostFeed { .. }) => {
+            Some(Input::NetIn { pipe, .. }) => CaptureTarget::Net { pipe: pipe.clone() },
+            // 宿主喂进来的声音：插件宿主那一轮。
+            Some(Input::HostFeed { .. }) => {
                 return Err(PortError::new(
-                    "plan input is not implemented yet (net_in / host_feed belong to S3)",
+                    "plan input is not implemented yet (host_feed belongs to plugin-host phase)",
                 ));
             }
             None => {
@@ -194,6 +198,10 @@ impl Plan {
                 Output::Playback { role, device, .. } if *role != PlaybackRole::Monitor => {
                     Some(device.clone())
                 }
+                _ => None,
+            }),
+            net_out: composition.out.iter().find_map(|output| match output {
+                Output::NetOut { pipe, .. } => Some(pipe.clone()),
                 _ => None,
             }),
             monitor_translation: composition.out.iter().any(|output| {
@@ -713,7 +721,7 @@ struct Worker {
     capture: Option<Box<dyn CaptureSource>>,
     sink: Option<Box<dyn PlaybackSink>>,
     monitor_sink: Option<Box<dyn PlaybackSink>>,
-    /// 上行算子链：单声道 → 降噪 → 阀门 → 重采样，**装哪几节由清单说了算**
+    net_sink: Option<Box<dyn PlaybackSink>>,
     /// （`Worker::boot` 里 `Chain::build`）。`Worker` 自己不再有第二份顺序。
     chain: Chain,
     /// 链的乒乓缓冲。建链时一次性给容量，热路径只写 `len`。
@@ -773,6 +781,7 @@ impl Worker {
             capture: None,
             sink: None,
             monitor_sink: None,
+            net_sink: None,
             chain: Chain::empty(),
             scratch: ChainScratch::default(),
             last_gate_seq: None,
@@ -865,9 +874,6 @@ impl Worker {
             if self.plan.monitor_translation {
                 self.set_monitor_translation(true);
             }
-            if self.stopping() {
-                return Ok(false);
-            }
         }
 
         // 采集回调跑在音频驱动线程上，只往信箱里塞，绝不做重活。
@@ -882,6 +888,22 @@ impl Worker {
             .map_err(|err| err.at(key::CAPTURE_START_FAILED))?;
         self.capture = Some(capture);
 
+        // 网络出口（媒体面）：第二个输出汇，与主播放并列。
+        if let Some(pipe) = self.plan.net_out.clone() {
+            let factory =
+                self.deps.net_out.as_ref().ok_or_else(|| {
+                    PortError::new("这台设备没接媒体面（外壳没注入 net_out 工厂）。")
+                })?;
+            let mut sink = factory(&pipe);
+            let rate = if self.plan.passthrough {
+                format.sample_rate
+            } else {
+                OUTPUT_SAMPLE_RATE
+            };
+            sink.open(None, rate)
+                .map_err(|err| err.at(key::PLAYBACK_OPEN_FAILED))?;
+            self.net_sink = Some(sink);
+        }
         // 算子链按**清单**建：装哪几节、什么顺序、阀门建在哪个率上、降噪降级到
         // 哪一步，全由 `plan.chain_ops` 说。代码里不再有第二份"装不装"的答案。
         self.chain = Chain::build(
@@ -1251,6 +1273,21 @@ impl Worker {
                 Ok(()) => {
                     self.transport = Some(transport);
                     self.backoff.succeed();
+                    // 新连接 = 新的服务端 input buffer：`audio_start_ms`（上传时间线
+                    // 偏移）从这个 0 重新起步。不清的话，新会话的小偏移会落进旧
+                    // 时间线的旧跨度里，映出旧会话的陈旧采集墙钟——轮次起点拿着
+                    // 它去 `begin_turn`，server_vad / first_text / first_audio /
+                    // turn_complete 全按几千毫秒前的起点算虚，而且旧跨度还没老化
+                    // 出 120 s 窗口时这是一条静默错路，不落 fallback。断掉的半轮
+                    // 同理作废：turn 探针与兜底起点不带着新连接。
+                    self.upload_timeline.reset();
+                    self.turn_probe = None;
+                    self.playback_probe = None;
+                    self.fallback_speech_start = None;
+                    // 会话就绪从"这一次连接"起算（冷启动口径该值只记第一份，
+                    // 见 `LatencyTracker::set_session_ready`；这里刷新起点是为了
+                    // 首个 `session.updated` 迟到的重连，也能算对那一次就绪）。
+                    self.session_opened_at = self.now();
                     self.report(PipelineState::Ready);
                     return true;
                 }
@@ -1308,6 +1345,9 @@ impl Worker {
         for block in out.blocks() {
             if passthrough {
                 if let Some(sink) = self.sink.as_mut() {
+                    sink.push(block);
+                }
+                if let Some(sink) = self.net_sink.as_mut() {
                     sink.push(block);
                 }
             } else {
@@ -1463,6 +1503,9 @@ impl Worker {
                     sink.push(&samples);
                 }
                 if let Some(sink) = self.monitor_sink.as_mut() {
+                    sink.push(&samples);
+                }
+                if let Some(sink) = self.net_sink.as_mut() {
                     sink.push(&samples);
                 }
                 // 半双工：译音刚进播放汇 → 按"还要播多久"重新装满门的压制窗口。
@@ -1780,6 +1823,7 @@ impl Worker {
         self.transport = None;
         close_sink(&mut self.sink);
         close_sink(&mut self.monitor_sink);
+        close_sink(&mut self.net_sink);
         // 链连同它的阀、降噪器、重采样器一起丢。
         self.chain = Chain::empty();
     }
@@ -1836,6 +1880,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct MemoryStore {
         key: Mutex<Option<String>>,
+        secrets: Mutex<std::collections::BTreeMap<String, String>>,
     }
 
     impl SecretStore for MemoryStore {
@@ -1848,6 +1893,19 @@ pub(crate) mod tests {
         }
         fn clear_api_key(&self) -> PortResult<()> {
             *self.key.lock() = None;
+            Ok(())
+        }
+        fn load_secret(&self, key: &str) -> PortResult<Option<String>> {
+            Ok(self.secrets.lock().get(key).cloned())
+        }
+        fn store_secret(&self, key: &str, value: &str) -> PortResult<()> {
+            self.secrets
+                .lock()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn clear_secret(&self, key: &str) -> PortResult<()> {
+            self.secrets.lock().remove(key);
             Ok(())
         }
     }
@@ -2249,6 +2307,7 @@ pub(crate) mod tests {
                         Ok(Box::new(ProbeDenoise(Arc::clone(&builds), which)) as Box<dyn Denoise>)
                     })
                 },
+                net_out: None,
                 // 这一档的清单会装上 `Op::Aec`（`all_wired` 那档 + 缺省开的
                 // `speak.aec`），但 INV-1 只数降噪 / 重采样两节，探针不给它加一格。
                 aec: Box::new(|_rate| Ok(Box::new(AecPassThrough) as Box<dyn Aec>)),
@@ -2474,6 +2533,7 @@ pub(crate) mod tests {
                         Ok(Box::new(DenoiseHandle(Arc::clone(&dsp))) as Box<dyn Denoise>)
                     })
                 },
+                net_out: None,
                 // 回声消除：夹具里给一台**直通 + 记账**的假件。`all_wired(Windows)` 这一档的
                 // Speak 清单会装上 `Op::Aec`（`soft_aec` 位 + 缺省开的 `speak.aec`），
                 // 直通件不改样本 ⇒ 既有 16 份金样的轨迹不受它影响；三格计数由 W5 新加的
@@ -3370,6 +3430,7 @@ pub(crate) mod tests {
                 let log = Arc::clone(&log);
                 Box::new(move || Box::new(LogSink(Arc::clone(&log))) as Box<dyn PlaybackSink>)
             },
+            net_out: None,
             denoise: {
                 let dsp = Arc::clone(&dsp);
                 Box::new(move || Ok(Box::new(DenoiseHandle(Arc::clone(&dsp))) as Box<dyn Denoise>))
@@ -3542,6 +3603,7 @@ pub(crate) mod tests {
                 let bill = Arc::clone(&bill);
                 Box::new(move |_rate| Ok(Box::new(BillAec(Arc::clone(&bill))) as Box<dyn Aec>))
             },
+            net_out: None,
             resample: Box::new(|input, output| {
                 Box::new(Decimate {
                     step: (input / output).max(1) as usize,
@@ -3663,6 +3725,97 @@ pub(crate) mod tests {
         assert_eq!(
             latency.first_text.last_ms.unwrap() - latency.server_vad.last_ms.unwrap(),
             380
+        );
+        rig.engine.shutdown();
+    }
+
+    /// 重连之后，服务端的 `audio_start_ms` 要按**新会话的时间线从 0 映**。
+    /// 连接掉的那一刻，旧的 input buffer——连同它的时间线跨度——一起没了：
+    /// 不清的话，新会话报的偏移 0 会映回"开机那一刻"的采集墙钟，把本轮
+    /// 起点与 server_vad / first_text 全算虚。这条钉死的修法：
+    /// 重连成功处清上传时间线 + turn 探针 + 兜底起点（`reconnect_inner`）。
+    #[test]
+    fn after_a_reconnect_the_server_timeline_maps_from_zero() {
+        let rig = Rig::new();
+        rig.boot(Pipeline::Speak);
+        rig.wait_until(|| rig.runtime.pipeline_state(Pipeline::Speak) == PipelineState::Ready);
+        rig.drain_events();
+
+        // 老连接里灌过一块：时间线上有一段"开机那一刻"的跨度，
+        // 本地门也在那一刻开了探针。然后干等 4 秒（什么都不说）。
+        rig.feed(loud_block());
+        rig.clock.advance(4_000);
+
+        // 对端跑了，重连接回来——服务端是新会话，input buffer 一片空白。
+        rig.push_closed();
+        rig.wait_until(|| rig.wire.connects.load(Ordering::SeqCst) >= 2);
+        rig.wait_until(|| rig.runtime.pipeline_state(Pipeline::Speak) == PipelineState::Ready);
+        rig.wait_until(|| wire_is_quiet(&rig.wire));
+        rig.drain_events();
+
+        // 新会话服务端 VAD 从 0 报：修前它映回开机那一刻 → server_vad ≈ 4000。
+        rig.push_message(speech_started(0));
+        rig.wait_until(|| {
+            rig.latency_snapshot(Pipeline::Speak)
+                .and_then(|latency| latency.server_vad.last_ms)
+                .is_some()
+        });
+        let latency = rig.latency_snapshot(Pipeline::Speak).unwrap();
+        assert_eq!(
+            latency.server_vad.last_ms,
+            Some(0),
+            "新会话偏移 0 途中没有任何本地语音，轮次起点该是现在而不是 4 秒前"
+        );
+
+        // 同一轮的首字也按新起点走。
+        rig.clock.advance(380);
+        rig.push_message(text_delta("訳"));
+        rig.wait_until(|| {
+            rig.latency_snapshot(Pipeline::Speak)
+                .and_then(|latency| latency.first_text.last_ms)
+                .is_some()
+        });
+        assert_eq!(
+            rig.latency_snapshot(Pipeline::Speak)
+                .unwrap()
+                .first_text
+                .last_ms,
+            Some(380)
+        );
+        rig.engine.shutdown();
+    }
+
+    /// `session.ready` 是冷启动数：后续 `session.updated`（重连、热更新都会带）
+    /// 不许覆盖它，不然"过了 1 小时改一句语言"会把面板上的就绪时长算成 1 小时。
+    #[test]
+    fn session_ready_keeps_the_cold_start_value_across_later_session_updates() {
+        let rig = Rig::new();
+        rig.boot(Pipeline::Speak);
+        // 第一次回报就绪（服务端在握手后必发的那条）。
+        rig.push_message(r#"{"type":"session.updated","session":{}}"#);
+        rig.wait_until(|| {
+            rig.latency_snapshot(Pipeline::Speak)
+                .and_then(|latency| latency.session_ready_ms)
+                .is_some()
+        });
+        let cold_ready = rig
+            .latency_snapshot(Pipeline::Speak)
+            .unwrap()
+            .session_ready_ms
+            .unwrap();
+        rig.drain_events();
+
+        // 一小时后随口一次热更新会再等来一个 session.updated：就绪时长不许动。
+        // （快照值没变 → 账本的 dedup 不会再发事件，所以读账本槽位，不走事件流。）
+        rig.clock.advance(3_600_000);
+        rig.push_message(r#"{"type":"session.updated","session":{}}"#);
+        // 等这条消息真被处理完（收件箱清空 = 下行排空），再读账本里的实际值。
+        rig.wait_until(|| wire_is_quiet(&rig.wire));
+        let latency = rig.runtime.snapshot().speak.latency;
+        assert_eq!(
+            latency.session_ready_ms,
+            Some(cold_ready),
+            "冷启动就绪只记第一份"
         );
         rig.engine.shutdown();
     }

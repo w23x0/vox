@@ -312,6 +312,11 @@ pub trait SecretStore: Send + Sync {
     fn store_api_key(&self, key: &str) -> PortResult<()>;
     fn clear_api_key(&self) -> PortResult<()>;
 
+    // 键值式：媒体面凭据 (`net_audio.token` / `net_audio.peer_token`) 走这里。
+    fn load_secret(&self, key: &str) -> PortResult<Option<String>>;
+    fn store_secret(&self, key: &str, value: &str) -> PortResult<()>;
+    fn clear_secret(&self, key: &str) -> PortResult<()>;
+
     fn load_api_key_for(
         &self,
         _provider: crate::settings::ModelProvider,

@@ -30,6 +30,11 @@ impl SecretServiceStore {
         Entry::new(SERVICE, &user_for(provider))
             .map_err(|e| PortError::new(format!("failed to connect to the secret service: {e}")))
     }
+
+    fn secret_entry(key: &str) -> PortResult<Entry> {
+        Entry::new(SERVICE, key)
+            .map_err(|e| PortError::new(format!("failed to connect to the secret service: {e}")))
+    }
 }
 
 impl Default for SecretServiceStore {
@@ -93,6 +98,33 @@ impl SecretStore for SecretServiceStore {
 
     fn clear_api_key_for(&self, provider: ModelProvider) -> PortResult<()> {
         clear(provider)
+    }
+
+    // 键值式（媒体面凭据走这里）：与服务商密钥同一条 Secret Service 条目族，
+    // 语义一致（NoEntry 读 = None / 删 = 幂等成功）。
+    fn load_secret(&self, key: &str) -> PortResult<Option<String>> {
+        let entry = SecretServiceStore::secret_entry(key)?;
+        match entry.get_password() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(PortError::new(format!("failed to read the key: {e}"))),
+        }
+    }
+
+    fn store_secret(&self, key: &str, value: &str) -> PortResult<()> {
+        let entry = SecretServiceStore::secret_entry(key)?;
+        entry
+            .set_password(value)
+            .map_err(|e| PortError::new(format!("failed to write the key: {e}")))
+    }
+
+    fn clear_secret(&self, key: &str) -> PortResult<()> {
+        let entry = SecretServiceStore::secret_entry(key)?;
+        match entry.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(PortError::new(format!("failed to delete the key: {e}"))),
+        }
     }
 }
 

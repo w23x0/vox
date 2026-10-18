@@ -15,7 +15,7 @@
 //! 1. **上限是硬的**：事实只能在档位上限**里面**关。`off` 里出现上限之外的位 = 外壳 bug
 //!    （[`HostFacts::excess_off_bits`]），不是"新能力"——这样"谎报能力"在结构上就被封住。
 //! 2. **位为 `true` 必须有定义者**：由"真的把这条路打开的那段代码"负责（§2.5.4）。没有定义者的位
-//!    一律恒假（`net_in` / `net_out` / `file_config` / `hw_aec`，以及 4 个只占名的 provider 位）。
+//!    一律恒假（`file_config` / `hw_aec`，以及 4 个只占名的 provider 位）。
 //!    `soft_aec` 的定义者是外壳的 `host_facts()`（`docs/plans/S4-C-AEC.md` §4.3 的 B1–B4），
 //!    所以它在有判据的三档上限里、由外壳按判据报开关。
 //! 3. **芯只给 `(位, reason)`，句子不在芯里**（§2.6 R3）：文案在 `app/ui/src/i18n/*`。
@@ -292,6 +292,8 @@ pub enum UnavailableReason {
     PendingReboot,
     /// 暂时不可用（麦克风被别的程序占着）。
     Busy,
+    /// 用户/配置把这一位关了（媒体面总闸 `net.enabled=false` 这类）。
+    Disabled,
 }
 
 /// 一位的状态：开着 / 关着（关着必带 reason）。
@@ -948,6 +950,7 @@ mod tests {
                 "not_wired",
                 "pending_reboot",
                 "busy",
+                "disabled",
             ],
         );
 

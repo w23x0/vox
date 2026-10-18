@@ -198,7 +198,16 @@ pub fn osc_send_chatbox(state: State<'_>, text: String) -> Result<(), Msg> {
     match slot.as_ref() {
         // 测试发送 = 真发一条 VRChat 聊天消息（immediate=true，不弹输入框），
         // 让用户确认 OSC 链路通、VRChat 收到了。
-        Some(client) => client.chatbox(&text, true).map_err(osc_error),
+        Some(client) => {
+            // UDP 发出去从不报错，所以「对面有没有人收」只能先问端口：
+            // VRChat 的 OSC 没开时 9000 上没有任何监听者，这时要报「没人听」，
+            // 不能给用户弹一个假的「已发送」。（自动推进聊天框的 fast path 不查这一下：
+            // 那条路发失败本来就静默。）
+            if !client.listener_present() {
+                return Err(Msg::new(key::ERR_OSC_NO_LISTENER).param("port", client.port()));
+            }
+            client.chatbox(&text, true).map_err(osc_error)
+        }
         None => Err(Msg::new(key::ERR_OSC_NOT_STARTED)),
     }
 }

@@ -451,6 +451,7 @@ fn reason_id(facts: &HostFacts, bit: Capability) -> &'static str {
         Some(UnavailableReason::NotWired) => "not_wired",
         Some(UnavailableReason::PendingReboot) => "pending_reboot",
         Some(UnavailableReason::Busy) => "busy",
+        Some(UnavailableReason::Disabled) => "disabled",
     }
 }
 

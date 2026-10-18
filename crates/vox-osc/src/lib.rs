@@ -4,6 +4,10 @@
 //! OSC 收端口默认 **9000**。本模块只写库不读：发聊天框、写头像参数——
 //! 把译文写回 VRChat 聊天框。
 //!
+//! 唯一的例外是 [`OscClient::listener_present`]：它不读任何 OSC 数据，只在**本地**
+//! 试绑一下目标端口，回答「对面有没有人在听」（VRChat 没开 OSC 时没有）——UDP 发送
+//! 没有回执，这是界面能说真话的唯一凭据。
+//!
 //! 纯 `std` 实现，只依赖 `std::net::UdpSocket`，不引任何第三方依赖。
 
 // 这里原来挂着 `#![cfg(windows)]`，但整个 crate 一行 Win32 都没有：VRChat 的 OSC
@@ -82,6 +86,22 @@ impl OscClient {
     /// 头像指示灯自动点亮是否打开。
     pub fn avatar_enabled(&self) -> bool {
         self.avatar_enabled
+    }
+
+    /// 目标端口（VRChat 的 OSC 收端口，建时定死）。
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// 目标端口上有没有程序在监听——VRChat 没开 OSC 时是「没有」。
+    ///
+    /// 办法是把目标端口**绑一下**：绑得上 = 没人听（UDP 端口被占用时再绑会
+    /// `EADDRINUSE`，绑不上 = 有人在听），问完立刻放手，不占端口。
+    ///
+    /// 存在的理由：UDP 是「发出去就算成功」，没有回执——对面没人收时发送照样返回
+    /// `Ok`。界面上的「测试发送」只有先问这一句，才不会把「已发送」当成功说给用户。
+    pub fn listener_present(&self) -> bool {
+        UdpSocket::bind((Ipv4Addr::LOCALHOST, self.port)).is_err()
     }
 
     /// 发一条任意 OSC 消息（address + 参数列表）到目标端口。
@@ -188,6 +208,19 @@ mod tests {
         // 总长 28，对齐 4。
         assert_eq!(frame.len(), 28);
         assert_eq!(frame.len() % 4, 0);
+    }
+
+    /// 监听探针两个极性都准：端口上真有监听者时报「有」，松手后报「没有」。
+    /// 探针问错方向（比如判反）会让「测试发送」把没人收的包报成已送达。
+    #[test]
+    fn listener_probe_reports_bound_then_free_port() {
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("绑一个临时端口");
+        let port = listener.local_addr().expect("取本地地址").port();
+        let client = OscClient::new(port).expect("建客户端");
+
+        assert!(client.listener_present(), "端口正被这个测试自己听着");
+        drop(listener);
+        assert!(!client.listener_present(), "松手后端口上没人听");
     }
 
     /// 一个纯 bool 帧（头像参数开）。

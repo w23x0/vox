@@ -70,6 +70,9 @@ impl HostPorts {
             transport,
             capture: self.capture,
             playback: self.playback,
+            // 媒体面出口工厂：S3 后半把它接进无屏档装配时由外壳注入；
+            // 面前一律 `None`（`Plan.net_out` 有的话由 Worker 如实报"没接线"）。
+            net_out: None,
             denoise: vox_dsp::ports::denoise_factory(),
             // 回声消除与降噪一样来自 `vox-dsp`（`sonora-aec3` 的那一层在那边），
             // 入口对它没有发言权。

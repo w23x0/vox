@@ -877,6 +877,7 @@ mod tests {
             transport: Box::new(|| -> Box<dyn Transport> { unreachable!("链不碰传输层") }),
             capture: Box::new(|| -> Box<dyn CaptureSource> { unreachable!("链不碰采集层") }),
             playback: Box::new(|| -> Box<dyn PlaybackSink> { unreachable!("链不碰播放层") }),
+            net_out: None,
             denoise: Box::new(move || {
                 if fail_denoise {
                     return Err(PortError::new("降噪模型加载失败"));

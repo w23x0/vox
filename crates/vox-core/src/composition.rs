@@ -1171,10 +1171,14 @@ mod tests {
                 block_ms: crate::pipeline::INPUT_BLOCK_MS
             }]
         );
-        // 端点今天**跑不起来**：`net_in` / `net_out` 还没有定义者（S3）。
-        assert!(
-            Plan::from(&endpoint).is_err(),
-            "网络进/网络出还没实现，不许被装成今天的作业单"
+        // 端点（无屏档）走媒体面：`net_in` 自 S3 后半起有了定义者（`CaptureTarget::Net` +
+        // `vox-net` 媒体面的监听侧采集源），端点清单能派作业单了。
+        let plan = Plan::from(&endpoint).expect("端点清单必须能派作业单");
+        assert_eq!(
+            plan.target,
+            crate::ports::CaptureTarget::Net {
+                pipe: "default".to_string()
+            }
         );
     }
 

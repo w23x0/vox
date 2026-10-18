@@ -123,6 +123,27 @@ impl SecretStore for SecretFile {
     fn clear_api_key_for(&self, provider: ModelProvider) -> PortResult<()> {
         self.clear(provider)
     }
+
+    // 键值式（媒体面凭据 `net_audio.token` / `net_audio.peer_token` 走这里）：
+    // 与服务商密钥同一个明文文件、同一套读写语义（store 落 key-value；
+    // clear 幂等——没有就不写盘。明文提示由 stored_keys 统一照旧管）。
+    fn load_secret(&self, key: &str) -> PortResult<Option<String>> {
+        Ok(read_file(&self.path)?.remove(key))
+    }
+
+    fn store_secret(&self, key: &str, value: &str) -> PortResult<()> {
+        let mut keys = read_file(&self.path)?;
+        keys.insert(key.to_string(), value.trim().to_string());
+        write_file(&self.path, &keys)
+    }
+
+    fn clear_secret(&self, key: &str) -> PortResult<()> {
+        let mut keys = read_file(&self.path)?;
+        if keys.remove(key).is_none() {
+            return Ok(());
+        }
+        write_file(&self.path, &keys)
+    }
 }
 
 /// 读密钥文件。**文件不在 = 还没配过**（不是错误）；读得出来但不是我们要的形状 = 报错

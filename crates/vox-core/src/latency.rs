@@ -21,7 +21,9 @@ pub struct MetricSummary {
 pub struct LatencySnapshot {
     /// TCP/TLS/WebSocket + session.update 发出的冷启动时间。
     pub connect_ms: Option<u64>,
-    /// 从开始连接到收到 session.updated 的时间。
+    /// 从开始连接到收到 session.updated 的时间。只记冷启动那一次：
+    /// 重连与热更新也会带 `session.updated`，但那就不叫冷启动了——
+    /// 实时面板契约是这两个冷启动数启动后不再变（`Latency.tsx` 头注）。
     pub session_ready_ms: Option<u64>,
     pub input_queue: MetricSummary,
     pub upload_send: MetricSummary,
@@ -97,7 +99,11 @@ impl LatencyTracker {
     }
 
     pub(crate) fn set_session_ready(&mut self, value: u64) {
-        self.session_ready_ms = Some(value);
+        // 只记**第一份**。重连、热更新过几小时后的 `session.updated` 若覆盖进来，
+        // 面板上的"冷启动就绪"会变成 `now − 开机时刻`（几分钟/几小时的虚值）。
+        if self.session_ready_ms.is_none() {
+            self.session_ready_ms = Some(value);
+        }
     }
 
     pub(crate) fn input_queue(&mut self, value: u64) {

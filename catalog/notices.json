@@ -281,6 +281,11 @@
       "en": "OSC error",
       "ja": "OSC エラー"
     },
+    "error.oscNoListener": {
+      "zh": "端口 {port} 上没有程序在听——VRChat 的 OSC 没开，或者端口填错了",
+      "en": "Nothing is listening on port {port} — VRChat's OSC is off, or the port is wrong",
+      "ja": "ポート {port} を待ち受けているプログラムがありません——VRChat の OSC がオフか、ポート番号が違います"
+    },
     "error.netTestTask": {
       "zh": "测速任务失败",
       "en": "The speed test task failed",

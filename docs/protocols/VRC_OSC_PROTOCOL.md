@@ -3,6 +3,8 @@
 > **状态：探索性方案文档，不是任何拍板结果。**
 > **代码已落地（2026-09-21）**：`crates/vox-osc/` + `osc_start` / `osc_update` / `osc_stop` /
 > `osc_send_chatbox` / `osc_set_avatar` 五个命令 + `app/ui/src/sections/Vrchat.tsx` 已在。
+> **2026-10-17 补**：本机真机实测（§5.6）——VRChat 侧 OSC 关着时 `127.0.0.1:9000` **没有任何监听者**，
+> UDP 发出去就掉地上；`OscClient::listener_present()` 现在给「测试发送」兜底说实话。
 > 但**方案本身仍未拍板**，下方 §5 的决策点与 §6「预想，没动代码」的措辞已过期 ——
 > 现状以 [`docs/architecture/DIRECTIONS.md`](../architecture/DIRECTIONS.md) §7 为准。
 > 本文把「在 VRChat 里，用 VRChat 官方 **OSC（OpenSoundControl）** 协议，把 Vox 的
@@ -145,6 +147,26 @@
 > OSC 到底收不收得到、friendlyName 白名单怎么走，**静态文档答不了**，要真机：
 > VRChat 开着、OSC 开、然后本机发一条 ChatBox 抓包看 VRC 收不收。这条是**影响可见功能**
 > 的待办，优先级最高（对照 `docs/architecture/DECISIONS.md` B9 的「真 key 抓一次报文」）。
+
+**2026-10-17 本机实测（Linux + Proton，VRChat 运行中、账号设置里 `OSC enabled: True`）：**
+
+| 测什么 | 怎么测 | 结果 |
+| --- | --- | --- |
+| VRChat 的 OSC 收端口在不在听 | 连 UDP `127.0.0.1:9000` 发一字节 | **`ECONNREFUSED`——9000 上没有任何监听者** |
+| VRChat 的 OSC 发端口 | 绑 `127.0.0.1:9001` 收 12 s | **0 个包**（OSC 真开着时本地玩家参数会持续推） |
+| 端口占用实况 | `/proc/net/udp`、`ss -lunp` | 9000 / 9001 都没有套接字；Vox 的 OSC 客户端绑的是 `127.0.0.1:0` 的随机口 |
+| Vox 侧的帧 | 本机 `OscClient::chatbox("Vox test message", true)` 抓字节 | `/chatbox/input\0\0` + `,sT\0` + `Vox test message\0\0\0\0`，40 字节、4 对齐——OSC 1.0 合法帧 |
+
+**结论**：帧是对的，链路的断点在 **VRChat 那侧的 OSC 开关没开**（关着时 9000 上根本没人听，
+包出了 Vox 就掉在地上）。VRChat 里开 OSC 的位置：**Action Menu → OSC → Enabled**
+（<https://docs.vrchat.com/docs/osc-overview>）。**「开了之后 ChatBox 里真能看到字」这一条仍未验证**——
+要有人在 VRChat 里把开关拨开、再点一次 Vox 的「测试发送」。
+
+**据此补的一条代码**（2026-10-17，`vox-osc` + `commands.rs`）：UDP 发出去从不报错，所以
+「测试发送」从前会对着空端口弹「已发送」。现在 `OscClient::listener_present()` 先在本地试绑
+目标端口（**绑得上 = 没人听**），没人听就返回 `error.oscNoListener`（文案带端口号，三语在
+`catalog/notices.json`）。自动推进聊天框的那条 fast path **不查**这一下——那边发失败本来就静默，
+不许多一次系统调用换一条可能出错的判断。
 
 ---
 
