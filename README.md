@@ -13,7 +13,10 @@ Built with **Tauri 2 + React 19 + Rust**. The UI handles config and status; audi
 
 ## Scope
 
-- **Windows**: process loopback ("Listen in") needs **Win11 / Server 2022 (build 20348+)**.
+- **Windows**: per-program loopback ("Listen in") needs **Win11 / Server 2022 (build 20348+)**.
+  On older builds the program picker grays out with an explanation, and a
+  whole-device-loopback fallback (capture everything on the default output; **headphones
+  required** — otherwise your own translated speech gets re-translated) is one checkbox away.
 - **Linux**: **PipeWire** required (default on mainstream distros). "Listen in" captures the chosen program's own streams via PipeWire; the virtual microphone is a PipeWire sink (nothing to install). The overlay runs through XWayland on Wayland sessions so it can position itself and stay on top; global hotkeys are read from `/dev/input` (evdev). Non-PipeWire audio stacks are not supported.
 - Providers — **Alibaba Cloud Bailian**, **Google Gemini**, **OpenAI Realtime** — selectable per pipeline, each with one fixed realtime translation model.
 - "Listen in" translates into the language you pick (Chinese by default); the source language is auto-detected or set manually.

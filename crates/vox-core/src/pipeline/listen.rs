@@ -46,6 +46,15 @@ pub(crate) fn composition(
         }
     }
     if inputs.is_empty() {
+        // 整机环回兜底（B2）：进程环回做不到（位关）而用户勾了「改用整机环回」→
+        // 抓默认输出上的全部声音。勾了它连目标程序都不用选（整机没有"目标"）。
+        if bits.contains(Capability::SystemTap) && config.system_loopback {
+            inputs.push(Input::WholeDeviceLoopback {
+                block_ms: INPUT_BLOCK_MS,
+            });
+        }
+    }
+    if inputs.is_empty() {
         // 没选程序也没配媒体面，就没法抓环回。账本在 `start()` 里已经挡了一道，这里是兜底。
         let target = config.loopback_target.as_ref().ok_or_else(|| {
             PortError::user(
@@ -191,6 +200,33 @@ mod tests {
                 block_ms: INPUT_BLOCK_MS,
             }],
             "输入走媒体面"
+        );
+    }
+
+    #[test]
+    fn listen_falls_back_to_whole_device_loopback_when_picked() {
+        // B2：进程环回做不到（位关）而用户勾了「改用整机环回」→ 输入 = 整机环回，
+        // 且连目标程序都不用选（整机没有"目标"）。
+        use crate::capability::UnavailableReason;
+        use crate::composition::HostKind;
+        // LinuxHeadless 的上限没有 program_tap / system_tap？——整机环回只进 Windows 上限。
+        let facts = HostFacts::all_wired(HostKind::Windows);
+        // all_wired(Windows) 会把 program_tap 也打开，所以这里把目标撤掉并把位关掉：
+        // 直接造一份只有 system_tap 开的事实。
+        let mut facts = facts;
+        facts
+            .off
+            .insert(Capability::ProgramTap, UnavailableReason::Unsupported);
+        let mut config = listen_config();
+        config.loopback_target = None;
+        config.system_loopback = true;
+        let composition = super::composition(&config, &facts).expect("勾了兜底就该能派活");
+        assert_eq!(
+            composition.r#in,
+            vec![Input::WholeDeviceLoopback {
+                block_ms: INPUT_BLOCK_MS,
+            }],
+            "输入 = 整机环回"
         );
     }
 

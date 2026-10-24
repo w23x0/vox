@@ -89,6 +89,9 @@ impl CaptureSource for WinCapture {
                 },
                 format!("process loopback capture of {executable}"),
             ),
+            // 整机环回（B2 兜底）：默认输出设备上的全部声音。**会把自己的译文一起抓回来**，
+            // "必须戴耳机"的提醒在设置页（DECISIONS B2），不是采集层的事。
+            CaptureTarget::WholeDeviceLoopback => (Plan::Endpoint(None), "whole-device loopback capture".to_string()),
             // 网络采集目标（媒体面）不归 WASAPI 这条路：它由 `vox-net` 的监听侧实现。
             CaptureTarget::Net { .. } => {
                 return Err(PortError::new(
@@ -163,6 +166,7 @@ impl CaptureSource for EndpointLoopbackCapture {
         let device = match target {
             CaptureTarget::Microphone(name) => name.clone(),
             CaptureTarget::ProcessLoopback { .. } => None,
+            CaptureTarget::WholeDeviceLoopback => None,
             // 整机环回也是设备采集：网络源不归这条路。
             CaptureTarget::Net { .. } => {
                 return Err(PortError::new(

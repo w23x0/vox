@@ -93,10 +93,16 @@ pub enum Capability {
     /// 它在 `Windows` / `LinuxDesktop` / `LinuxHeadless` 三档的 [`host_ceiling`] 里，
     /// 外壳按判据决定报不报 `off`（今天三档的外壳都报 `not_wired`：工厂那条路还没接上）。
     SoftAec = 20,
+    /// 整机环回（B2 兜底）：抓**默认输出设备**上的全部声音——进程环回做不到的老
+    /// Windows（build < 20348）上「听人说话」的退路。定义者与 `mic` 同款：装配期没有
+    /// 否定证据就报开（这段路只在 Windows 构建里编了），起流那一刻才知道有没有声音可抓。
+    ///
+    /// **它不进 Linux 两档的上限**：PipeWire 的整机监听是另一条路，B2 只拍板了 Windows。
+    SystemTap = 21,
 }
 
 impl Capability {
-    /// 全部 21 个位。顺序 = 位图下标顺序（= 判别式顺序）。
+    /// 全部 22 个位。顺序 = 位图下标顺序（= 判别式顺序）。
     pub const ALL: &'static [Capability] = &[
         Self::Mic,
         Self::ProgramTap,
@@ -119,6 +125,7 @@ impl Capability {
         Self::SourceTranscript,
         Self::HwAec,
         Self::SoftAec,
+        Self::SystemTap,
     ];
 
     /// 宿主 / 设备位：查 [`host_ceiling`] 与 `HostFacts` 的那几位。
@@ -136,6 +143,7 @@ impl Capability {
         Self::FileConfig,
         Self::HwAec,
         Self::SoftAec,
+        Self::SystemTap,
     ];
 
     /// provider 位：查 `catalog::supports` 的那几位。
@@ -182,6 +190,7 @@ impl Capability {
             Self::BackgroundService => "background_service",
             Self::VrCaptions => "vr_captions",
             Self::NetIn => "net_in",
+            Self::SystemTap => "system_tap",
             Self::NetOut => "net_out",
             Self::FileConfig => "file_config",
             Self::VoiceSelection => "voice_selection",
@@ -439,6 +448,10 @@ pub fn host_ceiling(host: HostKind) -> CapabilitySet {
             Capability::VrCaptions,
             // 软件 AEC 是芯 + DSP 的活，与平台音频后端无关（S4-C-AEC §4.3）。
             Capability::SoftAec,
+            // 整机环回（B2 兜底）：进程环回做不到的老 Windows 上「听人说话」的退路。
+            // 这个构建编了这条路，位按开报；**必须戴耳机**的提醒是产品语义（DECISIONS B2），
+            // 不是能力位的事。
+            Capability::SystemTap,
         ]),
         HostKind::LinuxDesktop => CapabilitySet::of(&[
             Capability::Mic,
@@ -600,7 +613,7 @@ mod tests {
                 "{bit:?} 的 id 与 serde 名字漂了"
             );
         }
-        assert_eq!(Capability::ALL.len(), 21);
+        assert_eq!(Capability::ALL.len(), 22);
     }
 
     #[test]

@@ -144,6 +144,9 @@ pub enum Input {
     },
     /// 网络声音进（端点用）。**[S3 目标，现状未实现]**
     NetIn { pipe: String, block_ms: u32 },
+    /// 整机环回（B2 兜底）：抓默认输出上的全部声音。进程环回做不到的老 Windows
+    /// 上「听人说话」的退路。
+    WholeDeviceLoopback { block_ms: u32 },
     /// 宿主喂进来的声音（插件 / 网页用）。**[目标，现状未实现]**
     HostFeed { pipe: String, block_ms: u32 },
 }
@@ -154,6 +157,7 @@ impl Input {
             Self::Mic { .. } => "mic",
             Self::ProcessLoopback { .. } => "process_loopback",
             Self::NetIn { .. } => "net_in",
+            Self::WholeDeviceLoopback { .. } => "whole_device_loopback",
             Self::HostFeed { .. } => "host_feed",
         }
     }
@@ -163,6 +167,7 @@ impl Input {
         match self {
             Self::Mic { .. } => Some(Capability::Mic),
             Self::ProcessLoopback { .. } => Some(Capability::ProgramTap),
+            Self::WholeDeviceLoopback { .. } => Some(Capability::SystemTap),
             Self::NetIn { .. } => Some(Capability::NetIn),
             // 宿主自己给的声音，永远可用。
             Self::HostFeed { .. } => None,
@@ -749,7 +754,13 @@ mod tests {
         for (definition, kinds) in [
             (
                 "Input",
-                vec!["mic", "process_loopback", "net_in", "host_feed"],
+                vec![
+                    "mic",
+                    "process_loopback",
+                    "net_in",
+                    "whole_device_loopback",
+                    "host_feed",
+                ],
             ),
             ("Op", vec!["mono", "denoise", "aec", "gate", "resample"]),
             (

@@ -79,10 +79,11 @@ export interface Notice {
 /** 宿主档位（内核 `HostKind`）。四档**并列**，界面只拿它显示，**不许**按它分支降级。 */
 export type HostTier = "windows" | "linux_desktop" | "android" | "linux_headless";
 
-/** 宿主 / 设备位（内核 `Capability::HOST`，13 个）。名字与内核一字不差（`Capability::id()`）。 */
+/** 宿主 / 设备位（内核 `Capability::HOST`，14 个）。名字与内核一字不差（`Capability::id()`）。 */
 export type HostCapability =
   | "mic"
   | "program_tap"
+  | "system_tap"
   | "virtual_mic"
   | "captions"
   | "global_hotkey"

@@ -97,6 +97,9 @@ const zh = {
     appNotRunningSuffix: "（未运行）",
     blockedNoApiKey: "请先配置 {provider} API 密钥",
     blockedSelectApp: "请先选择监听程序",
+    systemLoopback: "改用整机环回（抓全部声音）",
+    systemLoopbackWarning:
+      "必须戴耳机：整机环回会把你自己的译文语音也抓回来翻译一遍，戴耳机才不会形成回环。",
     micNotConnected: "麦克风未连接",
     micNotFound: "未发现麦克风",
     appNoAudioFound: "未发现音频程序",
@@ -514,6 +517,7 @@ const zh = {
     bit: {
       mic: "麦克风采集",
       programTap: "抓程序声音",
+      systemTap: "整机环回（兜底）",
       virtualMic: "虚拟麦克风",
       captions: "字幕",
       globalHotkey: "全局热键",

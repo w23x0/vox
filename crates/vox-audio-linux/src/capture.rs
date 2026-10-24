@@ -238,6 +238,9 @@ fn resolve_plan(target: &CaptureTarget) -> PortResult<Plan> {
             })
         }
         // 网络采集目标（媒体面）不归 PipeWire 这条路：它由 `vox-net` 的监听侧实现。
+        CaptureTarget::WholeDeviceLoopback => Err(PortError::new(
+            "whole-device loopback is a Windows fallback (B2) and is not a PipeWire capture target",
+        )),
         CaptureTarget::Net { .. } => Err(PortError::new(
             "network audio is not a PipeWire capture target (it is served by the vox-net media plane)",
         )),

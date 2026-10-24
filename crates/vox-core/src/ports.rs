@@ -105,6 +105,10 @@ pub enum CaptureTarget {
         executable: String,
         include_tree: bool,
     },
+    /// 整机环回（B2 兜底）：抓**默认输出设备**上的全部声音。进程环回做不到的老
+    /// Windows 上「听人说话」的退路；**会把自己的译文一起抓回来**——"必须戴耳机"
+    /// 的提醒在设置页（DECISIONS B2），不在这里。
+    WholeDeviceLoopback,
     /// 网络对端（媒体面）。`pipe` 是清单里那个逻辑名（v1 只有 `"default"`）。
     ///
     /// 实现方不属于任何平台采集 crate：它是 `vox-net` 媒体面监听侧的采集源

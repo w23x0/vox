@@ -142,6 +142,10 @@ fn resolve_plan(target: &CaptureTarget) -> PortResult<Plan> {
             "ALSA cannot capture a single program's sound (it does not track who is playing); \
              use the PipeWire backend for per-program capture",
         )),
+        // 整机环回（B2 兜底）是 Windows 那条路的退路，不归 ALSA 采集实现：报错，不当默认设备。
+        CaptureTarget::WholeDeviceLoopback => Err(PortError::new(
+            "whole-device loopback is a Windows fallback (B2) and is not an ALSA capture target",
+        )),
         // 网络采集目标（媒体面）不归设备采集实现：它是 `vox-net` 的监听侧。
         // 遇到它必须报错，**不许当成默认设备**——那是静默换源。
         CaptureTarget::Net { .. } => Err(PortError::new(

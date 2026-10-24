@@ -164,11 +164,21 @@ export function PipelineCard({ pipeline }: { pipeline: HomePipeline }) {
   const running = state?.running ?? false;
   const failed = state?.state === "failed";
 
+  /**
+   * 整机环回兜底（B2）：这台设备抓不了单个程序（`program_tap` 为假）而位可用、用户勾了
+   * 「改用整机环回」→「听人说话」改抓默认输出的全部声音，目标程序就不再必填。
+   */
+  const systemFallbackOn =
+    pipeline === "listen" &&
+    listen.system_loopback &&
+    hostBit(snapshot, "system_tap")?.enabled === true;
+
   /** 开不了的原因。null 表示能开。 */
   const blocked = ((): string | null => {
     if (!snapshot) return t("pipeline.stateLoading");
     // 抓程序这一位为假：说清"这台设备做不到"（R9），这句就是下面那一行说明。
-    if (tapNote) return tapNote;
+    // 整机环回兜底勾上了就不再挡——那是用户明确选的替代路（B2）。
+    if (tapNote && !systemFallbackOn) return tapNote;
     // 对外说话关掉「翻译」= 直通原声，不走云端，也就不需要 API 密钥。
     const needsKey = pipeline === "listen" || speak.translate;
     if (needsKey && !snapshot.api_keys[activeProvider]) {
@@ -176,7 +186,9 @@ export function PipelineCard({ pipeline }: { pipeline: HomePipeline }) {
         provider: catalog.providerLabel(activeProvider, uiLang),
       });
     }
-    if (pipeline === "listen" && !target) return t("pipeline.blockedSelectApp");
+    if (pipeline === "listen" && !target && !systemFallbackOn) {
+      return t("pipeline.blockedSelectApp");
+    }
     return null;
   })();
 
@@ -472,8 +484,27 @@ export function PipelineCard({ pipeline }: { pipeline: HomePipeline }) {
             )}
           </>
         ) : tapNote ? (
-          /* 位为假：选择器 / 子进程开关 / 重扫按钮整块不渲染，只留这一句说明（R1/R9）。 */
-          <CapabilityNote bit="program_tap" />
+          /* 位为假：选择器 / 子进程开关 / 重扫按钮整块不渲染，只留这一句说明（R1/R9）。
+             整机环回兜底（B2）：这台构建做得到（位为真）就给一个复选框当替代路，
+             并把「必须戴耳机」钉在旁边——勾了它译文会被自己再翻译一遍。 */
+          <>
+            <CapabilityNote bit="program_tap" />
+            {hostBit(snapshot, "system_tap")?.enabled === true ? (
+              <>
+                <div className="toggle-line">
+                  <span>{t("pipeline.systemLoopback")}</span>
+                  <Toggle
+                    checked={listen.system_loopback}
+                    label={t("pipeline.systemLoopback")}
+                    onChange={(system_loopback) => patch({ listen: { system_loopback } })}
+                  />
+                </div>
+                {listen.system_loopback ? (
+                  <div className="hint hint-warn">{t("pipeline.systemLoopbackWarning")}</div>
+                ) : null}
+              </>
+            ) : null}
+          </>
         ) : (
           <>
             <label className="stat-label" htmlFor="dd-home-listen-target">

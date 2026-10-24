@@ -121,6 +121,15 @@ ONNX Runtime 或 tract + 外挂几十 MB 权重。
 
 ### B2. 「听人说话」实际上只支持 Win11——怎么跟用户讲
 
+> **2026-10-24 拍板 + 落地**：方案 a。整机环回兜底**做**——`settings.listen.system_loopback`
+> （默认关）+ 新能力位 `SystemTap`（Windows 上限）+ `Input::WholeDeviceLoopback` →
+> `CaptureTarget::WholeDeviceLoopback` → 采集层现成的 `EndpointLoopbackCapture`（`Plan::Endpoint`）。
+> UI：`program_tap` 为假时原说明下方给「改用整机环回（抓全部声音）」复选框 + **必须戴耳机**的
+> 写死提醒（`pipeline.systemLoopbackWarning`，三语）；勾上后"没选程序"不再挡开工。
+> 交叉检查（`cargo check --target x86_64-pc-windows-gnu`）顺带抓出并补上了 DPAPI 后端
+> 漏掉的键值式三方法（`vox-host/src/secrets/dpapi.rs::path_for_key`）。
+> 以下原文保留作留痕。
+
 **背景**
 「听人说话」靠 WASAPI **进程环回**（`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`），
 这个 API 要求系统 **build ≥ 20348**。而零售版 Win10 22H2 的 build 是 **19045**。

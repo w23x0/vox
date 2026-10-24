@@ -650,7 +650,13 @@ fn the_composition_cell_is_generated_from_the_manifest_type() {
     for (definition, kinds) in [
         (
             "Input",
-            vec!["mic", "process_loopback", "net_in", "host_feed"],
+            vec![
+                "mic",
+                "process_loopback",
+                "net_in",
+                "whole_device_loopback",
+                "host_feed",
+            ],
         ),
         ("Op", vec!["mono", "denoise", "aec", "gate", "resample"]),
         (

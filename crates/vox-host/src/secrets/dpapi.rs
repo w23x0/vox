@@ -51,6 +51,32 @@ impl DpapiSecretStore {
                 .with_file_name(format!("{stem}-{}.{extension}", provider.as_id()))
         }
     }
+
+    /// 键值式凭据（媒体面的 `net_audio.token` 等，S3 稿 §2.5.3）的落盘位置：
+    /// **每个键一个文件**，`{stem}-kv-{键名}.{ext}`，与服务商那份同一套 DPAPI 规则。
+    /// 键名是我们自己的常量（不含路径分隔符）；非字母数字的字符换成下划线。
+    fn path_for_key(&self, key: &str) -> PortResult<PathBuf> {
+        if key.is_empty() {
+            return Err(PortError::new("secret key must not be empty"));
+        }
+        let safe: String = key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let stem = self
+            .path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("secret");
+        let extension = self
+            .path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("bin");
+        Ok(self
+            .path
+            .with_file_name(format!("{stem}-kv-{safe}.{extension}")))
+    }
 }
 
 impl SecretStore for DpapiSecretStore {
@@ -123,19 +149,31 @@ impl SecretStore for DpapiSecretStore {
     }
 
     fn load_api_key_for(&self, provider: ModelProvider) -> PortResult<Option<String>> {
-        load_secret(&self.path_for(provider))
+        read_encrypted(&self.path_for(provider))
     }
 
     fn store_api_key_for(&self, provider: ModelProvider, key: &str) -> PortResult<()> {
-        store_secret(&self.path_for(provider), key)
+        write_encrypted(&self.path_for(provider), key)
     }
 
     fn clear_api_key_for(&self, provider: ModelProvider) -> PortResult<()> {
-        clear_secret(&self.path_for(provider))
+        remove_encrypted(&self.path_for(provider))
+    }
+
+    fn load_secret(&self, key: &str) -> PortResult<Option<String>> {
+        read_encrypted(&self.path_for_key(key)?)
+    }
+
+    fn store_secret(&self, key: &str, value: &str) -> PortResult<()> {
+        write_encrypted(&self.path_for_key(key)?, value)
+    }
+
+    fn clear_secret(&self, key: &str) -> PortResult<()> {
+        remove_encrypted(&self.path_for_key(key)?)
     }
 }
 
-fn store_secret(path: &PathBuf, key: &str) -> PortResult<()> {
+fn write_encrypted(path: &PathBuf, key: &str) -> PortResult<()> {
     let ciphertext = dpapi_protect(key.as_bytes())?;
     let tmp_path = path.with_extension("tmp");
     if let Some(parent) = tmp_path.parent() {
@@ -149,7 +187,7 @@ fn store_secret(path: &PathBuf, key: &str) -> PortResult<()> {
     Ok(())
 }
 
-fn load_secret(path: &PathBuf) -> PortResult<Option<String>> {
+fn read_encrypted(path: &PathBuf) -> PortResult<Option<String>> {
     let ciphertext = match fs::read(path) {
         Ok(data) => data,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -172,7 +210,7 @@ fn load_secret(path: &PathBuf) -> PortResult<Option<String>> {
     }
 }
 
-fn clear_secret(path: &PathBuf) -> PortResult<()> {
+fn remove_encrypted(path: &PathBuf) -> PortResult<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

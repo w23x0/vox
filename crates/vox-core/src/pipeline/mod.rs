@@ -172,6 +172,7 @@ impl Plan {
                 include_tree: *include_tree,
             },
             Some(Input::NetIn { pipe, .. }) => CaptureTarget::Net { pipe: pipe.clone() },
+            Some(Input::WholeDeviceLoopback { .. }) => CaptureTarget::WholeDeviceLoopback,
             // 宿主喂进来的声音：插件宿主那一轮。
             Some(Input::HostFeed { .. }) => {
                 return Err(PortError::new(
@@ -2422,6 +2423,7 @@ pub(crate) mod tests {
             aliyun_endpoint: crate::cloud::AliyunEndpoint::default(),
             net_in: None,
             net_out: None,
+            system_loopback: false,
             network: crate::settings::NetworkSetting::default(),
         }
     }
@@ -2455,6 +2457,7 @@ pub(crate) mod tests {
             aliyun_endpoint: crate::cloud::AliyunEndpoint::default(),
             net_in: None,
             net_out: None,
+            system_loopback: false,
             network: crate::settings::NetworkSetting::default(),
         }
     }

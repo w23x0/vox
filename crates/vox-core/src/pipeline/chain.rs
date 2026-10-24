@@ -960,6 +960,7 @@ mod tests {
             aliyun_endpoint: crate::cloud::AliyunEndpoint::default(),
             net_in: None,
             net_out: None,
+            system_loopback: false,
             network: crate::settings::NetworkSetting::default(),
         }
     }

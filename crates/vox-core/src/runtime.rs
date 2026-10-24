@@ -76,6 +76,9 @@ pub struct SessionConfig {
     /// 这条腿的输出走媒体面（`None` = 不是）。只有 Speak 腿会填
     /// （`net.enabled && net.peer.is_some()`）。
     pub net_out: Option<String>,
+    /// 整机环回兜底（B2）：进程环回做不到的老 Windows 上，用户勾了「改用整机环回」。
+    /// 只有 Listen 腿会填；与 `net_in` 互斥（媒体面优先）。
+    pub system_loopback: bool,
     /// 本服务商的网络出口（`Settings::network` 里挑出来的那一家）。
     pub network: crate::settings::NetworkSetting,
 }
@@ -891,6 +894,8 @@ impl Runtime {
                 && s.settings.listen.target.is_none()
                 // 媒体面配好了就不算"还没选监听程序"（S3 稿 §2.3.4）：输入是 net_in。
                 && !s.settings.net_listen_enabled()
+                // 整机环回兜底勾了也不算（B2）：输入是默认输出的整机声音。
+                && !s.settings.listen.system_loopback
             {
                 drop(s);
                 self.notify(
@@ -972,6 +977,7 @@ impl Runtime {
                 // 出站走媒体面：总闸开着且配了对端才填（S3 稿 §2.3.4 的表）。
                 net_out: (settings.net.enabled && settings.net.peer.is_some())
                     .then(|| crate::composition::DEFAULT_PIPE.to_string()),
+                system_loopback: false,
             },
             Pipeline::Listen => SessionConfig {
                 session_id,
@@ -1009,6 +1015,8 @@ impl Runtime {
                 net_in: (settings.net.enabled && settings.net.listen.is_some())
                     .then(|| crate::composition::DEFAULT_PIPE.to_string()),
                 net_out: None,
+                // 整机环回兜底（B2）：进程环回做不到的机器上用户勾了它。
+                system_loopback: settings.listen.system_loopback,
             },
         }
     }

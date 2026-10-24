@@ -94,6 +94,9 @@ const en = {
     appNotRunningSuffix: " (not running)",
     blockedNoApiKey: "Configure the {provider} API key first",
     blockedSelectApp: "Select a target program first",
+    systemLoopback: "Use whole-device loopback (capture everything)",
+    systemLoopbackWarning:
+      "Headphones are required: whole-device loopback captures your own translated speech too, which would otherwise be re-translated in a loop.",
     micNotConnected: "Microphone not connected",
     micNotFound: "No microphone found",
     appNoAudioFound: "No audio programs found",
@@ -507,6 +510,7 @@ const en = {
     bit: {
       mic: "Microphone capture",
       programTap: "Per-app audio tap",
+      systemTap: "Whole-device loopback (fallback)",
       virtualMic: "Virtual microphone",
       captions: "Captions",
       globalHotkey: "Global hotkey",

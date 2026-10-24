@@ -33,6 +33,7 @@ type Translate = (key: string, params?: TParams) => string;
 export const HOST_CAPABILITIES: readonly HostCapability[] = [
   "mic",
   "program_tap",
+  "system_tap",
   "virtual_mic",
   "captions",
   "global_hotkey",
@@ -50,6 +51,7 @@ export const HOST_CAPABILITIES: readonly HostCapability[] = [
 export const CAPABILITY_KEY: Record<HostCapability, string> = {
   mic: "capabilities.bit.mic",
   program_tap: "capabilities.bit.programTap",
+  system_tap: "capabilities.bit.systemTap",
   virtual_mic: "capabilities.bit.virtualMic",
   captions: "capabilities.bit.captions",
   global_hotkey: "capabilities.bit.globalHotkey",

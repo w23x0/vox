@@ -97,6 +97,9 @@ const ja = {
     appNotRunningSuffix: "（未実行）",
     blockedNoApiKey: "先に {provider} の API キーを設定してください",
     blockedSelectApp: "先に監視プログラムを選択してください",
+    systemLoopback: "デバイス全体のループバックに切り替える（全音声を取得）",
+    systemLoopbackWarning:
+      "ヘッドホン必須：デバイス全体のループバックは自分の訳音声も取得します。ヘッドホンなしではループになります。",
     micNotConnected: "マイクが接続されていません",
     micNotFound: "マイクが見つかりません",
     appNoAudioFound: "オーディオプログラムが見つかりません",
@@ -524,6 +527,7 @@ const ja = {
     bit: {
       mic: "マイク入力",
       programTap: "アプリ単位の音声取得",
+      systemTap: "デバイス全体のループバック（フォールバック）",
       virtualMic: "仮想マイク",
       captions: "字幕",
       globalHotkey: "グローバルホットキー",

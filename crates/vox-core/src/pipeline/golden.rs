@@ -267,6 +267,9 @@ fn target_summary(target: Option<&CaptureTarget>) -> String {
             include_tree,
         }) => format!("capture open loopback {executable} tree={include_tree}"),
         Some(CaptureTarget::Net { pipe }) => format!("capture open net {pipe}"),
+        Some(CaptureTarget::WholeDeviceLoopback) => {
+            "capture open whole-device loopback".to_string()
+        }
     }
 }
 

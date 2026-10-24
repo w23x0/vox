@@ -50,6 +50,7 @@ const REASON_MARK = {
 const HOST_BITS = [
   "mic",
   "program_tap",
+  "system_tap",
   "virtual_mic",
   "captions",
   "global_hotkey",
@@ -63,10 +64,11 @@ const HOST_BITS = [
   "soft_aec",
 ];
 
-/** Windows 档位上限里那 9 位：`?off=` 只能按这些（上限之外的位按不动，上限是硬的）。 */
+/** Windows 档位上限里那 10 位：`?off=` 只能按这些（上限之外的位按不动，上限是硬的）。 */
 const WINDOWS_CEILING = [
   "mic",
   "program_tap",
+  "system_tap",
   "virtual_mic",
   "captions",
   "global_hotkey",

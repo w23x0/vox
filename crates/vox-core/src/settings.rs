@@ -443,6 +443,10 @@ pub struct ListenSettings {
     /// 源语言代码；`None` = 服务端自动识别（默认）。选过就用它锁死识别，
     /// 否则自动识别在短句/混说时可能认错语种（见 docs/architecture/DECISIONS.md B5）。
     pub source_language: Option<String>,
+    /// 整机环回兜底（B2，2026-10-24 拍板）：进程环回做不到的老 Windows（build < 20348）
+    /// 上勾了它，「听人说话」改抓**默认输出设备上的全部声音**。
+    /// **必须戴耳机**——否则会把自己的译文一起抓回来翻译（界面上写死这句提醒）。
+    pub system_loopback: bool,
 }
 
 impl Default for ListenSettings {
@@ -459,6 +463,7 @@ impl Default for ListenSettings {
             voice: DEFAULT_VOICE.to_string(),
             hotkey: None,
             source_language: None,
+            system_loopback: false,
         }
     }
 }

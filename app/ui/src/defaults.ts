@@ -55,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = {
     voice: DEFAULT_VOICE,
     hotkey: null,
     source_language: null,
+    system_loopback: false,
   },
   subtitle: {
     visible: true,

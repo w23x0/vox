@@ -105,6 +105,8 @@ export interface ListenSettings {
   hotkey: Hotkey | null;
   /** 源语言代码；`null` = 服务端自动识别（默认）。 */
   source_language: string | null;
+  /** 整机环回兜底（B2）：进程环回做不到的老 Windows 上改抓默认输出的全部声音。必须戴耳机。 */
+  system_loopback: boolean;
 }
 
 export interface SubtitleSettings {
