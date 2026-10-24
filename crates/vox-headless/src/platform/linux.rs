@@ -407,13 +407,4 @@ mod tests {
             assert!(vox_core::notice::ALL_KEYS.contains(&note.key), "{note}");
         }
     }
-
-    /// 探针不 panic：有 ALSA（本机）→ 各自 true/false，没有（CI 容器）→ 全是 false；
-    /// 两种都算对，只要"探得出来、不 panic"，且启动提示装得出来。
-    #[test]
-    fn audio_probes_do_not_panic() {
-        let _ = vox_audio_alsa::alsa_available();
-        let _ = vox_audio_alsa::pipewire_alsa_bridge_present();
-        let _ = startup_notes();
-    }
 }

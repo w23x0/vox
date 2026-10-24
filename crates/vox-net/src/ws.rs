@@ -1077,17 +1077,11 @@ mod tests {
     }
 
     #[test]
-    fn send_before_connect_fails_gracefully() {
+    fn send_and_recv_before_connect_fail_gracefully() {
         let rt = test_runtime();
         let mut transport = WsTransport::new(rt.handle().clone());
         let err = transport.send("hello").unwrap_err();
         assert!(err.message.contains("not connected"));
-    }
-
-    #[test]
-    fn recv_before_connect_fails_gracefully() {
-        let rt = test_runtime();
-        let mut transport = WsTransport::new(rt.handle().clone());
         let err = transport.recv(100).unwrap_err();
         assert!(err.message.contains("not connected"));
     }

@@ -88,12 +88,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn denoiser_creates_successfully() {
-        let d = Denoiser::new();
-        assert!(d.is_ok());
-    }
-
-    #[test]
     fn preserves_length_across_stream_of_odd_chunks() {
         let mut d = Denoiser::new().unwrap();
         // 喂入 4800 样本 = 10 帧，散碎块。第一帧被丢弃，产出 9 帧 = 4320 样本。

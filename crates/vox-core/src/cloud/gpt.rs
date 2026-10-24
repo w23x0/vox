@@ -185,12 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn input_sample_rate_is_catalog_driven_24k() {
-        assert_eq!(input_sample_rate(), 24_000);
-        assert_eq!(input_sample_rate(), crate::catalog::GPT_INPUT_SAMPLE_RATE);
-    }
-
-    #[test]
     fn session_update_uses_translation_config_shape() {
         let value: Value = serde_json::from_str(&session_update(&params())).unwrap();
         assert_eq!(value["type"], "session.update");

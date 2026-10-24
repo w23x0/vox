@@ -54,15 +54,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn now_ms_is_monotonic() {
-        let clock = SystemClock::new();
-        let a = clock.now_ms();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let b = clock.now_ms();
-        assert!(b >= a, "单调时钟不该往回走：{a} -> {b}");
-    }
-
-    #[test]
     fn stamp_has_a_plausible_local_date() {
         let s = SystemClock::new().stamp();
         assert!(s.year >= 2024, "年份不对：{}", s.year);

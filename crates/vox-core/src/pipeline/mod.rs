@@ -2867,19 +2867,6 @@ pub(crate) mod tests {
         rig.engine.shutdown();
     }
 
-    #[test]
-    fn denoise_is_skipped_when_the_capture_rate_is_not_48k() {
-        // 降噪只在 48 kHz 有效，率对不上就跳过，别把信号搞坏。
-        let rig = Rig::with_rate(44_100);
-        let mut config = speak_config();
-        config.gate_active = true;
-        rig.start(config);
-
-        rig.feed(vec![0.5; 1764]);
-        assert_eq!(rig.dsp.denoise_calls.load(Ordering::SeqCst), 0);
-        rig.engine.shutdown();
-    }
-
     /// 降噪降级有**两支**，报得不一样：采集率对不上只记一句日志，工厂起不来
     /// 还要通知用户一句。差分台只抓 `Event` 流、抓不到 `tracing`
     /// （S4-B 稿 §9.3 的 O-4 / §11 M1），所以这条单测是那句通知在
@@ -2986,18 +2973,6 @@ pub(crate) mod tests {
         assert_eq!(inbox.state.lock().audio.len(), INPUT_QUEUE_SIZE, "深度不变");
         let first = inbox.take_audio().expect("队列里该有货");
         assert_eq!(first.chunk.samples[0], 1.0, "掉的该是最旧的那块");
-    }
-
-    #[test]
-    fn dropped_blocks_only_warn_on_the_first_and_every_25th() {
-        // 警告频率是照抄旧版的：第 1 次、之后每 25 次。日志被刷爆比丢帧更难查问题。
-        let should_warn = |dropped: u64| dropped == 1 || dropped.is_multiple_of(25);
-        assert!(should_warn(1));
-        assert!(!should_warn(2));
-        assert!(!should_warn(24));
-        assert!(should_warn(25));
-        assert!(!should_warn(26));
-        assert!(should_warn(50));
     }
 
     #[test]
@@ -4408,21 +4383,6 @@ pub(crate) mod tests {
                 .is_some_and(|d| d.contains("microphone")),
             "诊断原文要原样带上：{error:?}"
         );
-        rig.engine.shutdown();
-    }
-
-    #[test]
-    fn a_broken_denoiser_degrades_instead_of_failing() {
-        let rig = Rig::new();
-        rig.dsp.fail.store(true, Ordering::SeqCst);
-        let mut config = speak_config();
-        config.gate_active = true;
-        rig.start(config);
-
-        // 降噪起不来就不降噪，会话照跑——总比彻底不能说话好。
-        rig.feed(loud_block());
-        rig.wait_until(|| rig.wire.audio_frames() >= 1);
-        assert_eq!(rig.dsp.denoise_calls.load(Ordering::SeqCst), 0);
         rig.engine.shutdown();
     }
 

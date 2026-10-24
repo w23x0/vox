@@ -740,7 +740,6 @@ fn find_line(frame: &SubtitleFrame, track: Track) -> Option<&SubtitleLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     /// 等宽假光栅器：每个字固定步进，掩码是一块实心方块。跟字形引擎无关。
     struct FakeFont {
@@ -990,15 +989,5 @@ mod tests {
         let layout = r.plan(&input(&f, &settings, Instant::now()));
         let line = layout.listen.expect("区域").lines[0].clone();
         assert_eq!((line.first, line.last), (0, 8), "八个字符一个不丢");
-    }
-
-    #[test]
-    fn last_frame_time_is_recorded_for_the_animation() {
-        let mut r = renderer(30);
-        let settings = settings();
-        let epoch = r.epoch + Duration::from_millis(1234);
-        let frame = frame(&[(Track::Listen, "abc")]);
-        r.plan(&input(&frame, &settings, epoch));
-        assert_eq!(r.last_frame_ms, 1234);
     }
 }

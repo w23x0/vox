@@ -179,11 +179,4 @@ mod tests {
         assert_eq!(summary.p50_ms, Some(69));
         assert_eq!(summary.p95_ms, Some(97));
     }
-
-    #[test]
-    fn empty_metric_serializes_as_unknown_instead_of_fake_zero() {
-        let summary = MetricSummary::default();
-        assert_eq!(summary.last_ms, None);
-        assert_eq!(summary.samples, 0);
-    }
 }

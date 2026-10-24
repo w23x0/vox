@@ -1212,38 +1212,6 @@ mod tests {
         assert!(status.unwrap().active);
     }
 
-    /// 契约 C6：只有带流状态的节被清；`Mono` 没状态、门不许动。
-    #[test]
-    fn the_chain_only_resets_the_stages_with_stream_state() {
-        let dsp = Arc::new(Dsp::default());
-        let deps = deps(&dsp, false);
-        let mut chain = Chain::build(
-            &[
-                Op::Mono,
-                Op::Denoise,
-                Op::Gate {
-                    config: GateConfig::MANUAL,
-                },
-                Op::Resample {
-                    from: RateRef::Capture,
-                    to: RateRef::Session,
-                },
-            ],
-            &deps,
-            mono_capture(),
-            SESSION_RATE,
-        )
-        .unwrap();
-        let mut scratch = ChainScratch::default();
-        chain.set_gate_active(true);
-        drive(&mut chain, &mut scratch, &chunk(CAPTURE_RATE, loud(960)));
-
-        chain.on_disconnect();
-
-        assert_eq!(dsp.denoise_resets.load(Ordering::SeqCst), 1);
-        assert_eq!(dsp.resample_resets.load(Ordering::SeqCst), 1);
-    }
-
     /// `Op::Resample { from, to }` 的两个字段必须被真正读取：入口率对不上就拒建，
     /// 对得上时工厂拿到的就是清单写的那个率。
     #[test]

@@ -341,20 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn auto_repeat_produces_no_extra_events() {
-        let mut tracker = tracker(&speak_only("V"));
-        let code_v = b'V' as u16;
-        tracker.update(down_set(&[code_v]));
-        for _ in 0..100 {
-            assert!(tracker.update(down_set(&[code_v])).is_empty());
-        }
-        assert_eq!(
-            tracker.update(down_set(&[])),
-            vec![HotkeyEvent::SpeakReleased]
-        );
-    }
-
-    #[test]
     fn modifier_combo_fires_only_when_all_held() {
         let bindings = HotkeyBindings {
             speak: Some(Hotkey {

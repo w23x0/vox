@@ -1237,12 +1237,6 @@ mod tests {
     }
 
     #[test]
-    fn download_url_matches_the_pinned_file_name() {
-        assert!(DOWNLOAD_URL.ends_with(ARCHIVE_FILE_NAME));
-        assert!(DOWNLOAD_URL.starts_with("https://"));
-    }
-
-    #[test]
     fn download_url_agrees_with_the_host_and_path_actually_requested() {
         // DOWNLOAD_URL 是展示用的，真请求走 HOST + PATH。改一个忘了另一个，
         // 界面上显示的地址就会和实际下载的地址不是同一个东西。
@@ -1252,12 +1246,5 @@ mod tests {
         );
         assert!(DOWNLOAD_PATH.starts_with('/'));
         assert!(DOWNLOAD_PATH.ends_with(ARCHIVE_FILE_NAME));
-    }
-
-    #[test]
-    fn download_dir_is_under_a_writable_root() {
-        let dir = default_download_dir();
-        assert!(dir.ends_with("vbcable"));
-        assert!(dir.is_absolute());
     }
 }

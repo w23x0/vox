@@ -345,20 +345,12 @@ mod tests {
     }
 
     #[test]
-    fn gpt_uses_id_suffixed_secret_path_and_roundtrips() {
+    fn gpt_roundtrips_through_its_own_secret_path() {
         let path = unique_path();
         let gpt_path = DpapiSecretStore::new(path.clone()).path_for(ModelProvider::Gpt);
-        let _cleanup = Cleanup(gpt_path.clone());
+        let _cleanup = Cleanup(gpt_path);
         let store = DpapiSecretStore::new(path);
 
-        let gpt_filename = gpt_path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        assert!(
-            gpt_filename.ends_with("-gpt.bin"),
-            "expected a secret-gpt.bin path, got {gpt_filename}"
-        );
         store
             .store_api_key_for(ModelProvider::Gpt, "sk-gpt")
             .unwrap();

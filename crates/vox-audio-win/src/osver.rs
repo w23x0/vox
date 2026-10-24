@@ -67,6 +67,8 @@ mod tests {
         let msg = unsupported_message(19045);
         assert!(msg.contains("19045"));
         assert!(msg.contains("20348"));
+        // 不支持的提示必须点名「整机环回」这条兜底出路。
+        assert!(msg.contains("整机环回"), "{msg}");
     }
 
     #[test]

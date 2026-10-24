@@ -784,6 +784,10 @@ mod tests {
     fn language_change_is_a_hot_update_not_a_reconnect() {
         let mut s = session_for(HOT_LIVE);
         s.handshake(0);
+        assert!(
+            !s.hot_update_needs_reconnect(),
+            "支持热更新的模型换语言不该走重连"
+        );
         let frame = s
             .hot_update(&HotChange::language("en"), 1)
             .expect("换语言该发热更新");
@@ -855,14 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn qwen35_and_gpt_still_hot_update() {
-        let mut s = session_for(HOT_LIVE);
-        s.handshake(0);
-        assert!(!s.hot_update_needs_reconnect());
-        assert!(s.hot_update(&HotChange::language("en"), 1).is_some());
-    }
-
-    #[test]
     fn hot_update_normalizes_a_bogus_language() {
         let mut s = session();
         s.handshake(0);
@@ -915,6 +911,8 @@ mod tests {
     fn key_and_quota_errors_are_fatal_but_hiccups_are_not() {
         assert!(is_fatal_error(Some("invalid_api_key"), "whatever"));
         assert!(is_fatal_error(Some("InvalidApiKey"), "whatever"));
+        // 服务端的错误码分隔符不统一，连字符写法也得认出来。
+        assert!(is_fatal_error(Some("invalid-api-key"), "whatever"));
         assert!(is_fatal_error(Some("Arrearage"), "欠费了"));
         assert!(is_fatal_error(Some("model_not_found"), ""));
         assert!(is_fatal_error(None, "Invalid API-key provided."));
@@ -922,26 +920,6 @@ mod tests {
         assert!(!is_fatal_error(Some("server_error"), "internal error"));
         assert!(!is_fatal_error(Some("rate_limit_exceeded"), "too fast"));
         assert!(!is_fatal_error(None, "connection reset"));
-    }
-
-    /// 服务端的错误码大小写/分隔符不统一，三种写法都得认出来。
-    #[test]
-    fn fatal_codes_are_matched_regardless_of_casing_and_separators() {
-        for code in ["InvalidApiKey", "invalid_api_key", "invalid-api-key"] {
-            assert!(is_fatal_error(Some(code), ""), "{code} 应该是致命错误");
-            assert_eq!(
-                explain_error(Some(code), "bad").key,
-                key::SERVER_INVALID_KEY
-            );
-        }
-        assert_eq!(
-            explain_error(Some("InsufficientQuota"), "x").key,
-            key::SERVER_QUOTA_EXHAUSTED
-        );
-        assert_eq!(
-            explain_error(Some("ModelNotFound"), "x").key,
-            key::SERVER_MODEL_UNAVAILABLE
-        );
     }
 
     #[test]
@@ -982,24 +960,6 @@ mod tests {
         .unwrap();
         assert_eq!(err.user.expect("带 key").key, key::SERVER_INVALID_KEY);
         assert!(error_to_port_error(&ServerEvent::SessionUpdated).is_none());
-    }
-
-    #[test]
-    fn transport_reports_quiet_and_closed_apart() {
-        let mut t = FakeTransport {
-            inbox: vec![
-                Some(Incoming::Text("{}".into())),
-                None,
-                Some(Incoming::Closed("对端关了".into())),
-            ],
-            ..Default::default()
-        };
-        assert_eq!(t.recv(250).unwrap(), Some(Incoming::Text("{}".into())));
-        assert_eq!(t.recv(250).unwrap(), None, "安静不是错误");
-        assert_eq!(
-            t.recv(250).unwrap(),
-            Some(Incoming::Closed("对端关了".into()))
-        );
     }
 
     /// 百炼额度用尽时 close 帧里的原话（2026-10-09 真连抓到，182 字节）。

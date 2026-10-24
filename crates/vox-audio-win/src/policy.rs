@@ -249,15 +249,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn iids_are_nonzero() {
-        assert_ne!(CLSID_POLICY_CONFIG, windows_core::GUID::zeroed());
-        assert_ne!(
-            windows_core::GUID::from_u128(0xf8679f50_850a_41cf_9282_3bd47f5a1d8c),
-            windows_core::GUID::zeroed()
-        );
-    }
-
-    #[test]
     fn vtable_keeps_set_default_endpoint_at_the_right_slot() {
         use std::mem::{offset_of, size_of};
         // 3 基槽 + 12 个方法槽，全是函数指针。

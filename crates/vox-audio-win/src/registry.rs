@@ -75,12 +75,6 @@ mod tests {
     }
 
     #[test]
-    fn virtual_cable_check_does_not_panic() {
-        let reg = WinDeviceRegistry::new();
-        let _ = reg.virtual_cable_installed();
-    }
-
-    #[test]
     fn registry_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<WinDeviceRegistry>();

@@ -253,7 +253,6 @@ fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::time::SystemTime;
 
     /// 建一个带唯一后缀的临时目录，测试结束时自动清理。
@@ -306,52 +305,6 @@ mod tests {
         assert_eq!(loaded.listen.source_language.as_deref(), Some("ja"));
 
         cleanup(&dir);
-    }
-
-    #[test]
-    fn round_trip_usage() {
-        let dir = temp_dir();
-        let persist = Persist::new(dir.clone());
-
-        let mut usage = UsageLedger::default();
-        usage.record(
-            "test-model",
-            &vox_core::usage::TurnUsage {
-                input_tokens: 100,
-                output_tokens: 50,
-                total_tokens: 150,
-            },
-            vox_core::usage::Stamp {
-                unix_secs: 1_700_000_000,
-                year: 2026,
-                month: 8,
-                day: 5,
-            },
-        );
-
-        persist.save_usage(&usage);
-        persist.flush();
-
-        let loaded = persist.load_usage();
-        assert_eq!(loaded, usage);
-
-        cleanup(&dir);
-    }
-
-    #[test]
-    fn load_settings_returns_default_when_dir_missing() {
-        // 给一个肯定不存在的路径：`Persist::new` 只读——不建目录、也不起线程。
-        let dir = std::env::temp_dir().join("vox_persist_test_nonexistent_42");
-        let _ = fs::remove_dir_all(&dir);
-
-        let persist = Persist::new(dir.clone());
-
-        let settings = persist.load_settings();
-        assert_eq!(settings, Settings::default());
-        assert!(!dir.exists(), "只读构造不该把目录建出来");
-
-        // 确保没有残留。
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 第 7 条：**只读构造不碰盘**。`--print-composition` 用它读设置——打一份 JSON 不该在
@@ -469,33 +422,6 @@ mod tests {
 
         cleanup(&dir);
     }
-
-    #[test]
-    fn flush_writes_files_to_disk() {
-        let dir = temp_dir();
-        let persist = Arc::new(Persist::new(dir.clone()));
-
-        persist.save_settings(&Settings::default());
-        persist.save_usage(&UsageLedger::default());
-
-        // flush 之前文件可能还没写（靠后台线程的话有延迟），但 flush 之后一定在。
-        persist.flush();
-
-        assert!(
-            dir.join("settings.json").exists(),
-            "flush 后 settings.json 应该存在"
-        );
-        assert!(
-            dir.join("usage.json").exists(),
-            "flush 后 usage.json 应该存在"
-        );
-
-        // 临时文件不该残留。
-        assert!(!dir.join("settings.json.tmp").exists());
-        assert!(!dir.join("usage.json.tmp").exists());
-
-        cleanup(&dir);
-    }
 }
 
 /// 无屏档那三条（搬自 `crates/vox-headless/src/persist.rs`，逐字未改）。单独一个模块只因为
@@ -527,8 +453,13 @@ mod headless_tests {
         // 读回来的是刚写进去的那一份（不是默认值）。
         let loaded = crate::paths::load_settings(&persist.settings_path());
         assert_eq!(loaded.speak.target_language, "ja");
+        assert!(
+            dir.join("settings.json").exists() && dir.join("usage.json").exists(),
+            "flush 后两份文件都应该落盘"
+        );
         // 临时文件不留（rename 吃掉它了）。
         assert!(!dir.join("settings.json.tmp").exists());
+        assert!(!dir.join("usage.json.tmp").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -295,18 +295,12 @@ mod tests {
                 params.Anonymous.ProcessLoopbackParams.ProcessLoopbackMode,
                 PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
             );
-        }
-    }
-
-    #[test]
-    fn exclude_mode_is_selected_without_tree() {
-        let p = ActivationParams::new(7, false);
-        // SAFETY: 同上。
-        unsafe {
-            let blob = p.variant.Anonymous.Anonymous.Anonymous.blob;
-            let params = &*(blob.pBlobData as *const AUDIOCLIENT_ACTIVATION_PARAMS);
+            // tree=false 时走 EXCLUDE 分支。
+            let q = ActivationParams::new(7, false);
+            let qblob = q.variant.Anonymous.Anonymous.Anonymous.blob;
+            let qparams = &*(qblob.pBlobData as *const AUDIOCLIENT_ACTIVATION_PARAMS);
             assert_eq!(
-                params.Anonymous.ProcessLoopbackParams.ProcessLoopbackMode,
+                qparams.Anonymous.ProcessLoopbackParams.ProcessLoopbackMode,
                 PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
             );
         }
@@ -336,12 +330,5 @@ mod tests {
         let err = loopback_activation_error(HRESULT(0x8000_000Eu32 as i32), 4242);
         assert!(err.message.contains("4242"), "{}", err.message);
         assert!(err.message.contains("0x8000000E"), "{}", err.message);
-    }
-
-    #[test]
-    fn refuses_when_build_too_low() {
-        // 真机是 26200，所以这里只验证消息生成逻辑本身。
-        let msg = osver::unsupported_message(19045);
-        assert!(msg.contains("整机环回"), "{msg}");
     }
 }
