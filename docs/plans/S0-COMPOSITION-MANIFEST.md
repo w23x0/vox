@@ -1248,7 +1248,7 @@ Main 又单独拍了第 ① 项："Linux 虚拟麦 → **接线**，接线前位
 ### 3.4 明确不做（写下来防止被顺手做掉）
 
 - 不动 `Pipeline` 枚举本身（`event.rs:15-22`）：加第三条腿是清单落地**之后**的事，且属于"内部逻辑架构重构"（`DIRECTIONS.md:33`）。
-- 不动 `ports.rs` 的 `CaptureTarget` 加 `net_in` 变体：清单先占名，实现归 S3。
+- 不动 `ports.rs` 的 `CaptureTarget` 加 `net_in` 变体：清单先占名，实现归 S3。**（2026-10-24 注：已到期并落地**——`CaptureTarget::Net` / `WholeDeviceLoopback` 都在树上，见 `docs/plans/S3-NET-AUDIO.md` §0.4。）
 - 不删 `app/src-tauri/src/commands.rs` 的 26 条命令：控制面下沉是 S1。
 - 不动算子里程碑（`vox-dsp`）。
 - **不把 Linux 虚拟麦接线记成"不做"**：它已排在"虚拟麦"这一项里（§3.2 末尾），接线前只是**位如实报假 + 文案撤下**（§10.5 功能处置表 + Main 第 ① 项）。

@@ -343,8 +343,8 @@ Windows/macOS/Linux/Android/iOS/浏览器）—— 那次没有拉到平台清�
 > 与 §9.4 的四个问题有重叠。
 
 1. 路线一：清单 vs MCP 的边界 —— 芯里那份"能做什么"的清单长什么样、五个出口怎么翻译。
-2. 路线四：心跳来源 —— 确认"上游管子叫醒"这条路。
-3. 路线三：声音管子选型（WebRTC vs 现有 WebSocket）。
+2. 路线四：心跳来源 —— **已答**（S3 稿 §2.4：管子自造节拍 paced drain，芯一行不改，2026-10-24 落地）。
+3. 路线三：声音管子选型 —— **已答**（S3 稿 §2.1：裸 WebSocket + 自定义二进制帧，WebRTC 降第二档，2026-10-24 落地）。
 4. 路线五：性能分档的阈值与算子成本表怎么定。
 5. **先做哪几类设备**（手机？网页？盒子？）—— 这个排序直接决定先拆哪个文件。
 6. §3.5 追加的两条：**组合清单的字段先定哪几个**（host/in/ops/out/life/ui/control）；
@@ -354,12 +354,12 @@ Windows/macOS/Linux/Android/iOS/浏览器）—— 那次没有拉到平台清�
 
 | 来源 | 事项 | 卡在哪 |
 | --- | --- | --- |
-| `docs/architecture/DECISIONS.md` B9 | 拿**真 key** 抓一次报文，确认 LiveTranslate 流式字段 | 要真 key |
+| `docs/architecture/DECISIONS.md` B9 | 拿**真 key** 抓一次报文，确认 LiveTranslate 流式字段 | **2026-10-24 拍板不做**（用户），尾巴关闭 |
 | `docs/architecture/DECISIONS.md` B12 / `docs/platform/WINDOW_BEHAVIOR.md` | ① 12px 大圆角真机没渲染（优先）② 最小高度锁不到 38 | 只能真机（Win） |
 | `docs/protocols/VRC_OSC_PROTOCOL.md` §5.6 | VRChat 真机抓包（文档自称"影响可见功能的待办，优先级最高"）——**2026-10-17 已测到**：VRChat 侧没开 OSC 时 9000 无监听、9001 无输出，Vox 帧合法；剩下「开了之后 ChatBox 真能看到字」要人在 VRChat 里拨开关 | 要人在 VRChat 里开 OSC |
 | `docs/protocols/VRC_OSC_PROTOCOL.md` §5.1–5.5 | ChatBox 推送节奏 / 截断提示 / avatar 参数名 / 是否改写 VRC `config.json` / 是否读 VRC 反馈 | 未拍板（代码已落地，见 §7） |
-| `docs/architecture/DECISIONS.md` B13 / `docs/protocols/DISCORD_PROTOCOL.md` | Discord 按人独立：Q1 分叉 + D1 opus 解码 / D2 协议层 / D3 Bot 部署 / D4 延迟 | 六问全待答 |
-| `docs/architecture/DECISIONS.md` B3 | 「听人说话」老系统的整机环回兜底要不要做 | 未答 |
+| `docs/architecture/DECISIONS.md` B13 / `docs/protocols/DISCORD_PROTOCOL.md` | Discord 按人独立：Q1 分叉 + D1 opus 解码 / D2 协议层 / D3 Bot 部署 / D4 延迟 | **2026-10-24 拍板不做**（用户），二期搁置 |
+| `docs/architecture/DECISIONS.md` B2 | 「听人说话」老系统的整机环回兜底要不要做 | **2026-10-24 拍板做并已落地**（§10.11；本行原写成 B3，是笔误） |
 | `docs/architecture/DECISIONS.md` B10 | 术语表（热词）做不做 | 已定"这版不做、先占字段" |
 | `docs/platform/LINUX.md` §9 | 多节点混合策略 / 采样率回退 / glibc 基线 / 更新器只支持 AppImage | 见 §2 |
 | `docs/platform/SCOPE.md` §C9 | ARM64；Linux 打包格式 | 未答（macOS 已拍"不做"） |
@@ -881,9 +881,8 @@ clippy **0 warning**、`npm run verify` 全绿——链见 `app/ui/package.json`
   Miri（Stacked Borrows + Tree Borrows）在 `crates/vox-dsp/src/` 里 `unsafe` **零命中**的前提下均通过。
   ⚠️ 上一条 2026-10-11 记的"`cargo test --workspace` 本机跑不了（缺 `libasound2-dev`）"是**那一轮的环境**，
   本轮能跑（读数如上）。
-- **仍未落地**：AEC 的 **W4**（真板子，硬件阻塞）、**局域网控制面**（`vox-mcp::transport::http`
-  仍明确拒绝非回环 `bind`）、S3 后半（`pipeline/mod.rs` 对 `Input::NetIn` 仍如实报错，
-  `NetIn` / `NetOut` 两位恒假）。
+- **仍未落地**（2026-10-24 订正：三条只剩一条）：AEC 的 **W4**（真板子，硬件阻塞）。
+  ~~局域网控制面~~、~~S3 后半~~ 两条已于 2026-10-24 落地，见 §10.11。
   ⚠️ **2026-10-13 订正（以代码核过，两条曾记错的已删除）**：
   本行原先还写着"**Agent 面开不了 AEC**"与"**S4-D 的 deb 未落地**"——**两条都不对**：
   - **Agent 面 AEC 已落地**：`crates/vox-mcp/src/endpoints.rs` 的 `SPEAK_CELLS` 是 `[Cell; 10]`
@@ -974,6 +973,26 @@ clippy **0 warning**、`npm run verify` 全绿——链见 `app/ui/package.json`
 - **顺带查明不动**：`crates/vox-net/examples/aliyun_probe.rs` 有 26 个 `#[test]`，examples 目标
   不进 `cargo test` 门禁（只编译不运行），是真 key 探针工具的自检——保留；若想让它进门禁，
   另行拍板在 CI 加 `cargo test -p vox-net --example aliyun_probe`。
+
+### 10.11 本轮（2026-10-24）：测试瘦身 + 三条已拍板线全部落地
+
+> 用户拍板：测试「直接做」瘦身；不做硬件测试；S3 后半 + 局域网控制面 + B2 兜底开工；
+> **Discord（B13）不做、真 key 冒烟（B9 尾巴）不做**（两条拍板入 DECISIONS B 区）。
+
+1. **测试瘦身**（§10.10）：935 passed 收口，规矩改「钉契约不钉瞬时」。
+2. **局域网控制面**（S4-C 第 6 拍板项，commit `8973fb0`）：`control.lan` 开关（缺省关）、
+   一次性配对码换长期 token（码进 journal = 「物理在场」渠道，§6 第 4 条收答；token 落
+   `<config_dir>/control-token` 0600 跨重启）、`POST /pair` 与 `/mcp` 分路径、错满 5 次锁死、
+   过期即失效；UI 开关（三语）与 dto。验收三条全部机器判定（`vox-mcp` 六条新用例）。
+3. **S3 后半**（commit `f603991`）：`Settings.net`（normalize 九条）+ `SystemTap` 之外媒体面
+   两位的定义者落地（`MediaListener::bind` / `MediaOut::spawn`）、无屏装配
+   `vox-headless/src/media.rs`（token 三步、`media.json` 0600、`DispatchSource` 分派壳）、
+   Listen 守卫与清单派生、UI `disabled` reason（三语）。偏离八条见 S3 稿 §0.4。
+   **读数**：`cargo test --workspace` = 953 / 0 / 14，`npm verify` 13 步，clippy 0 warning。
+4. **B2 整机环回兜底**（commit `0ec9713`）：`SystemTap` 位（Windows 上限）+ `Input::WholeDeviceLoopback`
+   → 采集层现成的 `EndpointLoopbackCapture`；UI「改用整机环回」复选框 + 必须戴耳机写死提醒；
+   **交叉检查抓出并补上 DPAPI 后端漏掉的键值式三方法**（`path_for_key`）。读数 954 / 0 / 14。
+5. **audit 基线重锚**：读数 935 → 954（有意上升），本轮收口时重跑全量 `tools/audit.sh` 落新基线。
 
 ---
 
