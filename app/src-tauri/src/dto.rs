@@ -338,6 +338,7 @@ mod tests {
             control: vox_host::Status {
                 enabled: false,
                 port: 0,
+                lan: false,
                 running: false,
                 bound_port: None,
                 error: None,
@@ -609,6 +610,7 @@ mod tests {
         dto.control = vox_host::Status {
             enabled: true,
             port: 47123,
+            lan: true,
             running: true,
             bound_port: Some(47123),
             error: None,

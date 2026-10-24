@@ -307,6 +307,8 @@ b 的隐藏成本是**单价表会过期**——阿里云调价我们不会自�
 > `response.text.text` / `response.output_text.text` / `response.audio_transcript.text`）。
 > 原文保留作留痕；本节"需要你确认"两条**都已答复**：① 已加（当时动的 `protocol.rs` 已合入）；
 > ② 真 key 抓报文仍未做（`vox-net/examples/aliyun_probe.rs` 可直接抓，见该文件 §1）。
+> **2026-10-24 拍板**：② 用户决定**不做**——尾巴关闭；实现正确性由拟真报文的钉守护
+> （`protocol.rs` 的 `response.text.text` 用例组）。
 >
 > **2026-10-13 真 key 冒烟（做了一半，用户叫停）**：拿真 key 跑通了
 > `aliyun_probe`（北京端点直连、`session.update` 被 3.8 接受、`session.created` 返回
@@ -431,15 +433,15 @@ b 的实现量很小：settings 里加一个 `Vec<(String, String)>`，
 | # | 问题 | 我的推荐 |
 | --- | --- | --- |
 | B1 | 降噪用 RNNoise 代替 DeepFilterNet，认不认？ | **认**（维持现状） |
-| B2 | 「听人说话」只支持 Win11，怎么讲？要不要做整机环回兜底？ | 灰掉 + 黄条提示；**兜底做**（但强制提示戴耳机） |
+| B2 | 「听人说话」只支持 Win11，怎么讲？要不要做整机环回兜底？ | **已拍板（2026-10-24）：兜底做**——灰掉 + 黄条提示 + 强制提示戴耳机 |
 | B3 | 安装程序 NSIS + 安装时提权（一次 UAC）？要不要「以管理员启动」开关？ | **NSIS，安装器提权，主程序普通权限**；开关做 |
 | B5 | 源语言给不给用户选？ | **不给**，靠自动识别（✅ 官方确认支持，风险已排除） |
 | B7 | 空闲超时怎么办？ | **什么都不加**（✅ 无空闲超时；120 分钟硬上限现有重连已扛得住）；30 s Ping 不必做 |
 | B8 | token 细分字段（音频/文字）要不要读？界面显不显示金额？ | **读进来存着，界面只显示 token 不显示金额**（单价表会过期） |
-| B9 | 🔴 默认模型流式字幕可能一直没生效，现在就加 `.text`+`stash` 支持吗？ | **已加入**；并尽快拿真 key 抓一次报文 |
+| B9 | 🔴 默认模型流式字幕可能一直没生效，现在就加 `.text`+`stash` 支持吗？ | **已加入**；真 key 抓报文**已拍板不做**（2026-10-24），尾巴关闭 |
 | B10 | 官方热词表（术语表）这版做不做？ | **这版不做，但现在先在 settings 里占好字段** |
 | B11 | 老模型 `qwen3-livetranslate-flash-realtime-2025-09-22` 还留吗？ | **删掉**（它语音语言表只有 18 种且不是子集，留着就是坑） |
-| B13 | Discord 增强适配：第一期做到「按人独立」（Bot）还是「频道混译」？opus/Discord 框架怎么选？ | **（未拍板）** 预研在 `docs/protocols/DISCORD_PROTOCOL.md`，六个 Q 全待你答 |
+| B13 | Discord 增强适配：第一期做到「按人独立」（Bot）还是「频道混译」？opus/Discord 框架怎么选？ | **已拍板（2026-10-24）：不做**——二期搁置，预研留档（`docs/protocols/DISCORD_PROTOCOL.md`） |
 
 ### B12.（🔴 窗口边缘待真机）大圆角没生效 & 最小高度锁不到 38
 
@@ -452,7 +454,11 @@ b 的实现量很小：settings 里加一个 `Vec<(String, String)>`，
 
 ---
 
-### B13. Discord 专属增强适配（**第二阶段预研，尚未拍板**）
+### B13. Discord 专属增强适配（**2026-10-24 已拍板：不做**）
+
+> **2026-10-24 用户拍板：不做。** 六问全部关闭，二期搁置；
+> 预研与 [`docs/protocols/DISCORD_PROTOCOL.md`](../protocols/DISCORD_PROTOCOL.md) 留档不再施工，
+> 将来重启集成时从那里接着答。以下原文保留作留痕。
 
 > 初心是让 Vox「和 Discord 高度配合」。完整摊开了方向、能力边界、延迟与工程代价，
 > **没有结论**，详见 [`docs/protocols/DISCORD_PROTOCOL.md`](../protocols/DISCORD_PROTOCOL.md)。

@@ -72,6 +72,9 @@ pub struct Switch {
     pub enabled: bool,
     /// 监听端口。`0` = 每次启动由系统分配（默认；实际端口只有握手文件里才知道）。
     pub port: u16,
+    /// 局域网档（S4 稿 §2.4）：绑 `0.0.0.0`、开放一次性配对码换长期 token。
+    /// 鉴权原样生效（Bearer + `Grants` + 总闸）——这只是「听得多远」，不是「谁能用」。
+    pub lan: bool,
 }
 
 impl Switch {
@@ -79,6 +82,7 @@ impl Switch {
     pub const OFF: Self = Self {
         enabled: false,
         port: 0,
+        lan: false,
     };
 
     /// 从账本设置读开关。**唯一**的来源（`Settings.control`，`Settings::normalize()` 已经把
@@ -87,6 +91,7 @@ impl Switch {
         Self {
             enabled: settings.control.enabled,
             port: settings.control.port,
+            lan: settings.control.lan,
         }
     }
 }
@@ -101,6 +106,8 @@ pub struct Status {
     pub enabled: bool,
     /// 同一次按下去的端口；`0` = 由系统分配。
     pub port: u16,
+    /// 同一次按下去的局域网档；`true` = 绑了 `0.0.0.0`、配对码在 journal 里。
+    pub lan: bool,
     /// **事实**：真的在监听吗（句柄在 = 在）。
     pub running: bool,
     /// 实际绑上的端口（`port` 是 0 时只有这里才知道）；没在跑时 `None`。
@@ -186,6 +193,7 @@ impl ControlPlane {
         Status {
             enabled: applied.enabled,
             port: applied.port,
+            lan: applied.lan,
             running: inner.server.is_some(),
             bound_port: inner.server.as_ref().map(|server| server.addr().port()),
             error: inner.error.clone(),
@@ -365,8 +373,16 @@ pub fn start(
         return Ok(None);
     }
 
-    let options =
+    let mut options =
         ServerOptions::new(&state_file).bind(SocketAddr::from(([127, 0, 0, 1], switch.port)));
+    if switch.lan {
+        // 局域网档（S4 稿 §2.4）：绑 0.0.0.0、开放一次性配对、token 落盘成长期凭据。
+        // 总闸与 Grants 原样生效——LAN 只是「听得多远」，不是「谁能用」。
+        options = options
+            .bind(SocketAddr::from(([0, 0, 0, 0], switch.port)))
+            .allow_lan(true)
+            .token_file(config_dir.join(crate::paths::CONTROL_TOKEN_FILE));
+    }
     // 账本与授权位都是这一个 `Runtime`（`Arc` 的壳，克隆等于共享）：
     // - `impl Ledger for Runtime`：设置、能力位、会话配置、起停——逐格转发，没有第二份状态；
     // - `impl Grants for Runtime`：`Settings.control.allow_*` **每次调用现读**，所以界面上一开
@@ -375,12 +391,22 @@ pub fn start(
     let backend: BoxedBackend = Box::new(LedgerBackend::new(runtime.clone(), runtime.clone()));
     let server = serve(options, Some(backend))?;
 
-    // token **不进日志**：它就在握手文件里，有需要自己去读（S1 §2.5.1 的凭据）。
-    tracing::info!(
-        addr = %server.addr(),
-        state_file = %state_file.display(),
-        "控制面已起（本机回环，凭据在握手文件里）"
-    );
+    // token **不进日志**：回环档它在握手文件里，局域网档在 token 文件里——有需要自己去读。
+    // 配对码**要进日志**：journal 就是它的「物理在场」渠道（S4 稿 §6 第 4 条的答案）——
+    // 能读到这条日志的人，就是坐在盒子前的人。码是一次性的、5 分钟过期。
+    if let Some(code) = server.pairing_code() {
+        tracing::info!(
+            addr = %server.addr(),
+            state_file = %state_file.display(),
+            "局域网控制面已起：配对码 {code}（一次性，5 分钟内有效；POST /pair 换长期 token）"
+        );
+    } else {
+        tracing::info!(
+            addr = %server.addr(),
+            state_file = %state_file.display(),
+            "控制面已起（本机回环，凭据在握手文件里）"
+        );
+    }
     Ok(Some(server))
 }
 
@@ -411,9 +437,13 @@ mod tests {
             Switch::from_settings(&settings),
             Switch {
                 enabled: true,
-                port: 47123
+                port: 47123,
+                lan: false
             }
         );
+        // 局域网档跟着 `control.lan` 走（S4 稿 §2.4），缺省关。
+        settings.control.lan = true;
+        assert!(Switch::from_settings(&settings).lan);
     }
 
     #[test]
@@ -436,6 +466,7 @@ mod tests {
             Switch {
                 enabled: true,
                 port: 0,
+                lan: false,
             },
         )
         .expect("起控制面")
@@ -489,6 +520,83 @@ mod tests {
         prune_dead_credentials(&state_file);
         assert!(state_file.exists(), "没有 pid 就不动手");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 局域网档（S4 稿 §2.4 / §4）：绑 0.0.0.0、有配对码、长期 token 落盘。
+    /// 长期 token 在停服后**必须留下**——配过对的客户端跨重启仍有效；
+    /// 握手文件照旧随进程生死（停服擦掉）。
+    #[test]
+    fn lan_start_binds_wildcard_offers_pairing_and_keeps_the_long_term_token() {
+        let dir = temp_dir("lan");
+        let runtime = runtime(Settings::default());
+        let server = start(
+            &runtime,
+            &dir,
+            Switch {
+                enabled: true,
+                port: 0,
+                lan: true,
+            },
+        )
+        .expect("起控制面")
+        .expect("开关开着该有句柄");
+
+        assert!(
+            server.addr().ip().is_unspecified(),
+            "局域网档绑 0.0.0.0，绑到的是 {}",
+            server.addr()
+        );
+        let code = server.pairing_code().expect("局域网档该有配对码");
+        assert_eq!(code.len(), 8, "配对码是 8 字符");
+
+        let token_file = dir.join(crate::paths::CONTROL_TOKEN_FILE);
+        let persisted = fs::read_to_string(&token_file).expect("长期 token 落盘");
+        assert_eq!(persisted.trim().len(), 43, "token 是 32 字节 base64url");
+        assert_eq!(persisted.trim(), server.token(), "句柄与文件是同一份");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&token_file)
+                .expect("token 文件")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "长期凭据文件必须 0600");
+        }
+
+        server.shutdown();
+        assert!(!dir.join(STATE_FILE).exists(), "停服照旧擦掉握手文件");
+        assert!(
+            token_file.exists(),
+            "长期 token 不随停服消失——那会把所有配过对的客户端踢下线"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 缺省（局域网档关）不留 token 文件：回环档的凭据只活在握手文件里。
+    #[test]
+    fn loopback_mode_writes_no_token_file() {
+        let dir = temp_dir("no-token");
+        let runtime = runtime(Settings::default());
+        let server = start(
+            &runtime,
+            &dir,
+            Switch {
+                enabled: true,
+                port: 0,
+                lan: false,
+            },
+        )
+        .expect("起控制面")
+        .expect("开关开着该有句柄");
+
+        assert!(server.pairing_code().is_none(), "回环档没有配对码");
+        assert!(
+            !dir.join(crate::paths::CONTROL_TOKEN_FILE).exists(),
+            "回环档不写长期 token 文件"
+        );
+        server.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
 }

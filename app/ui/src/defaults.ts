@@ -77,6 +77,7 @@ export const DEFAULT_SETTINGS: Settings = {
   control: {
     enabled: false,
     port: 0,
+    lan: false,
     allow_microphone: false,
     allow_system_audio: false,
     allow_audible_output: false,

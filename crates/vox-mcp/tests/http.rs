@@ -801,3 +801,175 @@ fn voxctl_serve_binary_serves_the_protocol() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(path.parent().expect("父目录"));
 }
+
+// ---- 局域网档（S4 稿 §2.4 / §4：缺省不监听非回环；无/错 token 一律拒；配对码一次性、过期即失效）----
+
+/// 局域网档的开心路径：0.0.0.0 绑得上、配对码换 token、换来的 token 真能调协议面、
+/// 没有 token 照旧 401、同一个码换不到第二次。
+#[test]
+fn lan_mode_pairs_a_code_for_the_long_term_token() {
+    let handle = serve(
+        options("lan-pair")
+            .bind("0.0.0.0:0".parse().expect("地址"))
+            .allow_lan(true),
+        None,
+    )
+    .expect("局域网档该绑得上 0.0.0.0");
+    let addr = SocketAddr::from(([127, 0, 0, 1], handle.addr().port()));
+    let code = handle
+        .pairing_code()
+        .expect("局域网档该有配对码")
+        .to_string();
+    assert_eq!(code.len(), 8, "配对码 8 字符");
+
+    // 配对不需要 Bearer——它就是拿码换 token 的那一步。
+    let pair_body = json!({ "code": code }).to_string();
+    let response = send_once(addr, Req::post(&pair_body, None).target("/pair"));
+    assert_eq!(response.status, 200);
+    let token = response.json()["token"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    assert_eq!(token, handle.token(), "换来的就是本轮那把长期 token");
+
+    // 换来的 token 真能调协议面（0.0.0.0 也接回环连接）。
+    let mut client = Client::connect(addr);
+    let response = client.send(Req::post(&discover_body(), Some(&token)));
+    assert_eq!(response.status, 200);
+    // 无 token / 错 token 一律拒——局域网档不比回环档松。
+    let response = client.send(Req::post(&discover_body(), None));
+    assert_eq!(response.status, 401);
+
+    // 一次性：同一个码第二次换不到了。
+    let response = send_once(addr, Req::post(&pair_body, None).target("/pair"));
+    assert_eq!(response.status, 403);
+
+    handle.shutdown();
+    std::fs::remove_dir_all(state_file("lan-pair").parent().expect("父目录")).ok();
+}
+
+/// 错码 → 401；错满 5 次 → 码作废（真码也换不到，403）——局域网里的蛮力试码到此为止。
+#[test]
+fn pairing_rejects_a_wrong_code_and_locks_after_five_tries() {
+    let handle = serve(
+        options("lan-lock")
+            .bind("0.0.0.0:0".parse().expect("地址"))
+            .allow_lan(true),
+        None,
+    )
+    .expect("起局域网档");
+    let addr = SocketAddr::from(([127, 0, 0, 1], handle.addr().port()));
+    let code = handle.pairing_code().expect("配对码").to_string();
+
+    // 保证错的码：真码第一个字符换成字母表里另一个。
+    let other = if code.starts_with('A') { 'B' } else { 'A' };
+    let wrong_body = json!({ "code": format!("{other}{}", &code[1..]) }).to_string();
+    for attempt in 1..=5 {
+        let response = send_once(addr, Req::post(&wrong_body, None).target("/pair"));
+        assert_eq!(response.status, 401, "第 {attempt} 次错码该是 401");
+    }
+
+    let right_body = json!({ "code": code }).to_string();
+    let response = send_once(addr, Req::post(&right_body, None).target("/pair"));
+    assert_eq!(response.status, 403, "错满 5 次后真码也作废");
+
+    handle.shutdown();
+    std::fs::remove_dir_all(state_file("lan-lock").parent().expect("父目录")).ok();
+}
+
+/// 过期即失效：TTL=0 的码一出生就换不到（S4 稿 §4）。
+#[test]
+fn pairing_code_expires_by_the_ttl() {
+    let handle = serve(
+        options("lan-expiry")
+            .bind("0.0.0.0:0".parse().expect("地址"))
+            .allow_lan(true)
+            .pairing_ttl_ms(0),
+        None,
+    )
+    .expect("起局域网档");
+    let addr = SocketAddr::from(([127, 0, 0, 1], handle.addr().port()));
+    let code = handle.pairing_code().expect("配对码").to_string();
+    let body = json!({ "code": code }).to_string();
+
+    let response = send_once(addr, Req::post(&body, None).target("/pair"));
+    assert_eq!(response.status, 403, "TTL=0：码一出生就过期");
+
+    handle.shutdown();
+    std::fs::remove_dir_all(state_file("lan-expiry").parent().expect("父目录")).ok();
+}
+
+/// 长期 token 跨重启沿用：重启后旧 token 照样能用，配过对的客户端不用重配。
+#[test]
+fn the_lan_token_survives_a_restart() {
+    // token 文件放在用例握手目录**外面**：options() 会删那个目录，别把凭据一起删了。
+    let token_file = std::env::temp_dir().join(format!("vox-mcp-lan-token-{}", std::process::id()));
+    let _ = std::fs::remove_file(&token_file);
+
+    let first = serve(
+        options("lan-token")
+            .bind("0.0.0.0:0".parse().expect("地址"))
+            .allow_lan(true)
+            .token_file(&token_file),
+        None,
+    )
+    .expect("起第一轮");
+    let token = first.token().to_string();
+    first.shutdown();
+
+    let second = serve(
+        options("lan-token")
+            .bind("0.0.0.0:0".parse().expect("地址"))
+            .allow_lan(true)
+            .token_file(&token_file),
+        None,
+    )
+    .expect("起第二轮");
+    assert_eq!(second.token(), token, "长期 token 跨重启沿用");
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], second.addr().port()));
+    let response = send_once(addr, Req::post(&discover_body(), Some(&token)));
+    assert_eq!(response.status, 200, "旧 token 在新进程里照样能用");
+
+    second.shutdown();
+    std::fs::remove_dir_all(state_file("lan-token").parent().expect("父目录")).ok();
+    std::fs::remove_file(&token_file).ok();
+}
+
+/// 配对端点也吃 Origin 403：浏览器页面不许拿它当跨域探针。
+#[test]
+fn pairing_refuses_browser_origins() {
+    let handle = serve(
+        options("lan-origin")
+            .bind("0.0.0.0:0".parse().expect("地址"))
+            .allow_lan(true),
+        None,
+    )
+    .expect("起局域网档");
+    let addr = SocketAddr::from(([127, 0, 0, 1], handle.addr().port()));
+    let body = json!({ "code": handle.pairing_code().expect("配对码") }).to_string();
+
+    let response = send_once(
+        addr,
+        Req::post(&body, None)
+            .target("/pair")
+            .set("Origin", "https://evil.example"),
+    );
+    assert_eq!(response.status, 403);
+
+    handle.shutdown();
+    std::fs::remove_dir_all(state_file("lan-origin").parent().expect("父目录")).ok();
+}
+
+/// 回环档没有配对端点：它的凭据走握手文件，多一个 /pair 就多一个不必要的面。
+#[test]
+fn pairing_endpoint_does_not_exist_in_loopback_mode() {
+    let handle = serve(options("loopback-nopair"), None).expect("起回环档");
+    let addr = SocketAddr::from(([127, 0, 0, 1], handle.addr().port()));
+
+    let response = send_once(addr, Req::post("{}", None).target("/pair"));
+    assert_eq!(response.status, 404);
+
+    handle.shutdown();
+    std::fs::remove_dir_all(state_file("loopback-nopair").parent().expect("父目录")).ok();
+}

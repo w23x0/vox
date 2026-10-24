@@ -137,6 +137,8 @@ export interface ControlSettings {
   enabled: boolean;
   /** 监听端口；`0` = 由系统分配（默认）。小于 1024 的会被芯归 0（保留段）。 */
   port: number;
+  /** 局域网档：绑 0.0.0.0 而不只是回环，配对码换长期 token（S4 §2.4）。默认关。 */
+  lan: boolean;
   /** 允许 Agent 用麦克风。 */
   allow_microphone: boolean;
   /** 允许 Agent 抓某个程序的声音。 */

@@ -57,6 +57,25 @@ API 密钥也可以走环境变量覆盖：`VOX_API_KEY_ALIYUN` / `VOX_API_KEY_G
 { "control": { "enabled": true, "port": 0 } }
 ```
 
+### 1.1 局域网控制面（可选，默认关）
+
+无屏盒子上不能 ssh 进去点设置时，让局域网里的桌面 / Agent 直接连它（S4 稿 §2.4）：
+
+```json
+{ "control": { "enabled": true, "port": 0, "lan": true } }
+```
+
+- 服务绑 `0.0.0.0`，启动日志里打出一行**一次性配对码**（8 字符，5 分钟内有效）——
+  `journalctl -u vox-headless` 就能看到，能读到这条日志的人就是坐在盒子前的人。
+- 客户端拿码换长期 token（一次性）：`curl -X POST http://<盒子IP>:<端口>/pair \
+  -H 'Content-Type: application/json' -d '{"code":"XXXXXXXX"}'` → `{"token":"…"}`。
+  之后所有请求带 `Authorization: Bearer <token>`，协议面还是 `POST /mcp`。
+- token 落在 `<config_dir>/control-token`（0600），**跨重启有效**——配过对的客户端不用重配。
+  错码试满 5 次或超 5 分钟，码即作废：重启服务，journal 里出新码。
+- 鉴权一层不少：没有 / 错 token 一律 401，授权位（`control.allow_*`）与总闸
+  （`control.enabled`）照常生效——**局域网只是"听得多远"，不是"谁能用"**。
+- 端口写进握手文件 `control.json`；本机 CLI 仍走 `127.0.0.1`，不受影响。
+
 ## 2. 装成服务（systemd）
 
 两份 unit，**推荐用户单元**：

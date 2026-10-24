@@ -564,6 +564,10 @@ const zh = {
       "允许外部 Agent（MCP / CLI）连上这台机器。关着时不监听、也不写凭据文件；下面四个授权位一位都不生效。",
     port: "监听端口",
     portDesc: "只绑 127.0.0.1。0 = 由系统分配（默认）；小于 1024 的端口归 0。",
+    lan: "允许局域网访问",
+    lanDesc:
+      "绑 0.0.0.0 而不只是本机——局域网里的 Agent 用一次性配对码换长期 token 后可连（配对码在日志/journal 里，5 分钟有效）。鉴权与授权位照旧生效。",
+    statusRunningLan: "运行中：0.0.0.0:{port}（配对码看日志）",
     credentials: "凭据文件",
     credentialsDesc: "Agent 的端口与 token 在这个文件里（只有本机属主能读）。",
     status: "状态",

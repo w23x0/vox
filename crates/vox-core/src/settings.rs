@@ -305,6 +305,10 @@ pub struct ControlSettings {
     pub enabled: bool,
     /// 监听端口；`0` = 每次启动由系统分配（默认，也是唯一安全的缺省）。
     pub port: u16,
+    /// 局域网档（S4 稿 §2.4）：控制面绑 `0.0.0.0` 而不只是回环，开放一次性配对码换
+    /// 长期 token（码打进 journal，token 落盘 0600）。**默认关**——桌面行为不变；
+    /// 鉴权（Bearer + `Grants` + 总闸）原样生效，这只是「听得多远」，不是「谁能用」。
+    pub lan: bool,
     /// 允许 Agent 用麦克风（`Permission::Microphone`）。
     pub allow_microphone: bool,
     /// 允许 Agent 抓某个程序的声音（`Permission::SystemAudio`）。
@@ -322,6 +326,7 @@ impl Default for ControlSettings {
         Self {
             enabled: false,
             port: 0,
+            lan: false,
             allow_microphone: false,
             allow_system_audio: false,
             allow_audible_output: false,

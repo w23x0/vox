@@ -30,6 +30,9 @@ use vox_core::Settings;
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const USAGE_FILE: &str = "usage.json";
 pub const CONTROL_FILE: &str = "control.json";
+/// 局域网档的**长期 token**（0600，S4 稿 §2.4）：配对换来的凭据落在这里，
+/// 跨重启有效。与握手文件分开——握手文件随进程生死擦掉，这份要留。
+pub const CONTROL_TOKEN_FILE: &str = "control-token";
 
 /// 配置目录的环境变量（无屏回落的第一优先）。桌面不用这条（由 Tauri 给）。
 pub const ENV_CONFIG_DIR: &str = "VOX_CONFIG_DIR";

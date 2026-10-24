@@ -1,8 +1,12 @@
 //! 本机 Streamable HTTP 传输（MCP 2026-07-28）。
 //!
-//! 形状（设计稿 §2.2.1 / §2.5.1）：只绑 `127.0.0.1`、单路径 `/mcp`、**POST-only**、
+//! 形状（设计稿 §2.2.1 / §2.5.1）：缺省只绑 `127.0.0.1`、单路径 `/mcp`、**POST-only**、
 //! 无 session、无 GET、无 SSE 续传。安全面三件：`Origin` 一律 403、`Authorization: Bearer
 //! <token>` 常数时间比较、握手文件 `0600`。
+//!
+//! **局域网档**（S4 稿 §2.4，`ServerOptions::allow_lan`，缺省关）：放行非回环 bind，
+//! 开放 `POST /pair`——一次性配对码换长期 token，码由宿主打进 journal（「物理在场」渠道），
+//! token 落盘 0600（`token_file`）跨重启有效；之后照走 Bearer 鉴权与同一个总闸。
 //!
 //! ```text
 //!   accept ──▶ 解析请求行 ─┬─ 路径不是 /mcp        → 404
@@ -80,6 +84,19 @@ pub const PATH: &str = "/mcp";
 
 /// token 熵（设计稿 §2.5.1）：`getrandom` 取 32 字节 → base64url 无填充 43 字符。
 const TOKEN_BYTES: usize = 32;
+/// token 的字符长度（32 字节 base64url 无填充的确定值；校验落盘凭据用）。
+const TOKEN_LEN: usize = 43;
+
+/// 配对码有效期（缺省 5 分钟，S4 稿 §2.4；`ServerOptions` 可覆盖）。
+const PAIRING_TTL_MS: u64 = 5 * 60_000;
+/// 配对码的随机量：5 字节 = 40 位 → 8 个字符。窗口短 + 次数锁死，局域网蛮力不可行。
+const PAIRING_CODE_BYTES: usize = 5;
+/// 配对码最多试错几次：错满立即作废（S4 稿 §4「配对码一次性」的防蛮力延伸），
+/// 要重新配对就重启服务——journal 里会打出新的码。
+const PAIRING_MAX_ATTEMPTS: u32 = 5;
+/// 配对端点。与 `/mcp` **分开**：它的鉴权方向相反（不带 token、带码），混在一条路径上
+/// 就是把两套校验面搅在一起。
+const PAIR_PATH: &str = "/pair";
 
 /// 连接线程里 `read` 的轮询节拍：每 250 ms 醒一次看 stop 标志与空闲时限。
 ///
@@ -97,11 +114,21 @@ const SSE_KEEP_ALIVE_MS: u32 = 15_000;
 /// 服务端参数。
 #[derive(Debug, Clone)]
 pub struct ServerOptions {
-    /// 监听地址。**只允许回环**（`127.0.0.1` / `::1`），别的地址 [`serve`] 直接拒绝。
+    /// 监听地址。缺省**只允许回环**（`127.0.0.1` / `::1`），别的地址 [`serve`] 直接拒绝；
+    /// [`ServerOptions::allow_lan`] 开着才放行非回环（局域网档，S4 稿 §2.4）。
     pub bind: SocketAddr,
     /// 握手文件（装配层给 `<app_config_dir>/control.json`）。端口、token、pid 写在这里，
     /// CLI 与宿主读它拿地址与凭据。
     pub state_file: PathBuf,
+    /// 局域网档（S4 稿 §2.4）：允许绑非回环地址，并开放 `POST /pair`（配对码换 token）。
+    /// **缺省关**——桌面行为不变，开它是用户在设置里的明确动作（`control.lan`）。
+    pub allow_lan: bool,
+    /// 局域网档的**长期 token** 落盘处（建议 `<config_dir>/control-token`，0600）。
+    /// 局域网档下：文件在 → 沿用（配过对的客户端跨重启仍然有效）；不在 → 生成并写入。
+    /// 回环档不读它——token 每次进程随机，握手文件本身就是凭据。
+    pub token_file: Option<PathBuf>,
+    /// 配对码有效期（毫秒，缺省 5 分钟）。过期即失效（S4 稿 §4 验收）。
+    pub pairing_ttl_ms: u64,
     /// 请求头上限（默认 16 KiB）。
     pub max_header_bytes: usize,
     /// 请求体上限（默认 1 MiB）。
@@ -116,11 +143,15 @@ pub struct ServerOptions {
 
 impl ServerOptions {
     /// 默认值全部照设计稿 §2.5.1：`127.0.0.1:0`（端口由系统分配）、16 KiB / 1 MiB / 60 s / 8；
-    /// 保活 15 s 照 §2.3.1 第 14 条。
+    /// 保活 15 s 照 §2.3.1 第 14 条。局域网档三件（[`ServerOptions::allow_lan`] /
+    /// [`ServerOptions::token_file`] / [`ServerOptions::pairing_ttl_ms`]）缺省全关。
     pub fn new(state_file: impl Into<PathBuf>) -> Self {
         Self {
             bind: SocketAddr::from(([127, 0, 0, 1], 0)),
             state_file: state_file.into(),
+            allow_lan: false,
+            token_file: None,
+            pairing_ttl_ms: PAIRING_TTL_MS,
             max_header_bytes: 16 << 10,
             max_body_bytes: 1 << 20,
             idle_timeout_ms: 60_000,
@@ -133,12 +164,32 @@ impl ServerOptions {
         self.bind = bind;
         self
     }
+
+    /// 开局域网档（S4 稿 §2.4）：放行非回环 bind + 开放配对端点。
+    pub fn allow_lan(mut self, allow: bool) -> Self {
+        self.allow_lan = allow;
+        self
+    }
+
+    /// 长期 token 的落盘处（只在局域网档被读）。
+    pub fn token_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.token_file = Some(path.into());
+        self
+    }
+
+    /// 配对码有效期（测试用 0 钉「过期即失效」，生产走缺省 5 分钟）。
+    pub fn pairing_ttl_ms(mut self, ms: u64) -> Self {
+        self.pairing_ttl_ms = ms;
+        self
+    }
 }
 
 /// 一个跑起来的控制面。`shutdown`（或 `drop`）会停监听、断连接、并擦掉自己写的握手文件。
 pub struct ServerHandle {
     addr: SocketAddr,
     token: String,
+    /// 本轮的配对码（只在局域网档有）；一次性、过期即失效。
+    pairing_code: Option<String>,
     state_file: PathBuf,
     stop: Arc<AtomicBool>,
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
@@ -159,6 +210,12 @@ impl ServerHandle {
     /// 取，这里也给一份，省得为了拿 token 去读文件。
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// 本轮的配对码（局域网档才有）。宿主把它打进 journal——那就是「物理在场」渠道
+    /// （S4 稿 §6 第 4 条的答案）：能读到这条日志的人，就是坐在盒子前的人。
+    pub fn pairing_code(&self) -> Option<&str> {
+        self.pairing_code.as_deref()
     }
 
     /// 停服：置停止标志 → 唤醒接受线程 → join 连接线程 → 擦掉握手文件。
@@ -202,29 +259,42 @@ impl Drop for ServerHandle {
 /// `backend` 是唯一能碰账本/设备的入口，由外壳注入（`voxctl serve` 传 `None`：它是纯协议面
 /// 的调试入口，那时 `tools/call` 会如实地回 `-32603`，而不是假成功）。
 pub fn serve(options: ServerOptions, backend: Option<BoxedBackend>) -> io::Result<ServerHandle> {
-    if !options.bind.ip().is_loopback() {
+    if !options.allow_lan && !options.bind.ip().is_loopback() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "控制面只允许绑回环地址（设计稿 §2.5.1；不做 0.0.0.0 / 远程），收到 {}",
+                "控制面只允许绑回环地址（设计稿 §2.5.1；绑非回环要显式开局域网档 \
+                 `allow_lan`，S4 稿 §2.4），收到 {}",
                 options.bind
             ),
         ));
     }
 
+    // token：局域网档给落盘处 → 长期 token（配过对的客户端跨重启仍有效）；
+    // 其余（回环档、或没给落盘处的局域网档）→ 每次进程随机，握手文件就是凭据。
+    let token = match (&options.token_file, options.allow_lan) {
+        (Some(path), true) => load_or_create_token(path)?,
+        _ => random_token()?,
+    };
     let listener = TcpListener::bind(options.bind)?;
     let addr = listener.local_addr()?;
-    let token = random_token()?;
+    // 配对码只在局域网档存在：回环档的凭据走握手文件，用不着第二次交换。
+    let pairing = options
+        .allow_lan
+        .then(|| Pairing::new(options.pairing_ttl_ms))
+        .transpose()?;
     write_handshake(&options.state_file, addr.port(), &token)?;
 
     let state_file = options.state_file.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let workers = Arc::new(Mutex::new(Vec::new()));
     let wake = Arc::new(Wake::default());
+    let pairing_code = pairing.as_ref().map(|pairing| pairing.code.clone());
     let context = Arc::new(Context {
         slots: Slots::new(options.max_connections),
         options,
         token: token.clone(),
+        pairing: pairing.map(Mutex::new),
         backend: Mutex::new(backend),
         streams: Mutex::new(Vec::new()),
         next_stream: AtomicU64::new(1),
@@ -262,6 +332,7 @@ pub fn serve(options: ServerOptions, backend: Option<BoxedBackend>) -> io::Resul
     Ok(ServerHandle {
         addr,
         token,
+        pairing_code,
         state_file,
         stop,
         workers,
@@ -271,10 +342,32 @@ pub fn serve(options: ServerOptions, backend: Option<BoxedBackend>) -> io::Resul
     })
 }
 
+/// 一次性配对码（局域网档）：`POST /pair` 用它换长期 token（S4 稿 §2.4）。
+struct Pairing {
+    code: String,
+    expires_at: Instant,
+    /// 成功用过（一次性）或错满 [`PAIRING_MAX_ATTEMPTS`] 次后置位：从此只回 403。
+    spent: bool,
+    attempts: u32,
+}
+
+impl Pairing {
+    fn new(ttl_ms: u64) -> io::Result<Self> {
+        Ok(Self {
+            code: random_code()?,
+            expires_at: Instant::now() + Duration::from_millis(ttl_ms),
+            spent: false,
+            attempts: 0,
+        })
+    }
+}
+
 /// 服务端共享状态。`options`/`token` 只读；`backend`、`slots`、`streams` 要跨连接线程。
 struct Context {
     options: ServerOptions,
     token: String,
+    /// 一次性配对码（局域网档才有；回环档 `None`）。
+    pairing: Option<Mutex<Pairing>>,
     backend: Mutex<Option<BoxedBackend>>,
     slots: Slots,
     /// 登记在册的订阅流（ticker 按它们的过滤投递）。
@@ -515,7 +608,8 @@ fn serve_connection(stream: TcpStream, context: &Context, stop: &AtomicBool) -> 
             Head::TooLarge => return conn.reject(Response::status(431)),
         };
 
-        if head.path() != PATH {
+        let path = head.path().to_string();
+        if path != PATH && (context.pairing.is_none() || path != PAIR_PATH) {
             return conn.reject(Response::status(404));
         }
         if head.method != "POST" {
@@ -523,8 +617,33 @@ fn serve_connection(stream: TcpStream, context: &Context, stop: &AtomicBool) -> 
         }
         // Origin：**任何**带 Origin 头的请求一律 403（设计稿 §2.5.1：规范 MUST 校验，我们取最严）。
         // 代价写在设计稿里：浏览器版 MCP Inspector 因此用不了，用 CLI 版。
+        // 配对端点也一样——浏览器页面不许拿它当跨域探针。
         if head.header("origin").is_some() {
             return conn.reject(Response::status(403));
+        }
+        if path == PAIR_PATH {
+            // 配对**不要求** Bearer（它就是拿码换 token 的那一步），但体的分帧与上限照查，
+            // 读完体才判码。一次性交换：回完就关连接，不留半开的门。
+            let length = match body_length(&head) {
+                Ok(length) => length,
+                Err(response) => return conn.reject(response),
+            };
+            if length > context.options.max_body_bytes {
+                return conn.reject(Response::status(413));
+            }
+            if head.expects_continue() {
+                conn.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+                conn.stream.flush()?;
+            }
+            let Some(body) = conn.read_body(length, stop, idle)? else {
+                return Ok(()); // 对端没把体送完就断了
+            };
+            let reply = match pairing_reply(context, &body) {
+                Ok(document) => Response::json(200, document),
+                Err(status) => Response::status(status),
+            };
+            conn.reply(reply)?;
+            return Ok(());
         }
         // 鉴权在**读体之前**：没凭据的请求不该让我们先花内存把体收下来。
         if !authorized(&head, &context.token) {
@@ -844,6 +963,86 @@ fn random_token() -> io::Result<String> {
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// 8 字符配对码：5 字节随机数按 5 bit 一字符铺进 32 字母表（去掉易混的 I/O 与 0/1）。
+fn random_code() -> io::Result<String> {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = [0u8; PAIRING_CODE_BYTES];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| io::Error::other(format!("取随机数失败：{error}")))?;
+    let mut accumulator = 0u32;
+    let mut bits = 0u32;
+    let mut code = String::with_capacity(8);
+    for &byte in &bytes {
+        accumulator = (accumulator << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let index = ((accumulator >> bits) & 0x1f) as usize;
+            code.push(ALPHABET[index] as char);
+        }
+    }
+    Ok(code)
+}
+
+/// `POST /pair`：一次性配对码换长期 token（S4 稿 §2.4 / §4「配对码一次性、过期即失效」）。
+///
+/// 状态码：码错 → 401（还没有任何身份）；过期 / 已用过 / 错满锁死 → 403；
+/// 体不是合法 JSON 或缺 `code` → 400。成功 → `{"token":"<43 字符>"}`。
+/// 成功与错满都置 `spent`：一次性，且局域网里的蛮力试码到此为止。
+fn pairing_reply(context: &Context, body: &[u8]) -> Result<String, u16> {
+    let presented = serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|document| {
+            document
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let Some(presented) = presented else {
+        return Err(400);
+    };
+    let Some(pairing) = &context.pairing else {
+        return Err(404); // 回环档没有配对端点（路由层同样会拦）
+    };
+    let mut pairing = lock(pairing);
+    if pairing.spent || Instant::now() >= pairing.expires_at {
+        return Err(403);
+    }
+    if !constant_time_eq(presented.as_bytes(), pairing.code.as_bytes()) {
+        pairing.attempts += 1;
+        if pairing.attempts >= PAIRING_MAX_ATTEMPTS {
+            pairing.spent = true;
+        }
+        return Err(401);
+    }
+    pairing.spent = true;
+    Ok(json!({ "token": context.token }).to_string())
+}
+
+/// 局域网档的长期 token：文件里有就沿用（配过对的客户端跨重启仍然有效），
+/// 没有就生成并落盘（0600，与握手文件同一套权限纪律）。
+///
+/// 内容不像我们的凭据（空、带空白、长度不对）一律重生成——凭据文件损坏时重新配对
+/// 一次就行，不必让用户手修文件。
+fn load_or_create_token(path: &Path) -> io::Result<String> {
+    if let Ok(text) = fs::read_to_string(path) {
+        let token = text.trim();
+        if token.len() == TOKEN_LEN && !token.contains(char::is_whitespace) {
+            return Ok(token.to_string());
+        }
+    }
+    let token = random_token()?;
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir)?;
+        }
+    }
+    let mut file = create_owner_only(path)?;
+    file.write_all(token.as_bytes())?;
+    file.sync_all()?;
+    Ok(token)
+}
+
 /// 握手文件：`{"port":47123,"token":"<43 字符>","pid":12345,"protocolVersion":"2026-07-28"}`
 /// （设计稿 §2.5.1 逐字）。先写临时文件再 rename，免得 CLI 读到半截 JSON。
 fn write_handshake(path: &Path, port: u16, token: &str) -> io::Result<()> {
@@ -877,8 +1076,9 @@ fn write_handshake(path: &Path, port: u16, token: &str) -> io::Result<()> {
 /// 缺一不可；`pid` / `protocolVersion` 是给人和排错看的，不在这里二次校验——凭据真错了，
 /// 上游会拿 401 说话，那比"我们猜它过期了"准。
 ///
-/// 地址**不读文件里的任何格**：控制面只绑回环（[`serve`] 会拒绝别的地址），所以调用方拿
+/// 地址**不读文件里的任何格**：缺省只绑回环（[`serve`] 会拒绝别的地址），所以本机调用方拿
 /// `127.0.0.1:port` 就行；往握手文件里再存一份 ip 只会多一格可能对不上的东西。
+/// 局域网档下远程客户端不经过这份文件——它的凭据是配对换来的 token，地址就是盒子自己的 IP。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handshake {
     pub port: u16,

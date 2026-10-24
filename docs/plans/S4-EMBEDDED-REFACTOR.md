@@ -4,7 +4,10 @@
 > **已落地**：S4-A 共享宿主层 `vox-host`、S4-B 算子链（`pipeline::chain::Chain` + 逐节自计时 `Chain::timings` / `Runtime::op_timings`）、
 > S4-C 的 `vox-audio-alsa`（crate **+ 无屏档入口**）、回声消除算子 `Op::Aec`（W0/W1/W2/W3/W5，**W4 未做**）、半双工门、廉价重采样档，
 > 以及 **CI 交叉编译**（`.github/workflows/ci-arm64.yml`；证据见 §2.2 / §3 的表与 §4 的验收表）。
-> **未落地**：局域网控制面；AEC 只剩 **W4**（真板子上的播放汇排队量稳定化，见
+> **2026-10-24 补落地：局域网控制面**（§2.4 全条）——`control.lan` 开关（缺省关）、绑 `0.0.0.0`、
+> 一次性配对码换长期 token（码进 journal，token 落 `<config_dir>/control-token` 0600 跨重启）、
+> `POST /pair` 与 `/mcp` 分路径；证据见 §4 验收表「S4-C · 局域网」行。
+> **未落地**：AEC 只剩 **W4**（真板子上的播放汇排队量稳定化，见
 > `docs/plans/S4-C-AEC.md` §9）；S3 后半（`Input::NetIn` 端到端，`NetIn`/`NetOut` 恒假）。
 > （**2026-10-13 订正**：`deb` 已落地——`tools/package-headless.sh --format deb`，见 DIRECTIONS §10.9
 > 同日回填与 `crates/vox-headless/README.md` §4.1；原文"出的是 tar.gz"作废。）
@@ -156,7 +159,7 @@
 | S4-C · 半双工 | 用例：播放中上行为静音、播放结束 + 尾巴后恢复；去掉该逻辑即红。**已落地**（2026-10-11 实测）：`cargo test -p vox-core` = **364 passed / 0 failed**；`cargo test -p vox-core pipeline::golden` = **17 passed**（15 旧场景 + 新场景 `speak_48k_speaker_half_duplex` + 1 条确定性自检），15 份旧金样 `git diff` 空；**去掉压制分支 ⇒ 8 条红** |
 | S4-C · 廉价重采样档 | 便宜档只在升采样方向成立、装配期由入口选、桌面档零差异。**已落地**（2026-10-11 实测）：`cargo test -p vox-dsp` = **34 passed**；桌面 `app/src-tauri` 里 `cheap_resample_factory` **零命中**（只多一行 `resample: vox_dsp::ports::resample_factory()`，`grep -rn cheap_resample_factory crates/ app/` 在 `app/` 下无命中）；`cd tools/bench-dsp && cargo run --release` **exit 0** |
 | S4-C · AEC | 合成回声（译音按固定时延衰减叠回麦克风）下，回声能量下降达标（阈值在细化稿里定）；位为假时该节不装。**已落地**（2026-10-12 回填）：阈值 = **48 kHz 三频带 ERLE ≥ 15 dB**（[`S4-C-AEC.md`](S4-C-AEC.md) §7.2，W0 实测推导）；用例在 `crates/vox-dsp/tests/aec_synthetic.rs`（T1–T4/T6/T7/T13/T14）与 `pipeline/chain.rs::tests`（T5/T8–T12），"位为假时该节不装"钉在差分台 `speak_48k_aec_bit_off` 与 `speak.rs::the_aec_stage_needs_both_the_bit_and_the_setting`。**W4（真板子）未做** |
-| S4-C · 局域网 | 缺省不监听非回环；无 token / 错 token 一律拒；配对码一次性、过期即失效 |
+| S4-C · 局域网 | 缺省不监听非回环；无 token / 错 token 一律拒；配对码一次性、过期即失效。**已落地**（2026-10-24 实测）：`vox-mcp/tests/http.rs` 六条——`serve_refuses_a_non_loopback_bind`（缺省拒 0.0.0.0，既有）、`lan_mode_pairs_a_code_for_the_long_term_token`（配对开心路径 + 无 token 401 + 二次配对 403）、`pairing_rejects_a_wrong_code_and_locks_after_five_tries`（错满 5 次锁死）、`pairing_code_expires_by_the_ttl`（TTL=0 即失效）、`the_lan_token_survives_a_restart`（长期 token 跨重启）、`pairing_refuses_browser_origins` + `pairing_endpoint_does_not_exist_in_loopback_mode`；宿主侧 `vox-host/src/control.rs::{lan_start_binds_wildcard_offers_pairing_and_keeps_the_long_term_token, loopback_mode_writes_no_token_file}`（0600 token 文件、停服后 token 留、握手文件擦） |
 | S4-C · 自计时 | 快照里每个算子都有耗时与实时倍率；热路径零新增分配（用例或基准佐证） |
 | S4-C · CI | ARM64 交叉构建产物可在 `qemu-user` 下跑通 `cargo test -p vox-core -p vox-dsp`。**已落地**（2026-10-11 按代码核）：`.github/workflows/ci-arm64.yml` —— `aarch64-unknown-linux-gnu` 目标 + `qemu-aarch64 -L /usr/aarch64-linux-gnu` 跑 `cargo test --target aarch64-unknown-linux-gnu -p vox-core -p vox-dsp --locked`；**本机未跑它**（要交叉工具链 + qemu-user） |
 
@@ -179,6 +182,9 @@
    （**已答**：选 `sonora-aec3`（WebRTC AEC3 的纯 Rust 移植），SpeexDSP 出局——理由与逐条出处见
    `docs/plans/S4-C-AEC.md` §2.2/§2.3。）
 4. 配对码的"物理在场"渠道在无屏盒子上具体用哪种。
+   （**已答**（2026-10-24 落地时定）：**journal**——`start()` 把配对码打进 `tracing::info`，
+   无屏盒子上运维 `journalctl -u vox-headless` 就能读到；能读到这条日志的人就是坐在盒子前的人。
+   见 `crates/vox-host/src/control.rs::start` 的日志行。）
 5. ALSA 与 PipeWire 同时存在时，缺省选谁、能力位怎么报。
    （**已答**：**按档位定，不做运行时探测切换**——无屏档缺省 ALSA、桌面档仍是 PipeWire；
    见 `docs/plans/S4-C-ALSA.md` §6.2 与已落地的 `crates/vox-headless/src/platform/linux.rs`。）

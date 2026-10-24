@@ -28,7 +28,7 @@ type ControlView =
   | { kind: "loading" }
   | { kind: "applying" }
   | { kind: "off" }
-  | { kind: "running"; port: number | null }
+  | { kind: "running"; port: number | null; lan: boolean }
   | { kind: "failed"; error: string | null };
 
 /**
@@ -37,17 +37,22 @@ type ControlView =
  * - 快照还没到 = 还不知道（不闪一句假话）；
  * - 设置与后端**按下去的那一档**不一致 = 正在起停（这两句都可能说错，所以都不说）；
  * - 后端说开关关着 = 没在监听；
- * - 后端说在监听 = 运行中（端口取**实际绑上**的那个：`port` 是 0 时只有它知道）；
+ * - 后端说在监听 = 运行中（端口取**实际绑上**的那个：`port` 是 0 时只有它知道；
+ *   局域网档另说一句——绑的是 0.0.0.0，配对码在日志里）；
  * - 开关开着却没在监听 = 起不来（带上后端给的原因）。
  */
 function controlView(snapshot: Snapshot | null, wanted: ControlSettings): ControlView {
   if (!snapshot) return { kind: "loading" };
   const status = snapshot.control;
-  if (status.enabled !== wanted.enabled || status.port !== wanted.port) {
+  if (
+    status.enabled !== wanted.enabled ||
+    status.port !== wanted.port ||
+    status.lan !== wanted.lan
+  ) {
     return { kind: "applying" };
   }
   if (!status.enabled) return { kind: "off" };
-  if (status.running) return { kind: "running", port: status.bound_port };
+  if (status.running) return { kind: "running", port: status.bound_port, lan: status.lan };
   return { kind: "failed", error: status.error };
 }
 
@@ -141,7 +146,9 @@ function statusText(t: Translate, view: ControlView): string {
     case "off":
       return t("agent.statusOff");
     case "running":
-      return t("agent.statusRunning", { port: view.port ?? "—" });
+      return view.lan
+        ? t("agent.statusRunningLan", { port: view.port ?? "—" })
+        : t("agent.statusRunning", { port: view.port ?? "—" });
     case "failed":
       return t("agent.statusFailed", { error: view.error ?? t("agent.statusUnknown") });
   }
@@ -199,6 +206,17 @@ export function AgentControlPage() {
                 checked={control.enabled}
                 label={t("agent.enabled")}
                 onChange={(enabled) => patch({ control: { enabled } })}
+              />
+            }
+          />
+          <SettingsItem
+            title={t("agent.lan")}
+            desc={t("agent.lanDesc")}
+            control={
+              <Toggle
+                checked={control.lan}
+                label={t("agent.lan")}
+                onChange={(lan) => patch({ control: { lan } })}
               />
             }
           />

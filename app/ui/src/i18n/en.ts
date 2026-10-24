@@ -558,6 +558,10 @@ const en = {
       "Let an external agent (MCP / CLI) connect to this machine. While off nothing listens and no credential file is written; the four permission bits below have no effect.",
     port: "Listen port",
     portDesc: "Loopback only (127.0.0.1). 0 = assigned by the system (default); ports below 1024 fall back to 0.",
+    lan: "Allow LAN access",
+    lanDesc:
+      "Bind 0.0.0.0 instead of loopback only — agents on the LAN exchange a one-time pairing code for a long-term token (the code is in the log/journal, valid for 5 minutes). Auth and permission bits still apply.",
+    statusRunningLan: "Running: 0.0.0.0:{port} (pairing code in the log)",
     credentials: "Credential file",
     credentialsDesc: "The agent's port and token live in this file (readable only by this machine's owner).",
     status: "Status",

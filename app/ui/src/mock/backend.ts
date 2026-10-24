@@ -405,6 +405,7 @@ export function createMockApi(): VoxApi {
     return {
       enabled: wanted.enabled,
       port: wanted.port,
+      lan: wanted.lan,
       running,
       bound_port: running ? (wanted.port !== 0 ? wanted.port : MOCK_BOUND_PORT) : null,
       error:

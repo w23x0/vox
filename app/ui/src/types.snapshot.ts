@@ -202,6 +202,8 @@ export interface ControlStatus {
   enabled: boolean;
   /** 同一次按下去的端口；`0` = 由系统分配。 */
   port: number;
+  /** 同一次按下去的局域网档；true = 绑了 0.0.0.0、配对码在 journal 里。 */
+  lan: boolean;
   /** 事实：真的在监听吗。 */
   running: boolean;
   /** 实际绑上的端口（`port` 是 0 时只有这里才知道）；没在跑时 null。 */
