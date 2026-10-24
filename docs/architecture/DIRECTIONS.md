@@ -929,6 +929,52 @@ clippy **0 warning**、`npm run verify` 全绿——链见 `app/ui/package.json`
   与上面同轮读数（未新跑全量 npm verify：本轮只改脚本与文档，`--fast` 覆盖
   fmt / clippy / workspace test / 金样；收口时以全量 `tools/audit.sh` 为准）。
 
+### 10.10 测试瘦身（2026-10-24，用户拍板「直接做」）
+
+> 背景：用户判断「没意义的测试太多了」。全仓库 1 072 个测试函数（`#[test]` + `#[tokio::test]`，
+> 含 `tests/` 集成目录）由七个分组审查逐个读函数体分类，判据四条：D1 真实墙钟/时序轮询、
+> D2 钉私有内部状态、D3 同文件同路径重复、D4 永真/mock 自嗨；保护清单（金样机制、线上报文
+> 形状、能力位真值、serde 兼容、多语言契约、`#[ignore]` 硬件测试、诚实性降级钉）一个不碰。
+
+- **结论**：这套测试的实际质量比体感好——约 95% 是契约级，D1 墙钟依赖在 `cloud/`、`runtime`、
+  `pipeline`、`overlay` 全是注入时钟（`TestClock` / 显式帧号），net / media_pipe 已于 10-13 去
+  墙钟化。真正命中判据的：**纯删 15 条 + 折叠并入 9 条（断言并入同文件严格超集的保留目标）**。
+- **纯删**（D4 永真/同义反复 6：`iids_are_nonzero`、`virtual_cable_check_does_not_panic`、
+  `empty_metric_serializes_as_unknown_instead_of_fake_zero`、`dropped_blocks_only_warn_on_the_first_and_every_25th`、
+  `transport_reports_quiet_and_closed_apart`、`denoiser_creates_successfully`；D2 私有钉 3：
+  `download_dir_is_under_a_writable_root`、`last_frame_time_is_recorded_for_the_animation`（只写字段全仓无读者）、
+  `gpt_uses_id_suffixed_secret_path_and_roundtrips`（Gpt 臂往返保留、文件名钉子删除并改名
+  `gpt_roundtrips_through_its_own_secret_path`）；D1 墙钟 2：`now_ms_is_monotonic`（5ms 真睡对
+  违规实现检测力≈0）、`refuses_when_build_too_low`（跨文件重测 osver，断言并入
+  `unsupported_message_names_the_number`）；D3 严格子集 4：`download_url_matches_the_pinned_file_name`、
+  `denoise_is_skipped_when_the_capture_rate_is_not_48k` 与 `a_broken_denoiser_degrades_instead_of_failing`
+  （均为 `the_two_denoise_degrades_report_differently` 的逐行子集）、`auto_repeat_produces_no_extra_events`
+  （两态状态机，`press_and_release_yields_one_each` 已钉「按住不重复」）。
+- **折叠并入**：`exclude_mode_is_selected_without_tree` → `activation_params_point_at_the_boxed_struct`；
+  `qwen35_and_gpt_still_hot_update` → `language_change_is_a_hot_update_not_a_reconnect`；
+  `fatal_codes_are_matched_regardless_of_casing_and_separators`（连字符变体一行并入
+  `key_and_quota_errors_are_fatal_but_hiccups_are_not`）；`flush_writes_files_to_disk`（三断言并入
+  `flush_writes_settings_and_usage_atomically`）；`round_trip_usage` 与
+  `load_settings_returns_default_when_dir_missing`（保留目标同为严格超集）；
+  `recv_before_connect_fails_gracefully` → 并入后改名 `send_and_recv_before_connect_fail_gracefully`；
+  `audio_probes_do_not_panic` 与 `the_chain_only_resets_the_stages_with_stream_state`（保留目标超集）。
+- **两条 M 级争议逐条亲核后保留**：`a_server_that_never_answers_is_a_timeout_not_a_hang`（
+  `FailureKind::Timeout` 端到端分类的唯一覆盖）、`background_thread_flushes_without_explicit_flush`（
+  去抖线程自落盘 + 悬垂指针 decoy 围栏，独一份回归防护）。
+- **金样 20 份一个字节没动**；`docs/plans/` 两处历史施工稿（S0/S4-B）里的旧测试名**不改内文**
+  （历史记录规矩），以本节为准。
+- **读数（2026-10-24 实测，Linux 主机）**：瘦身后 `cargo clippy --workspace --all-targets --
+  -D warnings` = 0 warning；`cargo test --workspace --no-fail-fast` = **935 passed / 0 failed /
+  14 ignored**（基线 952）。删的 24 个测试函数里约 7 个属 `vox-audio-win`（整 crate
+  `#![cfg(windows)]`，本机从不运行），它们的读数下降只在 Windows CI 生效。
+- **audit 基线重锚**：`workspace_passed` 低于旧基线必报 `regress`（机制见 `tools/audit.sh`），
+  本轮为**有意的**读数下降——删除 `tools/.audit-log/baseline.txt` 后重跑 audit 让它落新基线。
+- **规矩同步**：`.omp/RULES.md` 第 7 条补「加钉只钉行为契约，不钉瞬时行为/私有内部状态/
+  重复路径」——不改这条，瘦完还会长回来。
+- **顺带查明不动**：`crates/vox-net/examples/aliyun_probe.rs` 有 26 个 `#[test]`，examples 目标
+  不进 `cargo test` 门禁（只编译不运行），是真 key 探针工具的自检——保留；若想让它进门禁，
+  另行拍板在 CI 加 `cargo test -p vox-net --example aliyun_probe`。
+
 ---
 
 ## 参考与关联
