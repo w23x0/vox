@@ -9,6 +9,7 @@
 //! main          解析命令行 + 装日志 + 分派（薄，没有业务）
 //! headless      装配（Assembly）与跑起来的那一份（Daemon）——装配层本体
 //! config        这一档的密钥文件名（目录回落与读设置在 `vox_host::paths`）
+//! media         媒体面的装配（S3）：起监听/出站池、token 三步、`media.json` 发布/擦除
 //! status        状态出口：能力位报告 JSON + 清单 JSON（S0 §4.3-A）+ 芯事件 → 结构化日志
 //! platform      `cfg(target_os)` 分流：LinuxHeadless 的档位、事实、音频三件套
 //! sys           日志（跟 OS 打交道的小件）
@@ -34,6 +35,7 @@
 pub mod cli;
 pub mod config;
 pub mod headless;
+pub mod media;
 pub mod platform;
 pub mod status;
 pub mod sys;

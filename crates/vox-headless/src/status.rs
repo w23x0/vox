@@ -75,8 +75,9 @@ mod tests {
     use vox_core::Settings;
 
     fn runtime() -> Runtime {
-        let runtime = Runtime::new(Settings::default(), vox_host::clock::local_clock());
-        runtime.set_host_facts(crate::platform::host_facts());
+        let settings = Settings::default();
+        let runtime = Runtime::new(settings.clone(), vox_host::clock::local_clock());
+        runtime.set_host_facts(crate::platform::host_facts(&settings));
         runtime
     }
 
@@ -152,8 +153,9 @@ mod tests {
         let settings = Settings::from_json(
             r#"{"listen":{"target":{"executable":"Discord","display_name":"Discord"}}}"#,
         );
+        let facts_settings = Settings::default();
         let runtime = Runtime::new(settings, vox_host::clock::local_clock());
-        runtime.set_host_facts(crate::platform::host_facts());
+        runtime.set_host_facts(crate::platform::host_facts(&facts_settings));
 
         let json = composition_json(&runtime).expect("清单该能序列化");
         let document: serde_json::Value = serde_json::from_str(&json).expect("合法 JSON");

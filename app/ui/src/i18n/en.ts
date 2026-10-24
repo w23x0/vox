@@ -525,6 +525,7 @@ const en = {
       permission: "Needs permission first: allow it in the system (e.g. add the user to the input group, allow recording or overlays), then restart this app.",
       notBuilt: "This version does not include this feature.",
       notWired: "This device can do it, but this version doesn't support it yet. It will work automatically once a later version does — no setting to change.",
+      disabled: "The media plane is off: enable \"enabled\" in the net section of settings.json (the headless config surface).",
       pendingReboot: "The driver is installed or removed, but a system reboot is required to take effect.",
       busy: "Temporarily unavailable: another program is holding the device; it recovers once released.",
     },

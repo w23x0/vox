@@ -87,6 +87,9 @@ pub struct Assembly {
     /// 本机的端口。`Core::assemble` 只读它，**留给 [`Daemon::start`] 装引擎**——
     /// 报告三模式走不到那一步，所以这一份在那里只是原样带过去。
     ports: HostPorts,
+    /// 媒体面（S3 稿 §2.6.3）。报告三模式**不起**（不 bind / 不 connect，[`Probe::Nothing`] 口径），
+    /// 那时它是 `None`，媒体面两位如实报 `not_wired` / `disabled`。
+    media: Option<crate::media::MediaHandle>,
 }
 
 /// 这一档的"本机有什么"，一次列清。
@@ -152,7 +155,13 @@ impl Assembly {
         } else {
             Notes::Never
         };
-        let core = Core::assemble(paths, &ports, persist_mode, notes, Finish::InAssemble)?;
+        let core = Core::assemble(
+            paths.clone(),
+            &ports,
+            persist_mode,
+            notes,
+            Finish::InAssemble,
+        )?;
 
         // 5. 设备快照。无屏档**只扫一次**：没有界面要秒级反映插拔，插拔后重启进程即可
         //    （周期性枚举留给下一轮，见 EMBEDDED §3.2）。报告模式连这一次都不扫
@@ -180,7 +189,25 @@ impl Assembly {
             "控制面开关（来自 settings.control；改完要重启进程才生效）"
         );
 
-        Ok(Self { core, ports })
+        // 6. 媒体面（S3 稿 §2.6.3 装配次序第 1 步）：**只常驻模式起**——报告三模式
+        //    不 bind、不 connect（§2.2.2 的 `Probe::Nothing` 口径），那时媒体句柄是
+        //    `None`，两位按设置如实报（`disabled` / `not_wired`）。
+        //    入站与出站互不挡：一边失败另一边照起，各自的位各自如实报。
+        let media = if probe == Probe::Audio {
+            crate::media::start(&core.runtime, config::media_path(&paths))?
+        } else {
+            tracing::debug!("报告模式：不起媒体面（不 bind、不 connect）");
+            None
+        };
+
+        // 7. 事实注入排在媒体面之后（事实没齐就开门 = 广告了做不到的事，与控制面同一条纪律）：
+        //    `Core::assemble` 第 5 步注入的是"媒体面还没起"的那一份，这里用真句柄重注。
+        core.runtime.set_host_facts(platform::host_facts_with_media(
+            media.as_ref(),
+            &core.runtime.settings(),
+        ));
+
+        Ok(Self { core, ports, media })
     }
 
     pub fn runtime(&self) -> &Runtime {
@@ -207,6 +234,8 @@ pub struct Daemon {
     /// 共享宿主层那一份（账本、落盘、配置目录、时钟）。
     core: Core,
     engine: Arc<PipelineEngine>,
+    /// 媒体面句柄。声明在 `engine` 之后：析构先收引擎线程，再断媒体连接、擦 `media.json`。
+    media: Option<crate::media::MediaHandle>,
     /// 网络运行时。`WsTransport::new(handle)` 只拿 `Handle`，而句柄**不保活** runtime，
     /// 所以这里得留一份；它在运行期只被读一次（`HostPorts::engine` 的传输工厂闭包拿的是
     /// `Handle`），所以字段名前缀下划线。声明在 `engine` **之后**：析构按声明顺序来，
@@ -217,7 +246,7 @@ pub struct Daemon {
 impl Daemon {
     /// 接上网络运行时与流水线引擎（`HostPorts::engine` 同时把引擎注入账本）。
     pub fn start(assembly: Assembly) -> Result<Self> {
-        let Assembly { core, ports } = assembly;
+        let Assembly { core, ports, media } = assembly;
 
         // 网络运行时由本进程自建（X18：桌面档复用 Tauri 那一个）。**报告三模式走不到这里**，
         // 所以那个 runtime 不会被建出来。
@@ -230,11 +259,43 @@ impl Daemon {
         let transport: TransportFactory =
             Box::new(move || Box::new(vox_net::WsTransport::new(handle.clone())));
 
-        let engine = ports.engine(&core.runtime, transport);
+        // 媒体面的两处覆盖（S3 稿 §2.6.3 第 2 步）：采集换成分派壳（Net → 监听，其余 → 设备），
+        // 出站工厂递给 `Deps.net_out`。报告三模式走不到这里，媒体句柄是 `None`。
+        // 媒体面分派壳**就地包住**设备采集工厂（S3 稿 §2.6.3 第 2 步的
+        // `capture: media.capture_factory(platform.capture)`）：包完递给 `engine_from`
+        // 当基础采集工厂——`MediaOverrides.capture` 留空（`unwrap_or` 吃到的就是包装后的）。
+        let capture = crate::media::capture_dispatch(
+            ports.capture,
+            media.as_ref().and_then(|media| media.listener_arc()),
+        );
+        let overrides = vox_host::MediaOverrides {
+            capture: None,
+            net_out: media.as_ref().and_then(|media| media.net_out_factory()),
+        };
+        if let Some(media) = &media {
+            if let Some(stats) = media.stats() {
+                tracing::info!(
+                    frames_in = stats.frames_in,
+                    frames_out = stats.frames_out,
+                    connected = stats.connected,
+                    "媒体面统计（装配期快照；此后随帧更新）"
+                );
+            }
+        }
+
+        let engine = vox_host::engine_from(
+            &core.runtime,
+            transport,
+            capture,
+            ports.playback,
+            ports.resample,
+            overrides,
+        );
 
         Ok(Self {
             core,
             engine,
+            media,
             _net: net,
         })
     }
@@ -280,6 +341,11 @@ impl Daemon {
             control.shutdown();
         }
         self.engine.shutdown();
+        // 媒体面在流水线之后、落盘之前（S3 稿 §2.6.3 第 4 步）：先断连接再擦 `media.json`，
+        // 免得同机对端拿着一份指向已死端口的发布面。
+        if let Some(media) = &self.media {
+            media.shutdown();
+        }
         self.core.persist.flush();
         tracing::info!("已收摊");
     }
@@ -412,10 +478,13 @@ fn check_manifests(runtime: &Runtime, legs: &[Pipeline]) -> Vec<String> {
 ///   见 `docs/platform/EMBEDDED.md` §2）。报出来比让用户按下去才发现好。
 fn legs_to_check(settings: &Settings) -> Vec<Pipeline> {
     let mut legs = vec![Pipeline::Speak];
-    if settings.listen.target.is_some() {
+    // 听人说话的输入有两路（S3）：程序环回，或媒体面 `net_in`。配了其中任一路，这条腿都要验。
+    if settings.listen.target.is_some() || settings.net_listen_enabled() {
         legs.push(Pipeline::Listen);
     } else {
-        tracing::debug!("听人说话还没选目标程序：这次自检跳过它（不是装不上，是还没配）");
+        tracing::debug!(
+            "听人说话还没配（既没选目标程序，媒体面也没开）：这次自检跳过它（不是装不上，是还没配）"
+        );
     }
     legs
 }

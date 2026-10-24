@@ -119,7 +119,8 @@ export type UnavailableReason =
   | "not_built"
   | "not_wired"
   | "pending_reboot"
-  | "busy";
+  | "busy"
+  | "disabled";
 
 /** 一位的状态：关着必带 reason（芯侧不变量 `CapabilityStatus::is_consistent`）。 */
 export interface CapabilityStatus {

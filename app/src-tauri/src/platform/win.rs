@@ -11,6 +11,7 @@ use vox_core::composition::HostKind;
 use vox_core::pipeline::{CaptureFactory, PlaybackFactory};
 use vox_core::ports::{Clock, DeviceRegistry, HotkeyHost, PortResult};
 use vox_core::runtime::Runtime;
+use vox_core::Settings;
 
 use super::{GeometryCallback, OverlayFailure, VirtualDeviceStatus};
 use crate::state::OverlayHandle;
@@ -121,7 +122,7 @@ pub fn host_kind() -> HostKind {
 /// 占用信号再接，§2.5.4）。
 ///
 /// 关掉的位**必须**在档位上限里，否则芯会当成外壳 bug 报一条 `Notice`（上限是硬的）。
-pub fn host_facts() -> HostFacts {
+pub fn host_facts(_settings: &Settings) -> HostFacts {
     let mut off = BTreeMap::new();
 
     if !vox_audio_win::process_loopback_available() {
@@ -255,7 +256,9 @@ mod tests {
                 CapabilityStatus::off(UnavailableReason::NotBuilt)
             );
             assert_eq!(
-                host_facts().off.get(&Capability::VrCaptions),
+                host_facts(&Settings::default())
+                    .off
+                    .get(&Capability::VrCaptions),
                 Some(&UnavailableReason::NotBuilt),
                 "没编 feature 就必须报关，界面才不会渲染那个开关"
             );
@@ -271,7 +274,9 @@ mod tests {
                     "没有 SteamVR 运行期 / 没有头显就不许报开"
                 );
                 assert_eq!(
-                    host_facts().off.get(&Capability::VrCaptions),
+                    host_facts(&Settings::default())
+                        .off
+                        .get(&Capability::VrCaptions),
                     Some(&UnavailableReason::Unsupported),
                     "位为假必须报关"
                 );

@@ -63,7 +63,7 @@ export const CAPABILITY_KEY: Record<HostCapability, string> = {
   soft_aec: "capabilities.bit.softAec",
 };
 
-/** reason → 文案 key。**七种全覆盖**（缺一种就会在界面上漏出 key）。 */
+/** reason → 文案 key。**八种全覆盖**（缺一种就会在界面上漏出 key）。 */
 const REASON_KEY: Record<UnavailableReason, string> = {
   unsupported: "capabilities.reason.unsupported",
   not_installed: "capabilities.reason.notInstalled",
@@ -72,6 +72,7 @@ const REASON_KEY: Record<UnavailableReason, string> = {
   not_wired: "capabilities.reason.notWired",
   pending_reboot: "capabilities.reason.pendingReboot",
   busy: "capabilities.reason.busy",
+  disabled: "capabilities.reason.disabled",
 };
 
 /** reason 的全集（`REASON_KEY` 的键）。假后端的 `?off=` 校验、检查脚本的遍历都读它。 */

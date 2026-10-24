@@ -293,6 +293,8 @@ fn assemble(
     let engine = ports.engine(
         &runtime,
         net::transport_factory(tauri::async_runtime::handle().inner().clone()),
+        // 桌面档不接媒体面（S3 稿 §0.1"不做"表第二行）。
+        vox_host::MediaOverrides::none(),
     );
 
     // 控制面（Agent 面）的 reconciler。**这里只是构造**：不监听、不起服务、也不挂监听器——
@@ -369,7 +371,7 @@ fn assemble(
     //     就是那个句柄**（§3.2 ①）；Windows 上只读探测 VB-CABLE，不建节点。
     //     返回的那一位不用接：它在下面跟其余事实一起报（`virtual_mic_ensure()` 只负责"把路打开"）。
     platform::virtual_mic_ensure();
-    let facts = host_facts();
+    let facts = host_facts(&runtime.settings());
     tracing::debug!(
         tier = ?facts.host,
         off = ?facts.off.keys().map(|bit| bit.id()).collect::<Vec<_>>(),

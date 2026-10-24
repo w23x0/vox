@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use vox_core::Settings;
 
 use parking_lot::Mutex;
 use vox_core::runtime::Runtime;
@@ -92,7 +93,7 @@ pub fn stop() {
 ///
 /// 返回值 = 事实真的变了（调用方据此补发一声 `DevicesChanged`，见轮询循环里的注释）。
 fn refresh_host_facts(runtime: &Runtime) -> bool {
-    let facts = crate::platform::host_facts();
+    let facts = crate::platform::host_facts(&Settings::default());
     if runtime.host_facts() == facts {
         return false;
     }
@@ -110,7 +111,7 @@ mod tests {
     /// 调用方据此补发一声 `DevicesChanged`，界面才会重取快照里的能力位（§2.6 R7）。
     #[test]
     fn host_facts_refresh_reports_only_real_changes() {
-        // 观测槽是进程级的，而这条用例要前后比两次 `host_facts()`：与写槽的用例
+        // 观测槽是进程级的，而这条用例要前后比两次 `host_facts(&Settings::default())`：与写槽的用例
         // （`platform::tests` 里那两条）串起来跑，免得把测试并行造的假象当成竞态。
         let _guard = crate::platform::OBSERVED_BIT_LOCK.lock();
         let runtime = Runtime::new(Settings::default(), crate::platform::clock());
@@ -121,7 +122,10 @@ mod tests {
             refresh_host_facts(&runtime),
             "首次刷新要把外壳的事实注入进去，并报出这次变化"
         );
-        assert_eq!(runtime.host_facts(), crate::platform::host_facts());
+        assert_eq!(
+            runtime.host_facts(),
+            crate::platform::host_facts(&Settings::default())
+        );
 
         // 第二次：同一份事实再报一次不算变化（否则每个 tick 都会补发事件）。
         assert!(

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use vox_core::capability::{Capability, HostFacts, UnavailableReason};
 use vox_core::composition::HostKind;
 use vox_core::ports::{DeviceRegistry, PortResult};
+use vox_core::Settings;
 
 use super::Platform;
 
@@ -59,7 +60,8 @@ pub fn platform() -> PortResult<Platform> {
 
 /// **这台机器现在的事实**（S0 §2.5.0 第 2 步）：只报"关掉的位"，其余按档位上限算开。
 ///
-/// 上限那张表在芯里（`host_ceiling(LinuxHeadless)` = `mic` + `background_service` + `soft_aec`），
+/// 上限那张表在芯里（`host_ceiling(LinuxHeadless)` = `mic`、`background_service`、
+/// `soft_aec`、`net_in`、`net_out` 五位，S3 稿 §2.2.3），
 /// 这里**只填 off**，绝不另立一张。逐位说清定义者：
 ///
 /// | 位 | 这一档怎么定 | 定义者 |
@@ -68,21 +70,59 @@ pub fn platform() -> PortResult<Platform> {
 /// | `background_service` | `false(not_wired)` | 要的是 systemd unit 在不在（EMBEDDED §3.3）。**unit 与打包已经落地**（`crates/vox-headless/systemd/` 两份 + `tools/package-headless.sh`），但这一位还**没有检测者**：问 systemd 要状态得走 D-Bus（`org.freedesktop.systemd1`），而"无屏盒子上有没有 systemd 会话总线"本身还是个未知数——在位能真的问出答案之前照实报 `not_wired`（"这段路还没接上"），不拿"unit 文件存在"当凭据 |
 /// | `soft_aec` | 按 B1–B4 判（见 [`soft_aec_unavailable_reason`]） | 这个构建编没编进去 × 采集与播放同不同卡 × 采集率在不在支持集内 × AEC 工厂起不起得来（`docs/plans/S4-C-AEC.md` §4.3）。**裸板子上才可能是开的**：B2 要"缺省的采集口与播放口同属一张卡"，而 `default` 经 PipeWire 桥时卡名认不出来（`card=-1`）⇒ 照实报 `unsupported`；只有 `default` 真的解析到一块声卡（无屏盒子的常态）这一位才可能开 |
 ///
+/// | `net_in` / `net_out` | 总闸关 → `disabled`；开了但这次没起 → `not_wired`（S3 稿 §2.2.3） | 常驻模式 = [`MediaListener::bind`] 绑上 / [`MediaOut::spawn`] 起池（[`host_facts_with_media`] 重注入）；报告三模式不 bind，两位如实报 `not_wired` |
+///
 /// 其余宿主位（`captions` / `tray` / `global_hotkey` / `virtual_mic` / `program_tap` /
-/// `vr_captions` / `net_in` / `net_out` / `file_config`）**不进 `off`**：它们在
+/// `vr_captions` / `file_config`）**不进 `off`**：它们在
 /// `host_ceiling(LinuxHeadless)` 之外，芯直接算 `false(unsupported)`。塞进 `off` 反而会被芯
 /// 当成外壳 bug（`HostFacts::excess_off_bits`）——那是"谎报能力"的结构性封堵，见 §2.5.0 第 4 步。
-pub fn host_facts() -> HostFacts {
+pub fn host_facts(settings: &Settings) -> HostFacts {
     let mut off = BTreeMap::from([(Capability::BackgroundService, UnavailableReason::NotWired)]);
     if let Some(reason) = soft_aec_unavailable_reason() {
         off.insert(Capability::SoftAec, reason);
     }
+    // 媒体面（S3 稿 §2.2.3）：这个签名**没有媒体句柄**——报告三模式（不 bind）与
+    // 常驻装配里"媒体面还没起"的那一针都用它。位按设置如实报：
+    // 总闸关 → `disabled`；开了但这次没起（报告模式不 bind）→ `not_wired`。
+    // 常驻模式的真值由 [`host_facts_with_media`] 在媒体面起来之后重注入。
+    let net_reason = if settings.net.enabled {
+        UnavailableReason::NotWired
+    } else {
+        UnavailableReason::Disabled
+    };
+    off.insert(Capability::NetIn, net_reason);
+    off.insert(Capability::NetOut, net_reason);
     HostFacts {
         host: host_kind(),
         off,
         // 无屏档不建虚拟麦节点（这一位在上限之外），所以没有"译音往哪送才算虚拟麦"这回事。
         virtual_mic_device: None,
     }
+}
+
+/// 常驻模式装配用的那份：媒体面**真的起来之后**，两位按句柄报（S3 稿 §2.6.3）。
+///
+/// | 位 | 句柄在 | 句柄不在 |
+/// | --- | --- | --- |
+/// | `net_in` | 真（监听真的绑上了） | 总闸关 → `disabled`；绑失败 → `busy`；其余 → `not_wired` |
+/// | `net_out` | 真（出站池起来了；连接状态进统计不进位） | 总闸关 → `disabled`；没配对端凭据 / 池没起来 → `not_wired` |
+pub fn host_facts_with_media(
+    media: Option<&crate::media::MediaHandle>,
+    settings: &Settings,
+) -> HostFacts {
+    let mut facts = host_facts(settings);
+    let Some(media) = media else {
+        return facts; // 常驻但用户没开媒体面：`host_facts` 按设置报的那份就是真话
+    };
+    if media.listener().is_some() {
+        facts.off.remove(&Capability::NetIn);
+    } else if media.bind_error().is_some() {
+        facts.off.insert(Capability::NetIn, UnavailableReason::Busy);
+    }
+    if media.out().is_some() {
+        facts.off.remove(&Capability::NetOut);
+    }
+    facts
 }
 
 /// `soft_aec` 为什么不能开（`docs/plans/S4-C-AEC.md` §4.3 的 B1–B4）。全过 = `None` = 位开。
@@ -135,7 +175,7 @@ fn soft_aec_reason_from(
 
 /// B2：缺省的那一对采集口与播放口是不是同一张卡。
 ///
-/// 判据要两条**设备 id**，而这里的 `host_facts()` 是个 `fn()`（`vox_host::HostPorts::facts`
+/// 判据要两条**设备 id**，而这里的 `host_facts()` 是个 `fn(&Settings)`（`vox_host::HostPorts::facts`
 /// 的类型），拿不到设置里选的设备名，所以取**缺省的那一对**（设备目录里被标了 `is_default`
 /// 的那两条）；任一取不到就按不成立报（"认不出是同一张卡" ≠ "是同一张卡"）。
 ///
@@ -215,14 +255,19 @@ mod tests {
     use vox_core::settings::ModelProvider;
 
     fn report() -> CapabilityReport {
-        CapabilityReport::of(&host_facts(), ModelProvider::Aliyun, ModelProvider::Aliyun)
+        // 缺省设置：net 总闸关着 → 媒体面两位报 `disabled`（与"用户没开"的事实一致）。
+        CapabilityReport::of(
+            &host_facts(&Settings::default()),
+            ModelProvider::Aliyun,
+            ModelProvider::Aliyun,
+        )
     }
 
     /// 外壳报的 off 不许越出档位上限——越出去就是"谎报能力"，芯会把它记成外壳 bug。
     /// 这是本文件唯一一条能被单测钉死的结构性不变量。
     #[test]
     fn facts_never_claim_bits_outside_the_tier_ceiling() {
-        let facts = host_facts();
+        let facts = host_facts(&Settings::default());
         let excess: Vec<&str> = facts.excess_off_bits().iter().map(|bit| bit.id()).collect();
         assert!(excess.is_empty(), "off 里有上限之外的位：{excess:?}");
         assert_eq!(facts.host, HostKind::LinuxHeadless);
@@ -287,14 +332,22 @@ mod tests {
                 bit.id()
             );
         }
-        // 还没实现的那三位（网络进出、配置当控制面）：位必须是事实 → 恒假。
-        for bit in [
-            Capability::NetIn,
-            Capability::NetOut,
-            Capability::FileConfig,
-        ] {
-            assert!(!report.host_enabled(bit), "{} 还没实现，不许广告", bit.id());
+        // 媒体面两位（S3 落地后按句柄/设置报）与 `file_config`（归另一轮）：位必须是事实。
+        // 缺省设置下 net 总闸关着 → `disabled`（"没开"，不是"做不到"——R9 的词汇纪律）。
+        for bit in [Capability::NetIn, Capability::NetOut] {
+            let status = report.host[&bit];
+            assert!(!status.enabled, "{} 缺省（总闸关）不该开着", bit.id());
+            assert_eq!(
+                status.reason,
+                Some(UnavailableReason::Disabled),
+                "{}",
+                bit.id()
+            );
         }
+        assert!(
+            !report.host_enabled(Capability::FileConfig),
+            "file_config 还没实现，不许广告"
+        );
         // 宿主位表每位都有条目（界面按"有几位、关了几位"排版）。
         assert_eq!(report.host.len(), Capability::HOST.len());
     }
@@ -344,7 +397,7 @@ mod tests {
     /// （两次调用自比较既抓不到"探针本身坏了"，也怕设备热插拔给出假红）。
     #[test]
     fn the_facts_ask_the_soft_aec_probe() {
-        let facts = host_facts();
+        let facts = host_facts(&Settings::default());
         let expected = soft_aec_unavailable_reason();
         assert_eq!(
             facts.off.get(&Capability::SoftAec).copied(),

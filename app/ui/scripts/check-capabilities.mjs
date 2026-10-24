@@ -9,7 +9,7 @@
  *   [4] Linux + `?off=virtual_mic:not_wired`：接线前的中间态 ⇒ 撤下"去选 Vox Virtual Mic"
  *   [5] Android：抓程序 / 虚拟麦的入口不渲染，各自给出 reason
  *   [6] 无屏（embedded）：字幕页与热键整块不渲染，各自给出 reason
- *   [7] `(位, reason)` 遍历：七种 reason 各按一遍全部宿主位，zh 与 en 都不许漏出 i18n key
+ *   [7] `(位, reason)` 遍历：八种 reason 各按一遍全部宿主位，zh 与 en 都不许漏出 i18n key
  *   [8] 回声消除开关：`soft_aec` 位为真 ⇒ 开关在且缺省开、能读写；位为假 ⇒ 入口不渲染 + 带 reason
  *       （`unsupported` / `not_wired` 两档各一遍——后者要说清"译音被录回去再翻一遍"这句实话）
  *
@@ -31,6 +31,7 @@ const REASONS = [
   "not_wired",
   "pending_reboot",
   "busy",
+  "disabled",
 ];
 
 /** 每个 reason 在 zh / en 里必须出现的那句特征文案（句子在 `src/i18n/*`）。 */
@@ -42,6 +43,7 @@ const REASON_MARK = {
   not_wired: { zh: "这个版本还没接通", en: "this version doesn't support it yet" },
   pending_reboot: { zh: "需要重启系统才生效", en: "reboot is required" },
   busy: { zh: "暂时用不了", en: "Temporarily unavailable" },
+  disabled: { zh: "媒体面没打开", en: "The media plane is off" },
 };
 
 /** 宿主位的全集（`src/capabilities.ts` 的 `HOST_CAPABILITIES`）。 */

@@ -24,6 +24,7 @@
 
 use tauri::Manager;
 use vox_core::runtime::Runtime;
+use vox_core::Settings;
 
 use crate::platform;
 
@@ -68,7 +69,7 @@ fn print() -> Result<(), Box<dyn std::error::Error>> {
     // （真跑起来时节点由 `virtual_mic_ensure()` 建出来、位才为真）。要**活的**那一份清单，
     // 问跑着的应用：S1 的 `describe_endpoint` 报的就是它。
     let runtime = Runtime::new(settings, platform::clock());
-    runtime.set_host_facts(platform::host_facts());
+    runtime.set_host_facts(platform::host_facts(&Settings::default()));
 
     println!("{}", document(&runtime)?);
     Ok(())
@@ -110,7 +111,7 @@ mod tests {
     #[test]
     fn the_document_carries_both_legs_and_the_bits() {
         let runtime = Runtime::new(Settings::default(), platform::clock());
-        runtime.set_host_facts(platform::host_facts());
+        runtime.set_host_facts(platform::host_facts(&Settings::default()));
 
         let json = document(&runtime).expect("清单该能序列化");
         let document: serde_json::Value = serde_json::from_str(&json).expect("合法 JSON");

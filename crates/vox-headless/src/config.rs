@@ -22,6 +22,12 @@ pub fn secret_path(paths: &Paths) -> PathBuf {
     paths.dir.join(vox_host::secrets::file::SECRET_FILE)
 }
 
+/// 媒体面的发布面：`<配置目录>/media.json`（S3 稿 §2.6.3；文件名在本 crate 的
+/// `media::MEDIA_FILE`，与 `control.json` 同目录同形状——同机对端读它）。
+pub fn media_path(paths: &Paths) -> PathBuf {
+    paths.dir.join(crate::media::MEDIA_FILE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

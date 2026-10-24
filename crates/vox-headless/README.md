@@ -76,6 +76,28 @@ API 密钥也可以走环境变量覆盖：`VOX_API_KEY_ALIYUN` / `VOX_API_KEY_G
   （`control.enabled`）照常生效——**局域网只是"听得多远"，不是"谁能用"**。
 - 端口写进握手文件 `control.json`；本机 CLI 仍走 `127.0.0.1`，不受影响。
 
+### 1.2 媒体面（S3：网络音频进出，默认关）
+
+无屏档"听人说话"的输入可以是网络（`net_in`），"对外说话"的译音可以发给对端（`net_out`）：
+
+```json
+{ "net": { "enabled": true, "listen": "127.0.0.1:0" } }
+```
+
+- **入站**：监听真的绑上 = `net_in` 位为真。启动日志打实际地址；同机对端读
+  `<配置目录>/media.json`（0600，含实际地址 + 本机 token；**停服即擦**）。
+  跨机对端：把上面那份 token 抄进对端的密钥库（键 `net_audio.peer_token`）。
+- **出站**：`net.peer` 配 `ws://` / `wss://` 地址，且**密钥库里先存对端凭据**
+  （键 `net_audio.peer_token`——没有它出站不启，`net_out` 如实报 `not_wired`）。
+  出站池起来了位就为真；**连接状态不进位**（对端重启不是"这台设备没能力"），
+  连接好坏看统计（journal 的结构化日志）。
+- 凭据三件：本机 token 住密钥库（键 `net_audio.token`，首次生成后跨重启不变）；
+  `media.json` 只是发布面；**配置文件永不承载秘密**。密钥库存不下时照常起、
+  用进程内临时 token，journal 里有警告。
+- 浏览器对端走 `Sec-WebSocket-Protocol: vox.media.v1.<token>` 子协议通道；
+  带 `Origin` 的握手必须逐字命中 `net.allowed_origins`（缺省空 = 全拒，fail-closed）。
+- 协议与帧格式、抖动缓冲：[`docs/plans/S3-NET-AUDIO.md`](../../docs/plans/S3-NET-AUDIO.md)。
+
 ## 2. 装成服务（systemd）
 
 两份 unit，**推荐用户单元**：
@@ -180,7 +202,8 @@ vox-headless --config <settings.json> --print-composition | jq '.speak.ops[].kin
 vox-headless --config <settings.json> --print-composition | jq '.capabilities.host.mic'
 #   => { "enabled": true, "reason": null }
 vox-headless --config <settings.json> --print-composition | jq '.listen.in'
-#   => []（无屏档不本机抓程序：`program_tap` 在这一档的上限之外；这档的"听"是 net_in，还没实现）
+#   => []（缺省：没配环回目标，媒体面也没开——配了 "net": {"enabled":true,"listen":…} 后
+#      这里是 [{ "kind": "net_in", "pipe": "default", "block_ms": 20 }]）
 
 # 逐条验清单装不装得上（只读：不碰音频设备、不连云端、不建目录、不写文件；unit 起来之前当自检用）
 vox-headless --config <settings.json> --dry-run
@@ -256,8 +279,6 @@ Debian / Raspberry Pi OS 上叫 `libasound2`，给那些分发时照上面例子
 
 ## 5. 还没做（**不许广告**）
 
-- `net_in` / `net_out` 两位恒假（S3 目标）：无屏档的"听人说话"要等网络入口落地；今天它的输入是
-  `program_tap`（这一档没有），所以 `listen` 那条腿在自检里会被如实报成"装不上"。
 - `file_config` 恒假：改 `settings.json` 不会热加载（要重启进程）。
 - `background_service` 位仍是 `false(not_wired)`：unit 与打包这一轮落地了，但**位还没有检测者**
   （问 systemd 要状态得走 D-Bus；不拿"unit 文件在"当"服务在跑"的凭据）。

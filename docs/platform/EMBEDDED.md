@@ -61,7 +61,7 @@
 | --- | --- | --- |
 | 音频三件套 | **原样复用** `crates/vox-audio-linux`：采集 / 播放 / 设备目录（经 `app/src-tauri/src/platform/linux/audio.rs` 的 `capture_factory()` / `playback_factory()` / `registry()` 注入） | 该 crate 已实现 `vox_core::ports` 的 `CaptureSource` / `PlaybackSink` / `DeviceRegistry` |
 | 芯 | `vox-core` / `vox-dsp` / `vox-net` / `vox-osc` **100% 复用**：`crates/vox-core/src` 里**零文件 IO、零 Tauri、零 tokio**（`std::fs` / `PathBuf` / `std::env` 全无匹配） | 本轮 grep 核对 |
-| 端点形态 | `in: net_in` → `out: net_out` = **网络进、网络出**（S3 目标，现状未实现）；挂了 USB 声卡时可换成 `in: mic` / `out: playback{role: speaker}`，位由"设备在不在"决定 | `docs/plans/S0-COMPOSITION-MANIFEST.md` §2.4 |
+| 端点形态 | `in: net_in` → `out: net_out` = **网络进、网络出**（**S3 已落地**，2026-10-24：`Settings.net` 开关 + `vox-headless/src/media.rs` 装配）；挂了 USB 声卡时可换成 `in: mic` / `out: playback{role: speaker}`，位由"设备在不在"决定 | `docs/plans/S0-COMPOSITION-MANIFEST.md` §2.4 |
 | 进程 | `systemd --user` 常驻 + `loginctl enable-linger`（**没人登录也活着**）；开机自启（`background_service` 位 = unit 在不在） | 见 §3.3 |
 | 控制面 | MCP / CLI / **配置文件**（S1）；无屏设备最有用的是"现在到底在不在跑" → health 出口 | §3.5 |
 | 交付 | `deb`（Debian 系一条命令装好）+「二进制 + unit + 样例配置」tar.gz | §3.8 |
@@ -82,7 +82,7 @@
 | `tray` | `false(unsupported)` | 没有 StatusNotifier 宿主：`TrayIconBuilder::build()` **照样返回 Ok** 但没东西画它（"假成功"，见 §4-5） |
 | `program_tap` | `false(unsupported)` | 无屏档不本机抓程序，"听人说话"在这档 = **从网络收别人的声音**（`net_in`），腿仍在 |
 | `mic` | `false(unsupported)`；挂 USB 声卡且枚举得到时 `true` **`[未核实]`** | 没接声卡就"没有麦克风可用" |
-| `net_in` / `net_out` | `false(unsupported)`（实现前恒假，规则 R8） | **S3 目标**：实现前不许报 `true` |
+| `net_in` / `net_out` | 按**定义者**报（**S3 已落地**，2026-10-24）：入站 = `MediaListener::bind` 绑上（总闸关 → `disabled`、绑失败 → `busy`、没配 → `not_wired`）；出站 = `MediaOut::spawn` 起池（连接状态进统计不进位） | `docs/plans/S3-NET-AUDIO.md` §2.2.3 |
 | `file_config` | 实现前恒假 | 现在改 `settings.json` 不会热加载 → 文件"能读**不能当控制面**"；S3 要把它变成真控制面 |
 | `background_service` | `true`（systemd `--user`）**`[未核实]`** | —（这档**能**无人值守常驻，是相对手机档的优势） |
 | `vr_captions` | `false(unsupported)` | — |

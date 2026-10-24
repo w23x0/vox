@@ -145,8 +145,9 @@ impl Core {
 
         if finish == Finish::InAssemble {
             // 5. 宿主事实。**只报关掉的位**，位由芯算（档位上限 − 关掉的）。
-            //    必须在控制面开门之前注入。
-            let facts = (ports.facts)();
+            //    必须在控制面开门之前注入。设置要递进去：媒体面两位的
+            //    `disabled` / `not_wired` 之分看 `Settings.net.enabled`（S3 稿 §2.2.3）。
+            let facts = (ports.facts)(&runtime.settings());
             tracing::info!(
                 tier = ?facts.host,
                 off = ?facts.off.keys().map(|bit| bit.id()).collect::<Vec<_>>(),

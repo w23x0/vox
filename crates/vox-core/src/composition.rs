@@ -23,6 +23,13 @@ use crate::settings::ModelProvider;
 /// 清单格式版本。沿用 `catalog/*.json` 的既有做法。
 pub const COMPOSITION_SCHEMA_VERSION: u32 = 1;
 
+/// 媒体面的逻辑管道名（S3 稿 §2.3.1）。**不是地址**——地址住在 `Settings.net`（配置面）
+/// 与 `media.json`（发布面），名字才是装配。v1 只有这一条；未知的 pipe 名装配期报错。
+///
+/// 真源在这里（`Input::NetIn` / `Output::NetOut` / `SessionConfig.net_*` 都要用它）；
+/// `vox_net::media::DEFAULT_PIPE` 是它的 re-export，不是第二份。
+pub const DEFAULT_PIPE: &str = "default";
+
 /// 一台设备 / 一个端点怎么被装配。
 ///
 /// 注意：**没有** `Eq`——`ops` 里的 [`Op::Gate`] 带 `f32` 阈值，`Eq` 落不下来（设计稿里那行

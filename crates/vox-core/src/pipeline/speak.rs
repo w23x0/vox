@@ -76,6 +76,16 @@ pub(crate) fn composition(config: &SessionConfig, facts: &HostFacts) -> Composit
             source: EdgeSource::Session,
         });
     }
+    // 出站走媒体面：与本地出口**并列**，不替换（S3 稿 §2.6.1——`out` 是数组，
+    // 本地出声与发给网络可以同时成立）。位是"出站池起来了"（装配期事实）。
+    if bits.contains(Capability::NetOut) {
+        if let Some(pipe) = &config.net_out {
+            out.push(Output::NetOut {
+                pipe: pipe.clone(),
+                source,
+            });
+        }
+    }
     // 字幕出口只在有会话时存在（没接云端就没有文字）；"要不要显示"是视图开关，不进清单。
     if !passthrough && bits.contains(Capability::Captions) {
         out.push(Output::Captions {
@@ -185,6 +195,50 @@ pub(crate) fn plan(config: &SessionConfig) -> Plan {
 
 #[cfg(test)]
 mod tests {
+    use crate::composition::HostKind;
+
+    /// S3：位开着（出站池起来了）+ 账本填了 net_out → `out` 里多一格 `net_out`，
+    /// **与本地出口并列**（不替换）；source 跟随直通与否。
+    #[test]
+    fn speak_adds_the_net_out_alongside_the_local_outputs() {
+        let facts = HostFacts::all_wired(HostKind::LinuxHeadless);
+        let mut config = crate::pipeline::tests::speak_config();
+        config.net_out = Some("default".to_string());
+        let manifest = composition(&config, &facts);
+        assert!(
+            manifest.out.iter().any(|output| matches!(
+                output,
+                Output::NetOut {
+                    pipe,
+                    source: EdgeSource::Session,
+                } if pipe == "default"
+            )),
+            "带翻译的出站 source 该是 session：{:?}",
+            manifest.out
+        );
+        // 本地出口还在：并列，不是替换。
+        assert!(
+            manifest
+                .out
+                .iter()
+                .any(|output| matches!(output, Output::Playback { .. })),
+            "本地出口不该被 net_out 替换"
+        );
+
+        // 直通：source 该是 chain（原声）。
+        let mut config = crate::pipeline::tests::speak_config();
+        config.translate = false;
+        config.net_out = Some("default".to_string());
+        let manifest = composition(&config, &facts);
+        assert!(manifest.out.iter().any(|output| matches!(
+            output,
+            Output::NetOut {
+                source: EdgeSource::Chain,
+                ..
+            }
+        )));
+    }
+
     use super::*;
     use crate::capability::UnavailableReason;
     use crate::gate::GateConfig;

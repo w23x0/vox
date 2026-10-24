@@ -15,7 +15,7 @@ use vox_core::composition::HostKind;
 use vox_core::pipeline::{CaptureFactory, PlaybackFactory};
 use vox_core::ports::{Clock, DeviceRegistry, HotkeyHost, PortResult};
 use vox_core::runtime::Runtime;
-use vox_core::settings::SubtitleSettings;
+use vox_core::settings::{Settings, SubtitleSettings};
 
 use super::{GeometryCallback, OverlayFailure, VirtualDeviceStatus};
 use crate::state::OverlayHandle;
@@ -100,7 +100,7 @@ const DESKTOP_CAPTURE_RATE: u32 = 48_000;
 /// **B2**：缺省采集口与缺省播放口的**卡名段**相同；认不出 ⇒ 不成立。
 /// **B3**：[`DESKTOP_CAPTURE_RATE`] 在 `AEC_RATES` 里。
 ///
-/// 这条是**纯函数**：两条节点名进、reason 出。`host_facts()` 只负责探测，于是单测与
+/// 这条是**纯函数**：两条节点名进、reason 出。`host_facts(&Settings::default())` 只负责探测，于是单测与
 /// "本机接了什么声卡"无关。
 fn soft_aec_reason(
     source_node: Option<&str>,
@@ -126,7 +126,7 @@ fn soft_aec_reason(
     None
 }
 
-pub fn host_facts() -> HostFacts {
+pub fn host_facts(_settings: &Settings) -> HostFacts {
     let mut off = BTreeMap::new();
 
     if !vox_audio_linux::pipewire_available() {
@@ -155,7 +155,7 @@ pub fn host_facts() -> HostFacts {
     }
     // `vr_captions` 不在这里报：它在 Linux 档位的上限之外（`host_ceiling`），塞进 `off`
     // 会被芯当成外壳 bug。这一位的判定在 `platform/win.rs::vr_captions_status`（它只在
-    // Windows 上编），只有 Windows 的 `host_facts()` 读它。
+    // Windows 上编），只有 Windows 的 `host_facts(&Settings::default())` 读它。
     //
     // 软件 AEC（`docs/plans/S4-C-AEC.md` §4.3 的 B1–B4）：判据本身是纯函数
     // （`soft_aec_reason`），这里只把**探测到的缺省设备对**喂进去。
@@ -365,7 +365,7 @@ mod tests {
         );
 
         let wired = virtual_mic_ensure();
-        let facts = host_facts();
+        let facts = host_facts(&Settings::default());
         let runtime = Runtime::new(vox_core::Settings::default(), clock());
         runtime.set_host_facts(facts.clone());
         let report = runtime.capabilities();
@@ -446,7 +446,7 @@ mod tests {
             "位说 ON，系统里就必须真的有这个设备"
         );
 
-        let facts = host_facts();
+        let facts = host_facts(&Settings::default());
         assert_eq!(
             facts.virtual_mic_device.as_deref(),
             Some(vox_audio_linux::VIRTUAL_MIC_NODE_NAME),

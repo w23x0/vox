@@ -958,6 +958,8 @@ mod tests {
             aec: matches!(pipeline, Pipeline::Speak),
             source_language: None,
             aliyun_endpoint: crate::cloud::AliyunEndpoint::default(),
+            net_in: None,
+            net_out: None,
             network: crate::settings::NetworkSetting::default(),
         }
     }

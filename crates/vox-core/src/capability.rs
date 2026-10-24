@@ -53,9 +53,15 @@ pub enum Capability {
     BackgroundService = 6,
     /// 头显里那份字幕（Windows 的 `steamvr-overlay` 构建）。
     VrCaptions = 7,
-    /// 从网络收声音。**没有定义者 ⇒ 实现落地前恒假**（S3）。
+    /// 从网络收声音（媒体面）。定义者 = `MediaListener::bind` 返回 `Ok` 且句柄存活
+    /// （外壳装配期，S3 稿 §2.2.3）；总闸关 → `Disabled`，没配 / 绑失败 → `NotWired`，
+    /// 端口被占 → `Busy`。
     NetIn = 8,
-    /// 往网络发声音。同上。
+    /// 往网络发声音（媒体面）。定义者 = `MediaOut::spawn` 返回 `Ok`（出站池线程起来了）。
+    ///
+    /// 这一位**有意比 [`Capability::NetIn`] 弱**（S3 稿 §2.2.3，不是 bug 别修）：入站必须
+    /// "监听真的绑上"；出站如果要求"此刻连着对端"，对端一重启位就翻——那是把**链路状态**
+    /// 错当**能力**。位 = 出站池起来了；连接好坏进统计（`connected` / `reconnects`），不进位。
     NetOut = 9,
     /// 配置 / 状态能不经界面进出（无屏可运维）。**没有定义者 ⇒ 恒假**（S3）。
     FileConfig = 10,
@@ -456,6 +462,10 @@ pub fn host_ceiling(host: HostKind) -> CapabilitySet {
             // 无屏档的音频后端就是 ALSA（S4-C-ALSA §6.2），采集与播放同声卡这件事
             // 由外壳按 B2 判；上限里留着，位今天恒 `not_wired`（见 `HostFacts::uninjected`）。
             Capability::SoftAec,
+            // 媒体面（S3 稿 §2.2.3）：定义者 = 监听真的绑上 / 出站池真的起来（装配期事实）。
+            // 桌面两档与 Android 档**不加**——它们没有端点入口，加了就是广告做不到的事。
+            Capability::NetIn,
+            Capability::NetOut,
         ]),
     }
 }

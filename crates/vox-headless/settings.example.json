@@ -7,5 +7,13 @@
       "executable": "Discord",
       "display_name": "Discord"
     }
+  },
+  "net": {
+    "_comment": "媒体面（S3）：网络音频进出。缺省全关；开了 enabled 且配了 listen/peer 才会起。凭据不在这里（走密钥库）。下面是注释性取值，不是推荐值。",
+    "enabled": false,
+    "listen": "127.0.0.1:0",
+    "peer": null,
+    "rate_hz": 16000,
+    "allowed_origins": []
   }
 }

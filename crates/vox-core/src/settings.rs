@@ -199,18 +199,33 @@ impl Settings {
 }
 
 /// 媒体面（网络音频进出）。**缺省全关**，与 `ControlSettings` 同款 fail-closed。
+///
+/// 秘密**永不进这一段**（配置要能随手分享）：本机凭据住 `SecretStore` 的
+/// `net_audio.token`，对端凭据住 `net_audio.peer_token`（S3 稿 §2.5.3）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetSettings {
+    /// 媒体面总开关。缺省 `false`：装完不开，必须用户主动打开。
     pub enabled: bool,
+    /// 入站监听地址 `IP:PORT`。`None` = 不监听。端口 `0` = 系统分配（实际地址发布到
+    /// `media.json`）。只认能解析成 `SocketAddr` 的写法，不猜主机名。
     pub listen: Option<String>,
+    /// 出站对端，只认 `ws://` / `wss://`。`None` = 不连。
     pub peer: Option<String>,
+    /// 声明采样率（Hz）。白名单 `{8000, 16000, 24000, 48000}`，缺省 `16000`。入站首帧必须相符。
     pub rate_hz: u32,
+    /// 抖动缓冲目标深度（ms）。缺省 `40`（= 2 块）。
     pub jitter_ms: u32,
+    /// 连续欠载最多补多久静音（ms）。缺省 `200`。
     pub pad_ms: u32,
+    /// 环形缓冲上限（ms）。缺省 `160`（= `INPUT_QUEUE_SIZE × INPUT_BLOCK_MS`）。
     pub queue_ms: u32,
+    /// 空闲多久发一个保活帧（ms）。缺省 `1000`。
     pub keepalive_ms: u32,
+    /// 多久没收到任何帧就判对端掉线（ms）。缺省 `3000`；**必须大于** `keepalive_ms`，
+    /// 否则对端还在发心跳就被判死（normalize 里强制）。
     pub peer_timeout_ms: u32,
+    /// 允许的浏览器 `Origin`（逐字命中才放行；空 = **拒绝一切带 Origin 的握手**，fail-closed）。
     pub allowed_origins: Vec<String>,
 }
 
@@ -560,6 +575,21 @@ pub const LINES_PER_TRACK_RANGE: (u32, u32) = (1, 4);
 /// 控制面端口的合法下界：`0`（每次启动随机）或 ≥ 它（非特权端口）。特权端口（< 1024）
 /// 绑不上，也不该由配置文件随手指定；上界就是 `u16` 的 65535。
 pub const CONTROL_PORT_MIN: u16 = 1024;
+
+/// 媒体面声明的采样率白名单（S3 稿 §2.3.4）：入站首帧必须与声明相符，表外的声明归缺省。
+pub const NET_RATE_WHITELIST: [u32; 4] = [8_000, 16_000, 24_000, 48_000];
+/// 抖动缓冲目标深度（ms）：`0`（预填即过）到 `500`。
+pub const NET_JITTER_RANGE: (u32, u32) = (0, 500);
+/// 欠载补静音上限（ms）。
+pub const NET_PAD_RANGE: (u32, u32) = (0, 1_000);
+/// 环形缓冲上限（ms）：下限 40 = 至少两个 20 ms 块，否则管子没法工作。
+pub const NET_QUEUE_RANGE: (u32, u32) = (40, 1_000);
+/// 保活间隔（ms）：250 以下会把链路淹没，30 s 以上等于没有。
+pub const NET_KEEPALIVE_RANGE: (u32, u32) = (250, 30_000);
+/// 对端超时（ms）：下限 1 s；上限 60 s。normalize 强制 `> keepalive_ms`。
+pub const NET_PEER_TIMEOUT_RANGE: (u32, u32) = (1_000, 60_000);
+/// Origin 白名单条数上限（防手抖写一屏；逐字命中才放行）。
+pub const NET_MAX_ORIGINS: usize = 16;
 /// 字幕通知的去抖间隔允许范围（毫秒）：下限防"等于没去抖"，上限防"字幕卡半拍"。
 pub const TRANSCRIPT_NOTIFY_MS_RANGE: (u32, u32) = (50, 5_000);
 
@@ -736,6 +766,53 @@ impl Settings {
         control.transcript_notify_ms = control
             .transcript_notify_ms
             .clamp(TRANSCRIPT_NOTIFY_MS_RANGE.0, TRANSCRIPT_NOTIFY_MS_RANGE.1);
+
+        // 媒体面（S3 稿 §2.3.4 的九条）：坏地址归"没配"，数值拽回合法范围。
+        let net = &mut self.net;
+        net.listen = net.listen.take().and_then(|listen| {
+            let Ok(addr) = listen.parse::<std::net::SocketAddr>() else {
+                return None; // 不猜主机名：解析不了就是没配
+            };
+            // 特权端口绑不上；`0`（系统分配）保留。
+            if addr.port() != 0 && addr.port() < CONTROL_PORT_MIN {
+                return None;
+            }
+            Some(addr.to_string())
+        });
+        net.peer = net.peer.take().and_then(|peer| {
+            let peer = peer.trim();
+            let (scheme, rest) = peer.split_once("://")?;
+            // scheme 白名单 `ws` / `wss`，其余（含 `http`）归"没配"。
+            (matches!(scheme, "ws" | "wss") && !rest.is_empty()).then(|| peer.to_string())
+        });
+        if !NET_RATE_WHITELIST.contains(&net.rate_hz) {
+            net.rate_hz = 16_000;
+        }
+        net.jitter_ms = net.jitter_ms.clamp(NET_JITTER_RANGE.0, NET_JITTER_RANGE.1);
+        net.pad_ms = net.pad_ms.clamp(NET_PAD_RANGE.0, NET_PAD_RANGE.1);
+        net.queue_ms = net.queue_ms.clamp(NET_QUEUE_RANGE.0, NET_QUEUE_RANGE.1);
+        net.keepalive_ms = net
+            .keepalive_ms
+            .clamp(NET_KEEPALIVE_RANGE.0, NET_KEEPALIVE_RANGE.1);
+        net.peer_timeout_ms = net
+            .peer_timeout_ms
+            .clamp(NET_PEER_TIMEOUT_RANGE.0, NET_PEER_TIMEOUT_RANGE.1)
+            // 心跳间隔以内就判死 = 对端还在发心跳就被拔线：超时至少要比心跳多一秒。
+            .max(net.keepalive_ms.saturating_add(1_000))
+            .min(NET_PEER_TIMEOUT_RANGE.1);
+        net.allowed_origins = net
+            .allowed_origins
+            .iter()
+            .map(|origin| origin.trim().to_string())
+            .filter(|origin| !origin.is_empty())
+            .take(NET_MAX_ORIGINS)
+            .collect();
+    }
+
+    /// 媒体面的入站监听配好了吗（S3 稿 §2.3.4：`net.enabled && net.listen.is_some()`）。
+    /// Listen 守卫与「这腿的输入来自网络」共用这一条。
+    pub fn net_listen_enabled(&self) -> bool {
+        self.net.enabled && self.net.listen.is_some()
     }
 
     /// 切目标语言：带回该语言上次用的音色。
@@ -1225,4 +1302,67 @@ mod tests {
         assert_eq!(s.speak.target_language, "yue");
         assert_eq!(s.listen.target_language, "sv");
     }
+}
+
+#[test]
+fn net_section_defaults_to_all_off_when_missing() {
+    // 老配置没有 net 段：读出来全关（fail-closed），媒体面两位如实报 disabled。
+    let s = Settings::from_json(r#"{"version":3,"speak":{"enabled":true}}"#);
+    assert!(!s.net.enabled);
+    assert_eq!(s.net, NetSettings::default());
+    assert!(!s.net_listen_enabled());
+}
+
+#[test]
+fn net_listen_must_parse_and_skips_privileged_ports() {
+    let s = Settings::from_json(r#"{"version":3,"net":{"enabled":true,"listen":"127.0.0.1:0"}}"#);
+    assert_eq!(s.net.listen.as_deref(), Some("127.0.0.1:0"));
+    assert!(s.net_listen_enabled());
+    // 主机名不猜：解析不了就归"没配"。
+    let s = Settings::from_json(r#"{"version":3,"net":{"listen":"mybox.local:47100"}}"#);
+    assert_eq!(s.net.listen, None);
+    // 特权端口绑不上，归"没配"；0（系统分配）保留。
+    let s = Settings::from_json(r#"{"version":3,"net":{"listen":"127.0.0.1:80"}}"#);
+    assert_eq!(s.net.listen, None);
+}
+
+#[test]
+fn net_peer_only_accepts_ws_schemes() {
+    let s = Settings::from_json(r#"{"version":3,"net":{"peer":"ws://box:47100/audio"}}"#);
+    assert_eq!(s.net.peer.as_deref(), Some("ws://box:47100/audio"));
+    let s = Settings::from_json(r#"{"version":3,"net":{"peer":"wss://box/audio"}}"#);
+    assert!(s.net.peer.is_some());
+    for junk in ["http://box/audio", "https://box", "ftp://x", "://", "ws://"] {
+        let s = Settings::from_json(&format!(r#"{{"version":3,"net":{{"peer":"{junk}"}}}}"#));
+        assert_eq!(s.net.peer, None, "{junk} 不该被当成对端");
+    }
+}
+
+#[test]
+fn net_numbers_get_clamped_and_timeout_must_exceed_keepalive() {
+    let s = Settings::from_json(
+        r#"{"version":3,"net":{
+            "rate_hz":44100, "jitter_ms":5000, "pad_ms":9999, "queue_ms":1,
+            "keepalive_ms":100, "peer_timeout_ms":200, "allowed_origins":[" a ", "", "https://x.example", " https://y.example "]
+        }}"#,
+    );
+    assert_eq!(s.net.rate_hz, 16_000, "44.1k 不在白名单，回缺省");
+    assert_eq!(s.net.jitter_ms, 500);
+    assert_eq!(s.net.pad_ms, 1_000);
+    assert_eq!(s.net.queue_ms, 40);
+    assert_eq!(s.net.keepalive_ms, 250, "100 低于下限，夹到 250");
+    assert_eq!(
+        s.net.peer_timeout_ms, 1_250,
+        "200 既低于下限也低于 keepalive+1s：夹到下限再抬到 keepalive+1s"
+    );
+    assert_eq!(
+        s.net.allowed_origins,
+        vec!["a", "https://x.example", "https://y.example"],
+        "逐条 trim、空串丢掉"
+    );
+    // 上限互相顶：keepalive 拉满时，timeout 至少比它多一秒（否则对端发着心跳就被判死）。
+    let s = Settings::from_json(
+        r#"{"version":3,"net":{"keepalive_ms":30000,"peer_timeout_ms":60000}}"#,
+    );
+    assert!(s.net.peer_timeout_ms > s.net.keepalive_ms);
 }

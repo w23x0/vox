@@ -32,25 +32,37 @@ pub(crate) fn composition(
     config: &SessionConfig,
     facts: &HostFacts,
 ) -> Result<Composition, PortError> {
-    // 没选程序就没法抓环回。账本在 `start()` 里已经挡了一道，这里是兜底。
-    let target = config.loopback_target.as_ref().ok_or_else(|| {
-        PortError::user(
-            Msg::new(key::LISTEN_TARGET_MISSING),
-            "no program picked to listen to",
-        )
-    })?;
-
     let bits = effective(facts);
     let mut inputs = Vec::new();
-    // 这台设备抓不了指定程序（Android 通话类结构性拿不到、老 Windows 没有进程环回）→
-    // 这一格进不了清单。腿仍在架构里：它在这档宿主上的形态另外定（§2.3.2）。
-    if bits.contains(Capability::ProgramTap) {
-        inputs.push(Input::ProcessLoopback {
-            executable: target.executable.clone(),
-            // 浏览器那种多进程的，声音常在子进程里，得连带抓。
-            include_tree: target.include_process_tree,
-            block_ms: INPUT_BLOCK_MS,
-        });
+    // 输入优先走媒体面（S3 稿 §2.3.2 的无屏「听人说话」）：位开着且账本填了 net_in。
+    // `net_in` 位 = 监听真的绑上了（装配期事实）；位关着而配置写着 → 这格不进清单，
+    // 下面的环回分支兜不住时如实报"没选程序"。
+    if bits.contains(Capability::NetIn) {
+        if let Some(pipe) = &config.net_in {
+            inputs.push(Input::NetIn {
+                pipe: pipe.clone(),
+                block_ms: INPUT_BLOCK_MS,
+            });
+        }
+    }
+    if inputs.is_empty() {
+        // 没选程序也没配媒体面，就没法抓环回。账本在 `start()` 里已经挡了一道，这里是兜底。
+        let target = config.loopback_target.as_ref().ok_or_else(|| {
+            PortError::user(
+                Msg::new(key::LISTEN_TARGET_MISSING),
+                "no program picked to listen to",
+            )
+        })?;
+        // 这台设备抓不了指定程序（Android 通话类结构性拿不到、老 Windows 没有进程环回）→
+        // 这一格进不了清单。腿仍在架构里：它在这档宿主上的形态另外定（§2.3.2）。
+        if bits.contains(Capability::ProgramTap) {
+            inputs.push(Input::ProcessLoopback {
+                executable: target.executable.clone(),
+                // 浏览器那种多进程的，声音常在子进程里，得连带抓。
+                include_tree: target.include_process_tree,
+                block_ms: INPUT_BLOCK_MS,
+            });
+        }
     }
 
     let mut out = Vec::new();
@@ -161,6 +173,38 @@ mod tests {
             err.user.as_ref().map(|u| u.key) == Some(key::LISTEN_TARGET_MISSING),
             "报错要带用户能读的 key：{err:?}"
         );
+    }
+
+    #[test]
+    fn listen_takes_the_media_plane_when_it_is_wired() {
+        // S3：位开着（监听真的绑上了）+ 账本填了 net_in → 输入来自网络，环回目标不需要。
+        use crate::composition::HostKind;
+        let facts = HostFacts::all_wired(HostKind::LinuxHeadless);
+        let mut config = listen_config();
+        config.net_in = Some("default".to_string());
+        config.loopback_target = None;
+        let composition = super::composition(&config, &facts).expect("媒体面配好了就该能派活");
+        assert_eq!(
+            composition.r#in,
+            vec![Input::NetIn {
+                pipe: "default".to_string(),
+                block_ms: INPUT_BLOCK_MS,
+            }],
+            "输入走媒体面"
+        );
+    }
+
+    #[test]
+    fn listen_without_the_net_bit_ignores_the_net_config() {
+        // 位没开（监听没绑上）而账本写了 net_in：这格不进清单，环回目标也没有 → 如实报错。
+        use crate::composition::HostKind;
+        // Windows 档上限没有 NetIn —— all_wired 也不会给它开。
+        let facts = HostFacts::all_wired(HostKind::Windows);
+        let mut config = listen_config();
+        config.net_in = Some("default".to_string());
+        config.loopback_target = None;
+        let err = super::composition(&config, &facts).expect_err("位没开就不许装 net_in");
+        assert!(err.user.is_some(), "报错要带用户能读的理由：{err:?}");
     }
 
     #[test]

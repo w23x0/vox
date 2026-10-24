@@ -23,6 +23,10 @@ webpki-roots = "0.26"
 tokio-util = { version = "0.7.13", features = ["rt"] }
 # 媒体面的抖动缓冲要与读循环同步（`Mutex` + `Condvar`）。workspace 已有这个包。
 parking_lot.workspace = true
+# 媒体面凭据（S3 稿 §2.5.3）：32 字节随机 → base64url 43 字符。与 vox-mcp 同形状、两份实现
+# （媒体面不依赖控制面 crate，§2.5.1「两边互不可用」）。
+base64.workspace = true
+getrandom = "0.3"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "net"] }

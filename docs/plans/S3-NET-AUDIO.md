@@ -1,6 +1,27 @@
 # S3 设计稿：网络音频进出（`net_in` / `net_out`）
 
-> 状态：**设计稿·第 1 版**（2026-09-22，第二十一轮）＋ **第二十三轮回填**（帧层落地后的三处偏离已并回本文，见 §0.3）
+> 状态：**[已落地]**（2026-10-24，S3 后半收口——帧层 + 两条腿网络化 + 能力位定义者全部在树上，
+> 门禁全绿；落地时与稿子的偏离见 §0.4。此前为**设计稿·第 1 版**（2026-09-22，第二十一轮）＋
+> **第二十三轮回填**（帧层落地后的三处偏离已并回本文，见 §0.3）。）
+>
+> ### §0.4 落地偏离（2026-10-24，实现为准）
+>
+> 1. **`DEFAULT_PIPE` 的真源在 `vox_core::composition`**（不是 §2.6.2 写的 `vox-net` 侧）——
+>    `SessionConfig.net_in/net_out` 在芯里要填这个名字；`vox_net::media::DEFAULT_PIPE` 是 re-export。
+> 2. **`random_token()` 是 `vox_net::media` 的公开 fn**（与 §2.6.2 一致），但依赖写法照 `vox-mcp`
+>    在 crate 内声明 `getrandom = "0.3"`。
+> 3. **对端凭据只读不造**：`net_audio.peer_token` 没配 = 出站不启（`not_wired`）；
+>    §2.5.3 的"存不下 → 临时 token"只适用于**本机**那份。
+> 4. **装配期的警告走 journal（`tracing::warn`）而不是 `Notice`**：无屏档装配期 Notice 没有
+>    journal 出口（headless README §5 既有口径），而"明文监听 / token 没存下"必须被看见。
+> 5. **`host_facts` 的签名带 `&Settings`**（`fn(&Settings) -> HostFacts`）：媒体面两位的
+>    `disabled` / `not_wired` 之分要读 `Settings.net.enabled`；常驻模式由
+>    `host_facts_with_media(Option<&MediaHandle>, &Settings)` 在媒体面起来后重注入。
+> 6. **采集分派壳是 `DispatchSource`**（`CaptureTarget` 在 `start` 才到，`CaptureFactory`
+>    签名不带目标）：`crates/vox-headless/src/media.rs::capture_dispatch`，无条件消费设备工厂。
+> 7. **`NetOutFactory` 返回 `PortResult`**（§2.6.1 的签名没带）——未知 pipe 名要能报错。
+> 8. **`ja.ts` 也加了 `capabilities.reason.disabled`**：reason 子形状三语共享一份类型，
+>    §3.2 里"ja 冻结包不加"的预判与实际类型不符。
 > 对应施工阶段 **S3 嵌入式（小主板）**（`docs/architecture/DIRECTIONS.md` §10.2）
 > 本稿**自己不含实现代码**；实现按 §3 的施工单在 `crates/` / `app/` 落地，进度见下。
 > 引用口径照 `.omp/AGENTS.md`「引用要耐久」：**优先符号名，行号是写稿当时的**。
@@ -16,7 +37,7 @@
 | **帧层**：`crates/vox-net/src/media/{mod,frame,pipe,server,client}.rs`、`crates/vox-net/examples/media_probe.rs`、`crates/vox-net/tests/media_pipe.rs` | **已落地** | 用例 **23 条** = 集成 13 条（`tests/media_pipe.rs`：`#[test]` 5 + `#[tokio::test]` 8）+ 单测 10 条（`media/frame.rs` 5、`media/pipe.rs` 5） |
 | `CaptureTarget::Net { pipe }` 与全部调用方迁移 | **已落地** | `crates/vox-core/src/ports.rs` 的变体；四个穷尽 `match` 点已迁：`vox-audio-linux` 的 `capture.rs::resolve_plan` 与 `examples/smoke.rs`、`vox-audio-win` 的 `capture/mod.rs`（两处） |
 | `vox-net` 的依赖边与模块门面 | **已落地** | `crates/vox-net/Cargo.toml`：描述已改、`tokio` 显式 `features = ["net"]`、`parking_lot.workspace = true`；`crates/vox-net/src/lib.rs` 已加 `pub mod media;` |
-| **S3 后半**：`Settings.net` / `NetSettings`、清单派生（`listen.rs` / `speak.rs`）、`Plan.net_out` / `Deps.net_out`、`runtime.rs` 两格与守卫、无屏外壳装配（`vox-headless/src/media.rs`、`media.json`）、`SecretStore` 的键值式 API、UI 的 `disabled` reason | **未做** | `grep -rn "NetSettings\|settings\.net\|net_out:\|net_in:" crates` → **零命中**；`crates/vox-headless/src/platform/linux.rs::host_facts()` 今天仍只报 `background_service: not_wired` 一位 |
+| **S3 后半**：`Settings.net` / `NetSettings`、清单派生（`listen.rs` / `speak.rs`）、`Plan.net_out` / `Deps.net_out`、`runtime.rs` 两格与守卫、无屏外壳装配（`vox-headless/src/media.rs`、`media.json`）、`SecretStore` 的键值式 API、UI 的 `disabled` reason | **已落地**（2026-10-24） | `Settings::net_listen_enabled` / `NetSettings` + normalize 九条（settings.rs 五条单测）；`listen.rs::{listen_takes_the_media_plane_when_it_is_wired, listen_without_the_net_bit_ignores_the_net_config}`、`speak.rs::speak_adds_the_net_out_alongside_the_local_outputs`；`Runtime` 守卫 `!settings.net_listen_enabled()`；`vox-headless/src/media.rs`（`MediaHandle` / `capture_dispatch` / token 三步 / `media.json` 0600）+ 三条装配单测；`platform/linux.rs::host_facts_with_media`；UI `disabled`（capabilities.ts / types.snapshot.ts / i18n 三语 / check-capabilities.mjs）。**读数**：`cargo test --workspace` = 953 passed / 0 failed / 14 ignored，`npm run verify` 13 步全过，clippy 0 warning |
 
 帧层落地时对本稿有**三处偏离**（`KeepAlivePayload`、入站侧也发保活、`flush_done` 的时机）。
 **实现已按偏离后的口径落地**，本文已回填：§0.3 逐条列，正文的 §2.1.3 / §2.4.3 / §2.6.2 已改成落地后的样子。

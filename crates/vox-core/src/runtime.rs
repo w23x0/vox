@@ -70,6 +70,12 @@ pub struct SessionConfig {
     /// 阿里云接入点（地区 + 自定义）。只有阿里云会读它；`VOX_ALIYUN_ENDPOINT`
     /// 环境变量的优先级更高，但那层在建连处才看。
     pub aliyun_endpoint: crate::cloud::AliyunEndpoint,
+    /// 这条腿的输入来自媒体面（`None` = 不是）。只有 Listen 腿会填
+    /// （`net.enabled && net.listen.is_some()`，S3 稿 §2.3.4）。
+    pub net_in: Option<String>,
+    /// 这条腿的输出走媒体面（`None` = 不是）。只有 Speak 腿会填
+    /// （`net.enabled && net.peer.is_some()`）。
+    pub net_out: Option<String>,
     /// 本服务商的网络出口（`Settings::network` 里挑出来的那一家）。
     pub network: crate::settings::NetworkSetting,
 }
@@ -384,6 +390,12 @@ impl Runtime {
             s.settings.speak.provider,
             s.settings.listen.provider,
         )
+    }
+
+    /// 装配层读密钥仓库用（媒体面凭据 `net_audio.token` / `net_audio.peer_token`，
+    /// S3 稿 §2.5.3）。`None` = 外壳还没注入（装配早期）。
+    pub fn secret_store(&self) -> Option<Arc<dyn SecretStore>> {
+        self.inner.secrets.lock().clone()
     }
 
     /// 注入密钥仓库，顺手把存着的密钥读进来。
@@ -875,7 +887,11 @@ impl Runtime {
                 self.notify(Notice::error(Msg::new(key::API_KEY_MISSING)).on(pipeline));
                 return;
             };
-            if pipeline == Pipeline::Listen && s.settings.listen.target.is_none() {
+            if pipeline == Pipeline::Listen
+                && s.settings.listen.target.is_none()
+                // 媒体面配好了就不算"还没选监听程序"（S3 稿 §2.3.4）：输入是 net_in。
+                && !s.settings.net_listen_enabled()
+            {
                 drop(s);
                 self.notify(
                     Notice::error(Msg::new(key::LISTEN_TARGET_MISSING)).on(Pipeline::Listen),
@@ -952,6 +968,10 @@ impl Runtime {
                 source_language: None,
                 aliyun_endpoint: aliyun_endpoint.clone(),
                 network: settings.network.of(settings.speak.provider).clone(),
+                net_in: None,
+                // 出站走媒体面：总闸开着且配了对端才填（S3 稿 §2.3.4 的表）。
+                net_out: (settings.net.enabled && settings.net.peer.is_some())
+                    .then(|| crate::composition::DEFAULT_PIPE.to_string()),
             },
             Pipeline::Listen => SessionConfig {
                 session_id,
@@ -985,6 +1005,10 @@ impl Runtime {
                 source_language: settings.listen.source_language.clone(),
                 aliyun_endpoint,
                 network: settings.network.of(settings.listen.provider).clone(),
+                // 入站走媒体面：总闸开着且配了监听才填（S3 稿 §2.3.4 的表）。
+                net_in: (settings.net.enabled && settings.net.listen.is_some())
+                    .then(|| crate::composition::DEFAULT_PIPE.to_string()),
+                net_out: None,
             },
         }
     }

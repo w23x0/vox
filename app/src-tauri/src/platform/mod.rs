@@ -25,7 +25,7 @@
 //!
 //! - [`host_kind()`]：**声明自己是哪一档**（同一份构建里是常量）。档位决定查 `host_ceiling`
 //!   的哪一行，也决定一份清单该不该装在这台机器上。
-//! - [`host_facts()`]：**报这台机器现在的事实**——只报"关掉的位"+ 虚拟麦设备名。位由芯算
+//! - [`host_facts(&Settings::default())`]：**报这台机器现在的事实**——只报"关掉的位"+ 虚拟麦设备名。位由芯算
 //!   （档位上限 − 关掉的），外壳不许自带一张上限表（§2.5.2）。
 //!
 //! 还有虚拟麦三件（`virtual_mic_ensure` / `virtual_mic_shutdown` 由装配流程调，
@@ -49,11 +49,11 @@ pub use linux::*;
 use vox_core::capability::{CapabilityStatus, UnavailableReason};
 use vox_core::ports::PortError;
 
-// ── 装配期观测到的结果（`host_facts()` 要读，但只有装配流程自己知道） ──────────
+// ── 装配期观测到的结果（`host_facts(&Settings::default())` 要读，但只有装配流程自己知道） ──────────
 //
 // 位为 `true` 必须由"真的把这条路打开的那段代码"负责（S0 §2.5.4 的 R6）。有三条路的
 // 开关落在 `assemble()` 的某一步里，平台实现看不见，所以那几步把结果记在这里，
-// `host_facts()` 读它：
+// `host_facts(&Settings::default())` 读它：
 //
 // - 热键：`start_hotkeys` 的 `Ok`/`Err`（[`record_hotkeys`]）；
 // - 悬浮字幕窗：`overlay::start` 的返回值（[`record_captions`]）；
@@ -62,7 +62,7 @@ use vox_core::ports::PortError;
 // 缺省一律是"还没起"（fail-closed）：**还没起就是没起**，宁可报假，不许"位说能用、
 // 按下去没反应"。装配流程里每一次 `record_*` 都排在注入事实之前。
 //
-// 槽是进程级的，而且 `host_facts()` 每 4 秒被 `devices.rs` 的轮询线程读一次
+// 槽是进程级的，而且 `host_facts(&Settings::default())` 每 4 秒被 `devices.rs` 的轮询线程读一次
 // （§2.6 R7），所以定义者再跑一次、`record_*` 再写一次，位最迟 4 秒内跟上。
 
 /// 热键监听起没起来。`assemble()` 的 `start_hotkeys` 之后写。
@@ -111,7 +111,7 @@ static BACKGROUND_SERVICE: ObservedBit = ObservedBit::new();
 
 /// 单测用的串行锁。
 ///
-/// 观测槽是**进程级**的：写槽的用例（定义者那几条）与"前后两次 `host_facts()` 该一致"
+/// 观测槽是**进程级**的：写槽的用例（定义者那几条）与"前后两次 `host_facts(&Settings::default())` 该一致"
 /// 的用例（`devices::tests`）并行跑就会互相打架——那是测试并行造的假象，不是产品的
 /// 竞态（产品里只有定义者会写槽，写完整份事实会被 4 秒轮询重新注入）。
 /// 所有碰槽的用例都先拿这把锁。
@@ -263,7 +263,7 @@ mod tests {
     /// VB-CABLE、托盘有没有宿主），换个环境就该换值。
     #[test]
     fn host_facts_decide_the_bits_and_the_snapshot() {
-        let facts = host_facts();
+        let facts = host_facts(&Settings::default());
         assert_eq!(
             facts.host,
             host_kind(),
@@ -306,7 +306,7 @@ mod tests {
     //
     // 真造出否定情形需要真起悬浮窗 / 真注册自启 / 真插头显，单测里造不出来。所以这四条
     // 走**定义者的判据**（`overlay::captions_outcome` / `events::autostart_status` /
-    // `vr_captions_status_for` 这些纯函数）→ 观测槽 → `host_facts()` 这条全链：
+    // `vr_captions_status_for` 这些纯函数）→ 观测槽 → `host_facts(&Settings::default())` 这条全链：
     // 判据改成恒 `ON`、或把位改成不看槽，都会在这里翻红（第七轮 D3 要的就是这个：
     // 那时"判定"散在 `start` / `sync_autostart` 的函数体里，单测看不到它）。
 
@@ -332,7 +332,9 @@ mod tests {
             false,
         ));
         assert_eq!(
-            host_facts().off.get(&Capability::Captions),
+            host_facts(&Settings::default())
+                .off
+                .get(&Capability::Captions),
             Some(&UnavailableReason::Unsupported),
             "悬浮窗起不来时位必须关"
         );
@@ -345,7 +347,9 @@ mod tests {
             CapabilityStatus::off(UnavailableReason::Busy)
         );
         assert_eq!(
-            host_facts().off.get(&Capability::Captions),
+            host_facts(&Settings::default())
+                .off
+                .get(&Capability::Captions),
             Some(&UnavailableReason::Busy)
         );
 
@@ -389,7 +393,7 @@ mod tests {
 
     /// 同一位在**所有线程**上必须给出同一个结论（第七轮 D2）。
     ///
-    /// `host_facts()` 有两个调用方：装配期的主线程与 `devices.rs` 的 4 秒轮询线程。
+    /// `host_facts(&Settings::default())` 有两个调用方：装配期的主线程与 `devices.rs` 的 4 秒轮询线程。
     /// 第七轮 Linux 上 `captions` 的活体探针读的是**建窗线程的 `thread_local`**，于是
     /// 同一位在两条线程上得到两个答案（轮询线程恒 `off(busy)`）——产品路径上这一位
     /// 启动约 4 秒后翻假，reason 还写着"设备被别的程序占着"，跟真实原因（字幕帧线程
@@ -426,7 +430,7 @@ mod tests {
     /// 判据本身平台中立，所以这条在**任何平台**上都跑；Windows 专有的只是那三个探针
     /// 怎么读（`vr_overlay::{RUNNING, CONNECTED, hmd_ready}`）。另有 Windows 专有的
     /// `platform::win::tests::vr_captions_bit_follows_the_build_and_the_openvr_probe`
-    /// 钉"这条判据真的接在 `host_facts()` 上"。
+    /// 钉"这条判据真的接在 `host_facts(&Settings::default())` 上"。
     ///
     /// **自证**：把 [`vr_captions_status_for`] 改成恒 `ON` 这条就红（第九轮 M4 实测）。
     #[test]
@@ -482,7 +486,9 @@ mod tests {
         // 否定情形：组策略锁了启动项（写不进）→ 位关、reason = permission。
         record_background_service(crate::events::autostart_status(Ok(true), Some(Err(()))));
         assert_eq!(
-            host_facts().off.get(&Capability::BackgroundService),
+            host_facts(&Settings::default())
+                .off
+                .get(&Capability::BackgroundService),
             Some(&UnavailableReason::Permission),
             "注册失败时位必须关"
         );
@@ -490,14 +496,16 @@ mod tests {
         // 否定情形：根本查不到注册状态（插件不支持）→ unsupported。
         record_background_service(crate::events::autostart_status(Err(()), None));
         assert_eq!(
-            host_facts().off.get(&Capability::BackgroundService),
+            host_facts(&Settings::default())
+                .off
+                .get(&Capability::BackgroundService),
             Some(&UnavailableReason::Unsupported)
         );
 
         // 注册成功 → 不报关（用户把开关关掉不影响这一位，位是"能不能"）。
         record_background_service(crate::events::autostart_status(Ok(false), Some(Ok(()))));
         assert!(
-            !host_facts()
+            !host_facts(&Settings::default())
                 .off
                 .contains_key(&Capability::BackgroundService),
             "注册成功就不该再报关"
@@ -506,12 +514,12 @@ mod tests {
         record_background_service(CapabilityStatus::off(UnavailableReason::NotWired));
     }
 
-    /// `mic` **有意不接定义者**（见 `host_facts()` 的注释）：装配期拿不到"麦克风被占"的
+    /// `mic` **有意不接定义者**（见 `host_facts(&Settings::default())` 的注释）：装配期拿不到"麦克风被占"的
     /// 否定证据，只能按档位上限报开。这条钉住"外壳没替芯关门"，免得将来某次改动把它
     /// 悄悄变成恒假——真出问题的证据由起流的 `PortError` → 界面 `Notice` 说话。
     #[test]
     fn mic_is_reported_on_the_ceiling_until_there_is_a_definer() {
-        let facts = host_facts();
+        let facts = host_facts(&Settings::default());
         assert!(
             !facts.off.contains_key(&Capability::Mic),
             "mic 今天没有定义者，外壳不该替它关门"

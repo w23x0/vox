@@ -101,7 +101,7 @@ pub type ResampleFactory = Box<dyn Fn(u32, u32) -> Box<dyn Resample> + Send + Sy
 /// 就返回 `Err`，此时**降级为不消回声**，不让整条流水线挂掉。
 pub type AecFactory = Box<dyn Fn(u32) -> PortResult<Box<dyn Aec>> + Send + Sync>;
 /// 网络出口工厂：pipe 名 → 一个"看起来像播放汇"的东西（f32 进、网络出）。
-pub type NetOutFactory = Box<dyn Fn(&str) -> Box<dyn PlaybackSink> + Send + Sync>;
+pub type NetOutFactory = Box<dyn Fn(&str) -> PortResult<Box<dyn PlaybackSink>> + Send + Sync>;
 
 /// 流水线要用的一整套平台能力。外壳启动时装好，之后只读。
 pub struct Deps {
@@ -894,7 +894,8 @@ impl Worker {
                 self.deps.net_out.as_ref().ok_or_else(|| {
                     PortError::new("这台设备没接媒体面（外壳没注入 net_out 工厂）。")
                 })?;
-            let mut sink = factory(&pipe);
+            // 未知的 pipe 名在这里报错（S3 稿 §2.3.1：不静默当成 default）。
+            let mut sink = factory(&pipe)?;
             let rate = if self.plan.passthrough {
                 format.sample_rate
             } else {
@@ -2419,6 +2420,8 @@ pub(crate) mod tests {
             aec: true,
             source_language: None,
             aliyun_endpoint: crate::cloud::AliyunEndpoint::default(),
+            net_in: None,
+            net_out: None,
             network: crate::settings::NetworkSetting::default(),
         }
     }
@@ -2450,6 +2453,8 @@ pub(crate) mod tests {
             aec: false,
             source_language: None,
             aliyun_endpoint: crate::cloud::AliyunEndpoint::default(),
+            net_in: None,
+            net_out: None,
             network: crate::settings::NetworkSetting::default(),
         }
     }

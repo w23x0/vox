@@ -88,6 +88,15 @@ vox-headless —— 无屏档（小主板 ARM64 Linux）入口：芯 + ALSA + �
   --run-for <秒>          跑够这么多秒就收摊退出（0 = 一直跑）；缺省一直跑
   -h, --help              打这一页
 
+媒体面（settings.json 的 net 段，S3）：
+  网络音频进出：入站监听（「听人说话」从网络收声）与出站（「对外说话」的译音发给对端）。
+  全部开关都在 settings.json，命令行不加开关。入站：
+    net.enabled = true 加 net.listen = 127.0.0.1:0
+  出站（要先在密钥库里配对端凭据）：
+    net.enabled = true 加 net.peer = ws://<对端>:<端口>/audio
+  凭据走密钥库（net_audio.token / net_audio.peer_token），实际监听地址发布在
+  <配置目录>/media.json（0600，停服即擦）。详见 README §1.2 与 docs/plans/S3-NET-AUDIO.md。
+
 环境变量：
   VOX_LOG           日志级别（tracing 的 EnvFilter 语法；缺省只打本 crate 的 info）
   VOX_CONFIG_DIR    配置目录（第一优先）

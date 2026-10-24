@@ -39,6 +39,7 @@ pub mod secrets;
 pub use control::{ControlPlane, Status, Switch, CONTROL_FILE};
 pub use core::{scan_devices, Core, Finish, Notes, PersistMode};
 pub use entry::HostPorts;
+pub use entry::{engine_from, MediaOverrides};
 pub use events::{EventSink, LogSink};
 pub use paths::{dir_from, dir_from_env, Paths, SETTINGS_FILE, USAGE_FILE};
 pub use persist::Persist;
