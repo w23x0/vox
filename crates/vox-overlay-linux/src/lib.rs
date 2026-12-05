@@ -26,6 +26,7 @@ impl SubtitleView for Overlay {
         if let Ok(mut mailbox) = self.mailbox().lock() {
             mailbox.visible = true;
         }
+        self.raise();
         self.request_redraw();
     }
 

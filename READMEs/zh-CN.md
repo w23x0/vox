@@ -87,6 +87,15 @@ Vox/
 
 Vox 刻意保持保守：核心范围固定，**外挂模块**是开放的扩展点——详见 **[`../CONTRIBUTING.md`](../CONTRIBUTING.md)**，包括计划中的 Discord 独立进程模块（`docs/protocols/DISCORD_PROTOCOL.md`，二期，尚未拍板）。
 
+## 开发节奏与协作学习要求
+
+本项目同时作为实战型学习项目，所有后续开发协作需遵守以下约定：
+
+- **刻意放慢节奏**：不再盲目扩张原型或一次性堆砌大量代码与概念，确保每一步修改都能被真正理解。
+- **不脱离实作**：结合实际功能开发与问题排查来学，不离开代码和真实需求空谈理论。
+- **聚焦四类关键点**：每次协作只讲透与当前改动直接相关的少数知识点，重点覆盖 **核心概念、名词与模块边界、Debug 方法、功能取舍**。
+- **先定边界再演进**：先明确项目真正要做的新功能与方向，再决定前期过度扩张模块的归档与清理，避免继续制造维护负担。
+
 ## Docs
 
 `docs/architecture/ARCHITECTURE.md`、`docs/architecture/DECISIONS.md`、`docs/platform/SCOPE.md`、`docs/platform/LINUX.md`、`docs/protocols/QWEN_PROTOCOL.md`、`docs/protocols/GEMINI_PROTOCOL.md`、`docs/protocols/PROVIDER_CATALOG.md`、`docs/protocols/DISCORD_PROTOCOL.md`。

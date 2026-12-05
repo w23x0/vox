@@ -36,7 +36,8 @@ static HOTKEYS: OnceLock<Arc<vox_input_linux::HotkeyListener>> = OnceLock::new()
 pub fn pre_main() -> bool {
     let wayland = std::env::var("XDG_SESSION_TYPE")
         .map(|value| value.eq_ignore_ascii_case("wayland"))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || std::env::var_os("WAYLAND_DISPLAY").is_some();
     let has_x11 = std::env::var_os("DISPLAY").is_some();
     if wayland && has_x11 && std::env::var_os("GDK_BACKEND").is_none() {
         // SAFETY：单线程启动早期设置环境变量，GTK 还没初始化，也没有别的线程读它。

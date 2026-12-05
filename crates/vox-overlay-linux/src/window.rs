@@ -9,10 +9,14 @@
 //! - **渲染**：帧线程只往邮箱里塞最新一帧，再 `glib::MainContext::invoke` 让主线程
 //!   重画。邮箱是"后写覆盖先写"——字幕一秒来几十帧，排队只会画一堆过期帧。
 //!
-//! GNOME 的 Wayland 会话下 GTK 客户端**不能自定坐标、不能置顶**（协议层就没有
-//! 这两样），所以这条路的实际形态是 XWayland：装配层在 Wayland 会话里把
-//! `GDK_BACKEND=x11` 设上，整个应用跑在 X11 兼容层里。实测 X11 下 `move()` 与
-//! `set_keep_above()` 都生效（见 `docs/platform/LINUX.md` §2.3）。
+//! GNOME / KDE 等 Wayland 会话下，GTK 原生 Wayland 客户端**不能自定坐标**（xdg-shell
+//! 协议层就没有）；而在 XWayland（`GDK_BACKEND=x11`）下，`Toplevel` + `Notification` +
+//! `set_keep_above(true)` 在 KDE KWin 里只进 `AboveLayer`（layer 4），会被激活的全屏窗口
+//! （如游戏 `ActiveLayer` layer 5）盖住，`_KDE_NET_WM_WINDOW_TYPE_ON_SCREEN_DISPLAY` 又会
+//! 被 KWin 强制改写坐标。所以在 X11 / XWayland 后端下改用 `gtk::WindowType::Popup`
+//! （`override_redirect = true`，KWin `UnmanagedLayer` layer 9 / Mutter `OVERRIDE_REDIRECT`）：
+//! 既能保持精确坐标、RGBA 透明与空输入域穿透，又能稳定压在全屏窗口之上。纯 Wayland（无
+//! XWayland）下独立 `Popup` 不能脱离父窗口映射，仍回退到 `Toplevel`。
 //!
 //! 鼠标穿透按 `docs/architecture/DECISIONS.md` A5 的既定方针：**永久穿透**。
 //! 位置与大小不靠鼠标拖：设置页的屏幕示意图 / 九宫格 / 数字框改 `subtitle.geometry`，
@@ -117,7 +121,8 @@ impl Overlay {
 
         let mailbox = Arc::new(Mutex::new(Mailbox::new(settings.clone())));
 
-        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let x11 = is_x11_backend();
+        let window = gtk::Window::new(window_type_for_backend(x11));
         window.set_title("Vox 字幕");
         window.set_decorated(false);
         // 必须可缩放：见模块文档。平时输入域是空的，用户拖不动它，不会误缩放。
@@ -127,8 +132,10 @@ impl Overlay {
         window.set_skip_taskbar_hint(true);
         window.set_skip_pager_hint(true);
         window.set_app_paintable(true);
-        window.set_keep_above(true);
-        window.set_type_hint(gtk::gdk::WindowTypeHint::Notification);
+        if !x11 {
+            window.set_keep_above(true);
+            window.set_type_hint(gtk::gdk::WindowTypeHint::Notification);
+        }
         if let Some(visual) =
             gtk::prelude::GtkWindowExt::screen(&window).and_then(|screen| screen.rgba_visual())
         {
@@ -185,6 +192,9 @@ impl Overlay {
         window.show();
         // 窗口可见之后再把输入域清一次：有些后端在 map 时会重置 shape。
         clear_input_shape(&window);
+        if x11 {
+            raise_window(&window);
+        }
 
         // 建窗全部成功之后才标活——建到一半失败的话，外面读到的必须是"没起来"。
         set_alive(true);
@@ -198,6 +208,20 @@ impl Overlay {
             INNER.with(|slot| {
                 if let Some(inner) = slot.borrow().as_ref() {
                     inner.area.queue_draw();
+                }
+            });
+        });
+    }
+
+    /// 把悬浮窗提回栈顶（不抢焦点）。在 X11/XWayland 下用于显示切换时压过其它
+    /// `override_redirect` 弹出层。
+    pub fn raise(&self) {
+        glib::MainContext::default().invoke(|| {
+            INNER.with(|slot| {
+                if let Some(inner) = slot.borrow().as_ref() {
+                    if is_x11_backend() {
+                        raise_window(&inner.window);
+                    }
                 }
             });
         });
@@ -389,6 +413,30 @@ fn clear_input_shape(window: &gtk::Window) {
     }
 }
 
+/// 当前 GDK 后端是否走 X11 / XWayland。
+fn is_x11_backend() -> bool {
+    gtk::gdk::Display::default()
+        .map(|display| display.type_().name() == "GdkX11Display")
+        .unwrap_or(false)
+}
+
+/// 按后端选择窗口类型：X11 / XWayland 用 `Popup`（`override_redirect`）绕开 WM 置顶限制，
+/// 纯 Wayland 回退 `Toplevel`。
+fn window_type_for_backend(is_x11: bool) -> gtk::WindowType {
+    if is_x11 {
+        gtk::WindowType::Popup
+    } else {
+        gtk::WindowType::Toplevel
+    }
+}
+
+/// 仅重排 X11 栈序到最前，不抢焦点（不能用 `present()`）。
+fn raise_window(window: &gtk::Window) {
+    if let Some(gdk_window) = window.window() {
+        gdk_window.raise();
+    }
+}
+
 /// 当前 DPI：GTK 的缩放系数 × 96（Windows 侧用的是 `GetDpiForWindow`，语义一致）。
 fn dpi_of(window: &gtk::Window) -> u32 {
     let scale = window
@@ -474,5 +522,11 @@ mod tests {
             !std::thread::spawn(alive).join().expect("另一条线程"),
             "窗没了就是没了：别的线程也必须读到同一个答案"
         );
+    }
+
+    #[test]
+    fn x11_backend_uses_override_redirect_popup_and_non_x11_falls_back_to_toplevel() {
+        assert_eq!(window_type_for_backend(true), gtk::WindowType::Popup);
+        assert_eq!(window_type_for_backend(false), gtk::WindowType::Toplevel);
     }
 }

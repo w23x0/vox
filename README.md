@@ -122,6 +122,15 @@ Both pipelines run independently; `vox-core::Runtime` is the single source of tr
 
 Vox is deliberately conservative: core scope is fixed. External modules are the open extension point — see **[`CONTRIBUTING.md`](CONTRIBUTING.md)** — including the planned Discord out-of-process module (`docs/protocols/DISCORD_PROTOCOL.md`, second phase, undecided).
 
+## Development Pace & Collaborative Learning
+
+This project is also a hands-on learning vehicle through real-world development collaboration:
+
+- **Deliberate pacing**: Slow down development intentionally instead of letting prototypes expand unchecked or dumping a lot of code and concepts at once.
+- **Learn by building**: Keep learning grounded in actual coding and feature decisions — never detached from writing code.
+- **What to focus on**: Every change or step highlights only the directly relevant **core concepts, terminology & module boundaries, debugging methods, and feature trade-offs** until understood.
+- **Boundary first**: Define real feature goals and boundaries before expanding architecture; oversized prototype modules from earlier expansions are slated for review and archiving once the new direction is settled.
+
 ## Docs
 
 Index: **[`docs/README.md`](docs/README.md)** — every document with a one-line summary, a status marker, and the reading order.

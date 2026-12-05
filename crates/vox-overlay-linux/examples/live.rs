@@ -35,6 +35,16 @@ const SCRIPT: &[(u64, Track, &str)] = &[
 ];
 
 fn main() {
+    if (std::env::var("XDG_SESSION_TYPE")
+        .map(|value| value.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+        || std::env::var_os("WAYLAND_DISPLAY").is_some())
+        && std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("GDK_BACKEND").is_none()
+    {
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    }
+
     let seconds: u64 = std::env::args()
         .nth(1)
         .and_then(|arg| arg.parse().ok())
