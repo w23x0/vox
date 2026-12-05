@@ -48,7 +48,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - 启动脚本 `app/run.sh`。
 - **字幕显示基础层**（commit 3bbe0d9）
   - 悬浮字幕窗：Wails webview 窗口在 map 前套上 gtk-layer-shell，放在 overlay 层，点穿、不抢焦点。GNOME、X11 检测为不支持，开关置灰。
-  - 样式数据 `app/captionstyle`：扁平 JSON，version 1；字段对齐 ASS（九宫格对齐 / Margin / `\fad`）、Google Cast TextTrackStyle（window / edgeType）和 CEA-708。
+  - 样式数据 `app/captionstyle`：扁平 JSON，version 1，分排版、文字、底板、边缘、动态、透明度几组；动态字段的默认值是初版占位。
   - 共享渲染模块 `app/frontend/src/caption`：样式转 CSS、渲染、字幕条目管理，OBS 浏览器源可直接复用。
   - 设置界面换成 shadcn/ui，React 升到 19。
   - 验证在无头 sway 和无头 `kwin_wayland --virtual` 里完成；KDE 只验证了协议层（overlay 层、点穿），沙盒 KWin 拒绝截图，没有画面。
@@ -82,7 +82,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
    1. 录真实数据：开发用命令行开关（不做界面开关），把字幕快照带时间戳录成 jsonl；用户正常使用时录，或把音频文件直接喂给 driver 批量录（不碰真实桌面）。
    2. 观看平台：本地回放网页（录音不上传），多个显示策略并排同步播放，可拖进度、调倍速、循环，每个变体能打分、写备注并保存。
    3. 每轮 6–9 个差异明显的变体，维度：单位与布局、原文译文摆法、新字怎么出现、突发吐字怎么放出、改口过渡、上浮、退场、多路分区。参数由用户看了挑；每轮信息量大，尽量少几轮。
-   4. 挑定后写成显示行为规格，再决定桌面悬浮窗继续用 webview 还是改用原生渲染器。
+   4. 挑定后写成显示行为规格，回头修订样式里的动态字段（淡入淡出、增量更新、自动隐藏），再决定桌面悬浮窗继续用 webview 还是改用原生渲染器。
 
 ### P2 —— 摆脱单一厂商、扩到主流平台
 8. **更多模型厂商**：OpenAI Realtime（openai-go）、Gemini Live（go-genai）。阿里云有 60 秒断连、免费额度用完等问题，需要替代。
@@ -103,9 +103,6 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 19. **移动端**：gomobile 编进安卓；iOS 等有开发者账号再说。
 
 ### 字幕显示层待补（已冻结：用户确认当前够用，不主动做，真遇到需求再捡）
-- 逐行文字底色（Cast `backgroundColor`，和 window 是两层）
-- edgeType 剩下的 RAISED / DEPRESSED
-- 斜体
 - 左右边距分开设
 - 指定显示器
 - 样式版本迁移逻辑（version 2 出现前做即可）
