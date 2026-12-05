@@ -2,6 +2,10 @@
 //
 //	vox -addr :8080                   # 默认单租户 "local"：echo，以及（有密钥时）qwen、livetranslate
 //	vox -config tenants.json          # 多租户：{"tenants":[{"id":"…","profiles":{…}}]}
+//
+// 除 /healthz 外所有路由都要本机令牌（Authorization: Bearer <令牌>，/v1/ws 也可用 ?token=）。
+// 令牌首次启动时生成，存在 -token-file（缺省 ~/.config/vox/token）。
+// OpenAI 兼容客户端：base_url 填 http://<addr>/v1，API Key 填令牌，model 填 profile 名。
 package main
 
 import (
@@ -20,6 +24,7 @@ import (
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
 	"github.com/w23x0/Vox/gateway/httpgw"
+	"github.com/w23x0/Vox/gateway/openaigw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
 	"github.com/w23x0/Vox/gateway/wsgw"
 
@@ -32,16 +37,36 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "监听地址")
 	cfgPath := flag.String("config", "", "租户配置 JSON；不给则使用内置单租户 local")
 	defTenant := flag.String("tenant", "local", "请求未带 X-Vox-Tenant 头时使用的租户")
+	tokenFile := flag.String("token-file", "", "本机令牌文件；缺省 $XDG_CONFIG_HOME/vox/token，不存在就生成")
+	origins := append([]string(nil), gateway.DefaultOrigins...)
+	flag.Func("allow-origin", "额外放行的浏览器 Origin（scheme://host[:port]，可重复）", func(v string) error {
+		origins = append(origins, v)
+		return nil
+	})
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(log, *addr, *cfgPath, *defTenant); err != nil {
+	if err := run(log, *addr, *cfgPath, *defTenant, *tokenFile, origins); err != nil {
 		log.Error("exit", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, addr, cfgPath, defTenant string) error {
+func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins []string) error {
+	if tokenFile == "" {
+		p, err := gateway.DefaultTokenPath()
+		if err != nil {
+			return err
+		}
+		tokenFile = p
+	}
+	token, err := gateway.LoadOrCreateToken(tokenFile)
+	if err != nil {
+		return err
+	}
+	// 只打印路径：日志常被贴到 issue 里，令牌本身不能进日志。
+	log.Info("auth", "token_file", tokenFile, "allowed_origins", origins)
+
 	tenants, err := loadTenants(cfgPath)
 	if err != nil {
 		return err
@@ -60,12 +85,30 @@ func run(log *slog.Logger, addr, cfgPath, defTenant string) error {
 	if err != nil {
 		return err
 	}
+	oa := openaigw.New(resolve)
 	mux := http.NewServeMux()
 	mux.Handle("/", httpgw.New(resolve))
-	mux.Handle("GET /v1/ws", wsgw.New(resolve))
+	for _, p := range openaigw.Paths {
+		mux.Handle(p, oa)
+	}
+	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins))
 	mux.Handle("POST /v1/rtc/offer", rtc)
 
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	// Guard 套在整个 mux 外面（预检要先于按方法分发的路由应答），见 gateway.Guard。
+	handler := gateway.Guard(mux, gateway.GuardConfig{
+		Token:   token,
+		Origins: origins,
+		Public:  func(r *http.Request) bool { return r.URL.Path == "/healthz" },
+		Deny: func(w http.ResponseWriter, r *http.Request, code int, msg string) {
+			if openaigw.Owns(r.URL.Path) {
+				openaigw.Deny(w, r, code, msg)
+				return
+			}
+			gateway.DenyJSON(w, r, code, msg)
+		},
+	})
+
+	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	stopped := make(chan struct{})

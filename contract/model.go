@@ -62,6 +62,16 @@ type Call struct {
 	Mode   Mode
 	Params json.RawMessage // 本次调用的透传参数，只有 driver 自己解释
 
+	// Thread 是可选的续接句柄（来自之前某次调用输出的 CtlThread 帧）。
+	// 为空时 In 里是完整的对话历史；有值时 In 里只有句柄之后新增的消息。
+	//
+	// 正确性不依赖它，它只用来提速（省掉重复上传长历史）：句柄失效、过期、不认识时
+	// 一律返回 ErrThreadNotFound，调用方用完整历史重放即可。
+	// 句柄必须绑定租户和 profile——拿 A 租户的句柄在 B 租户、或换个 profile 用，都视为找不到，
+	// 否则句柄就成了读取别人对话的钥匙。以后由 driver 转成厂商自己的续接参数
+	// （如 previous_response_id），或者由中继做短期缓存；第一版没有任何组件产生句柄。
+	Thread string
+
 	// In 是调用方送来的帧；调用方输入结束时关闭。driver 只读不关。
 	In <-chan Frame
 	// Out 接收模型输出。不可并发调用（和 io.Writer 惯例一样，driver 自己串行化），
@@ -83,5 +93,13 @@ type Driver interface {
 	Open(config json.RawMessage) (Model, error)
 }
 
-// ErrUnsupported：该模型不支持请求的交互形态。
-var ErrUnsupported = errors.New("contract: mode not supported by this model")
+var (
+	// ErrUnsupported：该模型不支持请求的交互形态。
+	ErrUnsupported = errors.New("contract: mode not supported by this model")
+	// ErrBadInput：调用方的输入有误（空输入、消息格式不对、用了还不支持的内容类型……）。
+	// 和上游故障区分开，网关据此回 400 而不是 502：重试同样的请求没有意义，得改请求。
+	// driver 用 fmt.Errorf("%w: …", ErrBadInput) 带上具体原因。
+	ErrBadInput = errors.New("contract: bad input")
+	// ErrThreadNotFound：Call.Thread 指向的续接句柄不可用，请用完整历史重放。
+	ErrThreadNotFound = errors.New("contract: thread not found, replay with full history")
+)

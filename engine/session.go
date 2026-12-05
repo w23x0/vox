@@ -25,16 +25,19 @@ type OpenOptions struct {
 	Mode    contract.Mode
 	Params  json.RawMessage
 	Timeout time.Duration // 0 = 不设整体超时（Duplex 通常不设）
+	// Thread 是续接句柄，原样交给 Call.Thread（语义见那里）。
+	Thread string
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。
 //
 // 先 Subscribe 再 Start，是为了保证订阅者不会错过模型的第一帧输出。
 type Session struct {
-	t     *Tenant
-	info  SessionInfo
-	model contract.Model
-	param json.RawMessage
+	t      *Tenant
+	info   SessionInfo
+	model  contract.Model
+	param  json.RawMessage
+	thread string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -54,6 +57,12 @@ type Session struct {
 	firstOut atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
 	framesIn atomic.Uint64
 	framesOu atomic.Uint64
+
+	// 本会话累计用量。钩子是给计费/指标的全局观测点，而网关有时需要把用量回给
+	// 这次调用的发起者（比如 OpenAI 兼容响应里的 usage），所以会话自己也记一份。
+	usageIn  atomic.Int64
+	usageOut atomic.Int64
+	usageSet atomic.Bool // driver 是否上报过；没上报和"用了 0 个"要区分开
 }
 
 // Open 创建会话但不启动。ctx 是调用方（通常是网关连接）的生命周期：
@@ -66,6 +75,13 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	if o.Mode < contract.Unary || o.Mode > contract.Duplex {
 		return nil, fmt.Errorf("engine: invalid mode %d", o.Mode)
 	}
+	// 第一版没有任何组件产生句柄，所以任何句柄都必然"找不到"。在这里统一拦下，
+	// 而不是让每个 driver 各自判断——否则不认识 Thread 的 driver（比如 echo）
+	// 会把"只有新增消息"的输入当成完整历史，悄悄答错。
+	// 等某个 driver 或中继真的开始产生句柄，这个检查改成"问模型认不认这个句柄"。
+	if o.Thread != "" {
+		return nil, contract.ErrThreadNotFound
+	}
 
 	// 会话 ctx 有两个"父亲"：调用方 ctx 和租户 ctx。context 只能有一个父节点，
 	// 所以以调用方为父，再用 AfterFunc 把租户的取消"嫁接"过来。
@@ -77,9 +93,10 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	stopGraft := context.AfterFunc(t.ctx, cancelBase)
 
 	s := &Session{
-		t:     t,
-		model: bm.model,
-		param: o.Params,
+		t:      t,
+		model:  bm.model,
+		param:  o.Params,
+		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Started: time.Now(),
@@ -173,6 +190,12 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 // Err 返回会话结束原因；Done 关闭前调用结果无意义。
 func (s *Session) Err() error { return s.err }
 
+// Usage 返回本会话累计的用量；driver 从没上报过时 ok 为 false。
+// Done 关闭后读到的才是最终值。
+func (s *Session) Usage() (u contract.Usage, ok bool) {
+	return contract.Usage{InputTokens: s.usageIn.Load(), OutputTokens: s.usageOut.Load()}, s.usageSet.Load()
+}
+
 // Start 启动模型。只有第一次调用有效。
 func (s *Session) Start() {
 	if !s.started.CompareAndSwap(false, true) {
@@ -184,9 +207,15 @@ func (s *Session) Start() {
 		err := s.model.Run(s.ctx, contract.Call{
 			Mode:   s.info.Mode,
 			Params: s.param,
+			Thread: s.thread,
 			In:     in,
 			Out:    (*output)(s),
-			Report: func(u contract.Usage) { s.t.e.hooks.Usage(s.info, u) },
+			Report: func(u contract.Usage) {
+				s.usageIn.Add(u.InputTokens)
+				s.usageOut.Add(u.OutputTokens)
+				s.usageSet.Store(true)
+				s.t.e.hooks.Usage(s.info, u)
+			},
 		})
 		s.finish(err)
 	}()
@@ -237,7 +266,9 @@ func (s *Session) finish(err error) {
 		s.cancel()
 		s.CloseInput()
 		if err != nil {
-			_ = s.out.Put(context.Background(), contract.Control(contract.CtlError, []byte(err.Error())))
+			// 走 stamp 统一编号：直接 Put 会让错误帧 seq 停在 0（未编号），接收方没法据此判断丢帧。
+			// 不走 output.Put，是因为错误不该算"首帧输出"，也不该计入模型输出帧数。
+			_ = s.out.Put(context.Background(), s.stamp(contract.Control(contract.CtlError, []byte(err.Error()))))
 		}
 		s.out.Close()
 
@@ -264,16 +295,23 @@ type output Session
 
 func (o *output) Put(ctx context.Context, f contract.Frame) error {
 	s := (*Session)(o)
-	if int(f.Kind) < len(s.outSeq) {
-		f.Seq = s.outSeq[f.Kind].Add(1) - 1
-	}
+	f = s.stamp(f)
 	elapsed := time.Since(s.info.Started)
-	if f.TS == 0 {
-		f.TS = elapsed.Microseconds()
-	}
 	if s.firstOut.CompareAndSwap(0, int64(elapsed)) {
 		s.t.e.hooks.FirstOutput(s.info, elapsed)
 	}
 	s.framesOu.Add(1)
 	return s.out.Put(ctx, f)
+}
+
+// stamp 给一帧输出编号并补时间戳。会话发出的每一帧（模型输出、内核的错误帧）都必须经过这里，
+// 序号空间才是连续的。
+func (s *Session) stamp(f contract.Frame) contract.Frame {
+	if int(f.Kind) < len(s.outSeq) {
+		f.Seq = s.outSeq[f.Kind].Add(1) // 从 1 开始：0 留给"未编号"，漏编号的帧一眼可见
+	}
+	if f.TS == 0 {
+		f.TS = time.Since(s.info.Started).Microseconds()
+	}
+	return f
 }

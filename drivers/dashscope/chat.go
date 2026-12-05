@@ -16,8 +16,9 @@ import (
 
 // chatModel 走 OpenAI 兼容接口（/compatible-mode/v1/chat/completions），支持文本 Unary 与 SSE 流式。
 //
-// 调用参数 Params（可选）：{"system": "…"} 变成 system 消息，其余键原样合并进请求体
-// （如 temperature、max_tokens）。
+// 输入：CodecMessage 帧按顺序变成 messages（完整对话历史，system 提示也是一条消息）；
+// 纯文本帧拼成一条 user 消息，保持"问一句"的老用法。
+// 调用参数 Params（可选）原样合并进请求体（如 temperature、max_tokens）。
 type chatModel struct {
 	cfg  config
 	key  string
@@ -32,11 +33,11 @@ func (m *chatModel) Run(ctx context.Context, c contract.Call) error {
 	if c.Mode == contract.Duplex {
 		return contract.ErrUnsupported
 	}
-	prompt, err := collectText(ctx, c.In)
+	msgs, err := collectMessages(ctx, c.In)
 	if err != nil {
 		return err
 	}
-	body, err := m.buildBody(prompt, c.Params, c.Mode == contract.ServerStream)
+	body, err := m.buildBody(msgs, c.Params, c.Mode == contract.ServerStream)
 	if err != nil {
 		return err
 	}
@@ -63,47 +64,97 @@ func (m *chatModel) Run(ctx context.Context, c contract.Call) error {
 	return readUnary(ctx, resp.Body, c)
 }
 
-// collectText 读完所有输入文本帧（输入关闭为止），拼成一条 user 消息。
-func collectText(ctx context.Context, in <-chan contract.Frame) (string, error) {
-	var sb strings.Builder
+// chatMessage 是上游 messages 数组的一项。content 用字符串而不是片段数组：
+// 百炼兼容接口的所有文本模型都认字符串，片段数组只有部分（多模态）模型认。
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// collectMessages 读完所有输入帧（输入关闭为止），按顺序转成上游 messages。
+//
+// 连续的纯文本帧拼成一条 user 消息；遇到 message 帧时先把攒着的文本收成一条，
+// 这样两种帧混着送也保持先后顺序。
+func collectMessages(ctx context.Context, in <-chan contract.Frame) ([]chatMessage, error) {
+	var msgs []chatMessage
+	var pending strings.Builder
+	flush := func() {
+		if pending.Len() > 0 {
+			msgs = append(msgs, chatMessage{Role: contract.RoleUser, Content: pending.String()})
+			pending.Reset()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return nil, ctx.Err()
 		case f, ok := <-in:
 			if !ok {
-				if sb.Len() == 0 {
-					return "", errors.New("dashscope: empty input")
+				flush()
+				if len(msgs) == 0 {
+					return nil, fmt.Errorf("%w: dashscope: empty input", contract.ErrBadInput)
 				}
-				return sb.String(), nil
+				return msgs, nil
 			}
-			if f.Kind == contract.KindText {
-				sb.Write(f.Data)
+			if f.Kind != contract.KindText {
+				continue
+			}
+			switch f.Codec {
+			case contract.CodecMessage:
+				flush()
+				m, err := toChatMessage(f.Data)
+				if err != nil {
+					return nil, err
+				}
+				msgs = append(msgs, m)
+			case contract.CodecText, "":
+				pending.Write(f.Data)
 			}
 		}
 	}
 }
 
-func (m *chatModel) buildBody(prompt string, params json.RawMessage, stream bool) ([]byte, error) {
+// toChatMessage 解析一条 message 帧。只认文本片段：其余类型直接报错，
+// 悄悄丢掉图片或工具结果会让模型在缺内容的情况下照样作答，比报错更难排查。
+func toChatMessage(data []byte) (chatMessage, error) {
+	var m contract.Message
+	if err := json.Unmarshal(data, &m); err != nil {
+		return chatMessage{}, fmt.Errorf("%w: dashscope: bad message frame: %v", contract.ErrBadInput, err)
+	}
+	switch m.Role {
+	case contract.RoleSystem, contract.RoleUser, contract.RoleAssistant:
+	case contract.RoleTool:
+		// 上游的 tool 消息必须带 tool_call_id，要等 tool_call / tool_result 片段落地才有得填。
+		return chatMessage{}, fmt.Errorf("%w: dashscope: role %q not supported yet", contract.ErrBadInput, m.Role)
+	default:
+		return chatMessage{}, fmt.Errorf("%w: dashscope: unknown role %q", contract.ErrBadInput, m.Role)
+	}
+	var sb strings.Builder
+	for _, p := range m.Content {
+		if p.Type != contract.PartText {
+			return chatMessage{}, fmt.Errorf("%w: dashscope: content part type %q not supported", contract.ErrBadInput, p.Type)
+		}
+		sb.WriteString(p.Text)
+	}
+	return chatMessage{Role: m.Role, Content: sb.String()}, nil
+}
+
+func (m *chatModel) buildBody(msgs []chatMessage, params json.RawMessage, stream bool) ([]byte, error) {
 	extra := map[string]any{}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &extra); err != nil {
-			return nil, fmt.Errorf("dashscope: params must be a JSON object: %w", err)
+			return nil, fmt.Errorf("%w: dashscope: params must be a JSON object: %v", contract.ErrBadInput, err)
 		}
 	}
-	var msgs []map[string]string
-	if sys, ok := extra["system"].(string); ok {
-		msgs = append(msgs, map[string]string{"role": "system", "content": sys})
-		delete(extra, "system")
-	}
-	msgs = append(msgs, map[string]string{"role": "user", "content": prompt})
-
 	body := extra // 透传参数作底，固定字段覆盖其上
 	body["model"] = m.cfg.Model
 	body["messages"] = msgs
 	if stream {
 		body["stream"] = true
 		body["stream_options"] = map[string]bool{"include_usage": true}
+	} else {
+		delete(body, "stream") // 透传里的 stream:true 会让上游回 SSE，而这里按单个 JSON 解析
+		delete(body, "stream_options")
 	}
 	return json.Marshal(body)
 }

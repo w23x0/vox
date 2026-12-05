@@ -1,6 +1,6 @@
 // Package wsgw 是 WebSocket 入口。
 //
-//	GET /v1/ws?profile=echo&mode=duplex[&params=<url 编码的 JSON>]   打开并拥有一个会话
+//	GET /v1/ws?profile=echo&mode=duplex[&params=<url 编码的 JSON>][&thread=<句柄>]   打开并拥有一个会话
 //	GET /v1/ws?attach=<会话 ID>                                      只读旁听一个已有会话（一对多）
 //
 // 消息：二进制消息 = gateway.EncodeBinary 帧（音频/图片）；文本消息 = gateway.JSONFrame（文本/控制）。
@@ -30,10 +30,23 @@ const (
 	writeTimeout = 5 * time.Second
 )
 
-type server struct{ resolve gateway.Resolver }
+type server struct {
+	resolve gateway.Resolver
+	accept  *websocket.AcceptOptions
+}
 
-// New 返回 WebSocket 入口的 handler。
-func New(resolve gateway.Resolver) http.Handler { return &server{resolve: resolve} }
+// New 返回 WebSocket 入口的 handler。origins 是允许跨源升级的浏览器来源（scheme://host[:port]）。
+//
+// coder/websocket 默认只放行同源（Origin 的 host 等于请求 Host），这道检查这里保留，
+// 只把白名单加进去，而不是用 InsecureSkipVerify 整个关掉：外层 gateway.Guard 虽然已经查过
+// Origin，但 wsgw 不该假设自己一定挂在 Guard 后面——那样哪天换个挂法就成了绕过口子。
+func New(resolve gateway.Resolver, origins []string) http.Handler {
+	pats := make([]string, len(origins))
+	for i, o := range origins {
+		pats[i] = gateway.NormalizeOrigin(o) // 带 "://"，库会连 scheme 一起比
+	}
+	return &server{resolve: resolve, accept: &websocket.AcceptOptions{OriginPatterns: pats}}
+}
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t, err := s.resolve(r)
@@ -49,7 +62,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		c, err := websocket.Accept(w, r, nil)
+		c, err := websocket.Accept(w, r, s.accept)
 		if err != nil {
 			return
 		}
@@ -76,7 +89,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if p := q.Get("params"); p != "" {
 		params = json.RawMessage(p)
 	}
-	c, err := websocket.Accept(w, r, nil)
+	c, err := websocket.Accept(w, r, s.accept)
 	if err != nil {
 		return
 	}
@@ -84,7 +97,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.SetReadLimit(1 << 20)
 
 	// 连接被 hijack 后，r.Context() 只在 handler 返回时取消；客户端断开要靠读错误发现（见 readLoop）。
-	sess, err := t.Open(r.Context(), engine.OpenOptions{Profile: q.Get("profile"), Mode: mode, Params: params})
+	sess, err := t.Open(r.Context(), engine.OpenOptions{Profile: q.Get("profile"), Mode: mode, Params: params, Thread: q.Get("thread")})
 	if err != nil {
 		c.Close(websocket.StatusPolicyViolation, truncate(err.Error()))
 		return

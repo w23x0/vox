@@ -1,0 +1,92 @@
+package gateway
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadOrCreateToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cfg", "vox", "token")
+	tok, err := LoadOrCreateToken(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tok) != 64 {
+		t.Fatalf("token length %d, want 64 hex chars", len(tok))
+	}
+	st, _ := os.Stat(path)
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %04o, want 0600", st.Mode().Perm())
+	}
+	dst, _ := os.Stat(filepath.Dir(path))
+	if dst.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %04o, want 0700", dst.Mode().Perm())
+	}
+	again, err := LoadOrCreateToken(path)
+	if err != nil || again != tok {
+		t.Fatalf("second load: %q, %v; want the same token", again, err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateToken(path); err == nil {
+		t.Fatal("world-readable token file should be refused")
+	}
+}
+
+func TestGuard(t *testing.T) {
+	const tok = "secret-token"
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	h := Guard(ok, GuardConfig{
+		Token:   tok,
+		Origins: DefaultOrigins,
+		Public:  func(r *http.Request) bool { return r.URL.Path == "/healthz" },
+	})
+	do := func(method, target string, hdr map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, nil)
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	cases := []struct {
+		name   string
+		method string
+		target string
+		hdr    map[string]string
+		want   int
+	}{
+		{"healthz public", "GET", "/healthz", nil, http.StatusTeapot},
+		{"no token", "GET", "/v1/models", nil, http.StatusUnauthorized},
+		{"wrong token", "GET", "/v1/models", map[string]string{"Authorization": "Bearer nope"}, http.StatusUnauthorized},
+		{"good token", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok}, http.StatusTeapot},
+		{"query token on ws", "GET", "/v1/ws?token=" + tok, nil, http.StatusTeapot},
+		{"query token elsewhere", "GET", "/v1/models?token=" + tok, nil, http.StatusUnauthorized},
+		{"foreign origin", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok, "Origin": "https://evil.example"}, http.StatusForbidden},
+		{"foreign origin on healthz", "GET", "/healthz", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
+		{"allowed origin", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok, "Origin": "https://discord.com"}, http.StatusTeapot},
+		{"allowed origin without token", "GET", "/v1/models", map[string]string{"Origin": "https://ptb.discord.com"}, http.StatusUnauthorized},
+		{"preflight", "OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://canary.discord.com", "Access-Control-Request-Method": "POST"}, http.StatusNoContent},
+		{"foreign preflight", "OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"}, http.StatusForbidden},
+	}
+	for _, c := range cases {
+		w := do(c.method, c.target, c.hdr)
+		if w.Code != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, w.Code, c.want)
+		}
+		if o := c.hdr["Origin"]; o != "" && w.Code != http.StatusForbidden {
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != o {
+				t.Errorf("%s: Access-Control-Allow-Origin %q, want %q", c.name, got, o)
+			}
+		}
+	}
+	w := do("OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://discord.com", "Access-Control-Request-Method": "POST"})
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type" {
+		t.Errorf("preflight Allow-Headers %q", got)
+	}
+}
