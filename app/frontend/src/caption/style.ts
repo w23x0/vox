@@ -10,7 +10,7 @@ export const rgba = (hex: string, a: number) => {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
 };
 
-// ASS 九宫格（小键盘布局）→ 行（上/中/下）与列（左/中/右）。
+// 九宫格（按小键盘排）→ 行（上/中/下）与列（左/中/右）。
 export function alignment(a: number) {
   const row: "top" | "middle" | "bottom" = a >= 7 ? "top" : a >= 4 ? "middle" : "bottom";
   const col = (["left", "center", "right"] as const)[(a - 1) % 3];
@@ -38,7 +38,7 @@ export function styleToCss(s: Style) {
   });
 
   return {
-    // 整块画布：按九宫格把字幕块放到角落/边上，边距按 ASS 的 MarginL/R/V。
+    // 整块画布：按九宫格把字幕块放到角落/边上，左右用 marginH、上下用 marginV。
     frame: {
       position: "absolute",
       inset: 0,

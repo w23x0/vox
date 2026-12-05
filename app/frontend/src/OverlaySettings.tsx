@@ -127,7 +127,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const weights = [300, 400, 500, 600, 700, 800, 900].map((w) => ({ value: w, label: String(w) }));
-// ASS 九宫格，按小键盘布局排：第一行 7 8 9，最后一行 1 2 3。
+// 九宫格，按小键盘排：第一行 7 8 9，最后一行 1 2 3。
 const grid = [7, 8, 9, 4, 5, 6, 1, 2, 3];
 
 function StyleEditor({ style: s, onChange, onReset }: { style: Style; onChange: (s: Style) => void; onReset: () => void }) {
