@@ -23,10 +23,12 @@ const (
 	CtlEnd     = "end"
 )
 
-// Resolver 从 HTTP 请求确定租户。鉴权以后就接在这里（token → 租户）。
+// Resolver 从 HTTP 请求确定租户。
+// 本机令牌（见 auth.go）只回答"能不能用这个实例"，不决定租户；以后中继需要多租户令牌时，
+// "token → 租户"的映射接在这里。
 type Resolver func(r *http.Request) (*engine.Tenant, error)
 
-// HeaderResolver 按 X-Vox-Tenant 头选租户，缺省用 def。骨架阶段没有鉴权。
+// HeaderResolver 按 X-Vox-Tenant 头选租户，缺省用 def。
 func HeaderResolver(e *engine.Engine, def string) Resolver {
 	return func(r *http.Request) (*engine.Tenant, error) {
 		id := r.Header.Get("X-Vox-Tenant")
@@ -134,8 +136,11 @@ func HTTPStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, engine.ErrTooManySessions):
 		return http.StatusTooManyRequests
-	case errors.Is(err, contract.ErrUnsupported):
+	case errors.Is(err, contract.ErrUnsupported), errors.Is(err, contract.ErrBadInput):
 		return http.StatusBadRequest
+	case errors.Is(err, contract.ErrThreadNotFound):
+		// 409：请求本身没错，只是和服务端状态（句柄已不在）冲突；客户端用完整历史重发即可。
+		return http.StatusConflict
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout
 	default:

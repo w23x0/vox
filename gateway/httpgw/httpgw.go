@@ -4,7 +4,7 @@
 //	GET    /v1/profiles
 //	GET    /v1/sessions
 //	DELETE /v1/sessions/{id}
-//	POST   /v1/unary    {"profile":"echo","input":"hi","params":{...}}
+//	POST   /v1/unary    {"profile":"echo","input":"hi","params":{...},"thread":"…"}
 //	POST   /v1/stream   同上，响应为 text/event-stream
 package httpgw
 
@@ -69,6 +69,7 @@ type callReq struct {
 	Profile string          `json:"profile"`
 	Input   string          `json:"input"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	Thread  string          `json:"thread,omitempty"` // 续接句柄，见 contract.Call.Thread
 }
 
 // open 解析请求、打开会话、订阅、启动并送入输入。
@@ -79,7 +80,7 @@ func (s *server) open(w http.ResponseWriter, r *http.Request, t *engine.Tenant, 
 		writeErr(w, http.StatusBadRequest, "bad JSON: "+err.Error())
 		return nil, nil, false
 	}
-	sess, err := t.Open(r.Context(), engine.OpenOptions{Profile: req.Profile, Mode: mode, Params: req.Params, Timeout: callTimeout})
+	sess, err := t.Open(r.Context(), engine.OpenOptions{Profile: req.Profile, Mode: mode, Params: req.Params, Thread: req.Thread, Timeout: callTimeout})
 	if err != nil {
 		writeErr(w, gateway.HTTPStatus(err), err.Error())
 		return nil, nil, false

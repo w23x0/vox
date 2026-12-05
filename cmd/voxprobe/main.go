@@ -3,6 +3,8 @@
 //	voxprobe -addr 127.0.0.1:8080 ws    # WebSocket 拥有者 + 一个旁听者
 //	voxprobe -addr 127.0.0.1:8080 rtc   # WebRTC：RTP 音频 + DataChannel 文本
 //
+// 令牌从 -token-file 读（缺省和 vox 一样是 ~/.config/vox/token）。
+//
 // 音频载荷是任意字节、标成 opus——内核不解码，正好验证它确实原样透传。
 package main
 
@@ -15,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,7 +33,12 @@ const nAudio = 100
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "vox 地址")
+	tokenFile := flag.String("token-file", "", "vox 的令牌文件；缺省 $XDG_CONFIG_HOME/vox/token")
 	flag.Parse()
+	if err := useToken(*tokenFile); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL:", err)
+		os.Exit(1)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var err error
@@ -49,6 +57,35 @@ func main() {
 	if n, err := liveSessions(*addr); err == nil {
 		fmt.Printf("server live sessions after probe: %d\n", n)
 	}
+}
+
+// useToken 让 http.DefaultClient 的每个请求都带上令牌。websocket.Dial 没指定 HTTPClient 时
+// 也用它，所以 HTTP、WebSocket、WebRTC 信令一处就都覆盖了。
+func useToken(path string) error {
+	if path == "" {
+		p, err := gateway.DefaultTokenPath()
+		if err != nil {
+			return err
+		}
+		path = p
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	http.DefaultClient.Transport = bearer{token: strings.TrimSpace(string(b)), next: http.DefaultTransport}
+	return nil
+}
+
+type bearer struct {
+	token string
+	next  http.RoundTripper
+}
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context()) // RoundTripper 不该改调用方的请求
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return b.next.RoundTrip(r)
 }
 
 func payload(i int) []byte { return fmt.Appendf(nil, "opus-%03d", i) }

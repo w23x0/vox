@@ -43,6 +43,8 @@ const (
 	CodecJSON  = "json"
 	// CodecCaption：KindText 帧，Data 是 Caption 的 JSON。
 	CodecCaption = "caption"
+	// CodecMessage：KindText 帧，Data 是一条对话消息（Message）的 JSON。见 message.go。
+	CodecMessage = "message"
 )
 
 // 控制帧名。控制帧没有"编码"可言，所以 Codec 字段在控制帧里承载控制名，
@@ -55,6 +57,9 @@ const (
 	// CtlReady：模型 → 订阅者，上游连接已就绪（会话配置已被厂商确认）。
 	// 只对需要握手的 Duplex 模型有意义；调用方可据此把状态从"连接中"切到"运行中"。
 	CtlReady = "ready"
+	// CtlThread：模型 → 调用方，Data 是新的续接句柄（见 Call.Thread）。
+	// 调用方下次带上它，就只需要送新增的消息。第一版没有任何组件产生它。
+	CtlThread = "thread"
 )
 
 // Frame 是内核里流动的唯一数据单元。
@@ -62,6 +67,8 @@ const (
 // Seq 在"同一来源的同一 Kind"内单调递增：接收方看到跳号就是丢了，看到回退就是乱序。
 // 之所以按 Kind 分开计数，是因为音频和文本走不同的队列、可能被分别丢弃，
 // 混在一个序号空间里会让文本帧在音频序号上制造假"丢包"。
+//
+// 内核给会话输出编号时从 1 开始，0 表示"未编号"（和 TS 的 0 同理）。
 //
 // TS 是媒体时间（微秒），起点由流的来源定义（通常第一帧为 0）；0 视为"未设置"。
 //
