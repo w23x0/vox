@@ -55,7 +55,8 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - 设置界面换成 shadcn/ui，React 升到 19。
   - 验证在无头 sway 和无头 `kwin_wayland --virtual` 里完成；KDE 只验证了协议层（overlay 层、点穿），沙盒 KWin 拒绝截图，没有画面。
 
-- **CI**（`.github/workflows/ci.yml`）：内核 + Linux 桌面 App 的构建 / vet / test，push 到 main 和 PR 时跑。
+- **CI 与发版流程**：`ci.yml`（内核 + Linux App 的构建 / vet / test，push main 和 PR 时跑）；`release.yml`（推 `v*` 标签构建 `vox` + `vox-app` 打包成 tar.gz，建草稿 Release；手动触发只试跑构建）。两者都已在 GitHub 上跑通。
+- **App 启动健壮性**（分支 fix/app-startup，已合并）：连不上音频服务也照常启动，界面顶部提示「音频服务不可用」，服务出现后自动连上；没有 session D-Bus 时跳过单实例锁照常启动；第二次启动时把启动器给的激活令牌（`XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`）转交首实例，Wayland 下能把已有窗口叫到前面。单实例锁、无音频启动、激活都在 bwrap 隔离的无头 sway 沙盒里真测过。
 - **OpenAI 兼容接口 + 本机鉴权**（分支 feat/compat-chat-completions，已合并）：`/v1/chat/completions`（含 SSE、include_usage）+ `/v1/models`；`model` = Vox profile 名。阿里云 + 官方 openai Python SDK 实测。顺手修了错误帧 seq（输出序号从 1 起，0 = 未编号）和空输入 400。
 - **兼容接口（续）+ 目录接入 `/v1/models`**（分支 feat/compat-more）：`openaigw` 改名 `gateway/compatgw`，三种格式共用一条「请求 → 契约 Call → 响应」通路（`compat.go`），各格式只写解析和写回。`/v1/responses`（含流式事件；`previous_response_id` → `Call.Thread` → 409「请用完整历史重放」，`store` 一律回 false）、`/v1/messages`（Anthropic，含 SSE；令牌认 Bearer 和 `x-api-key`）。会改变语义的参数（tools、多候选、logprobs、图片、thinking/reasoning、json_schema 输出……）一律 400，Chat Completions 也补上了这层拦截。`/v1/models` 按 profile 的 `Spec.Upstream`（新增契约字段，dashscope 按地域填 `alibaba-cn/…` / `alibaba/…`）查目录，附上下文、最大输出、模态、价格（含分档）、发布日期、状态。官方 openai / anthropic Python SDK 实测：鉴权失败、不支持参数、previous_response_id、未知模型、`/v1/models` 全过；**成功路径因阿里云账号欠费（Arrearage）未能真测**，只用 echo 验证了两个 SDK 能解析非流式和流式事件结构。
 - **音频稳定性**（分支 fix/audio-robustness，已合并）：单实例锁（Wails SingleInstance）+ 虚拟设备按主人清理；PipeWire 断线自动重连并重建设备与采集，中断时流水线显示「音频服务中断，正在恢复」，30 秒未恢复就报错停止；修了重启后流被接错设备的时序问题。在私有 PipeWire 沙盒真测（`VOX_AUDIO_SANDBOX=1` 才跑，`-p 1` 串行）。
@@ -78,7 +79,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 ## 待做（按优先级）
 
 ### P0 —— 让已有的东西能交到别人手里
-1. **v0.4.0 发版通道**：CI 已建；还差 Release 流程，先只出 Linux 包。
+1. **发 v0.4.0**：CI 和发版流程都已建好并试跑通过（推 `v*` 标签 → 构建 Linux 包 → 草稿 Release）。何时打标签由用户定；建议阿里云续费、补完成功路径真测后再发。
 3. **KDE 悬浮窗真实画面确认**：沙盒 KWin 不给截图，只能由用户在自己桌面上开一次 App 看一眼（我们不在真实桌面上测试）。
 
 ### P1 —— 杠杆最大：让现有生态直接接入内核
@@ -139,11 +140,11 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - 阿里云约 60 秒没有语义结果就断开，靠退避重连兜底；长时间运行未验证。
 - 3.5 模型（指定源语言时用）免费额度已用完。
 - 上游返回 4xx 仍映射成 502（如阿里云欠费 Arrearage 是上游 400，客户端看到 502）；兼容接口的 finish_reason / stop_reason / status 一律是「正常结束」（driver 拿不到上游真实原因，被 max_tokens 截断也报 stop / end_turn / completed）；流式输出到一半出错的路径没实测到。
-- 阿里云账号欠费（2026-12-06 发现，所有文本调用回 Arrearage），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
+- **阿里云账号欠费**（2026-12-06 发现并复核，所有调用回 Arrearage，App 的实时翻译也会受影响，需用户续费），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
 - 兼容接口只传文本：`/v1/models` 列出的 input_modalities 是上游模型的能力，带图片的请求目前回 400。
 - Anthropic 格式的 `/v1/models`、`/v1/messages/count_tokens` 没做；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。
 - VRChat 的 2 秒间隔、typing 不计入频率限制都是推断（官方文档没写数字），要在真 VRChat 里验证一次，顺便看 144 个中文字是否在 9 行内。两路都开时句子可能合进同一条消息，没有区分标记。
-- 单实例锁只编译过，没在带窗口的 App 上实际验证。两个 Vox 进程（App + voxpipe）同时首次建虚拟麦克风，极小概率各建一份。
+- 窗口激活只在 sway 上验证过，KDE / GNOME 没真测。两个 Vox 进程（App + voxpipe）同时首次建虚拟麦克风，极小概率各建一份。
 - App 的 `-record` 只编译过没实跑；App 录制不带音频。
 - qwen3.8 livetranslate 只追加、从不改写已出的字，所以「改口过渡」这个显示维度在样例上看不出差别；能改写的老模型已下线。
 - 排查参数 `-listen` 自动开始时，前端面板显示「未开始」，但字幕照常出。
