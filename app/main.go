@@ -39,15 +39,28 @@ func main() {
 		}
 		svc.ov.style = &st
 	}
+	var mainWin *application.WebviewWindow
 	app := application.New(application.Options{
 		Name:        "Vox",
 		Description: "实时语音翻译",
 		Services:    []application.Service{application.NewService(svc)},
 		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
+		// 只允许一个实例：用户再开一次多半是找不到窗口了，把已有窗口叫到前面就好；
+		// 真开两个还会争同一个虚拟麦克风。第二个进程在这里就退出，不会走到连接音频服务器那一步。
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "io.github.w23x0.vox",
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				if mainWin != nil {
+					mainWin.UnMinimise()
+					mainWin.Show()
+					mainWin.Focus()
+				}
+			},
+		},
 	})
 	svc.app = app
 
-	mainWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Vox",
 		Width:            1000,
 		Height:           720,
