@@ -5,7 +5,8 @@
 //
 // 令牌从 -token-file 读（缺省和 vox 一样是 ~/.config/vox/token）。
 //
-// 音频载荷是任意字节、标成 opus——内核不解码，正好验证它确实原样透传。
+// ws 的音频载荷是任意字节、标成 opus——WebSocket 入口不解码，正好验证它确实原样透传。
+// rtc 发真的 Opus（1 kHz 正弦）：WebRTC 网关在边界上转码，回来的音频解码后检查正弦的幅度和信噪比。
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strings"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/gateway"
+	"github.com/w23x0/Vox/media/opus"
 )
 
 const nAudio = 100
@@ -232,6 +235,76 @@ func writeJSON(ctx context.Context, c *websocket.Conn, f contract.Frame) error {
 
 // ---------- WebRTC ----------
 
+const (
+	rtcRate   = 48000
+	rtcFrame  = rtcRate / 50 // 20 ms
+	probeTone = 1000.0
+)
+
+// rtcAudio 收集网关发回的 Opus 包。
+type rtcAudio struct {
+	mu    sync.Mutex
+	pkts  [][]byte
+	gaps  int
+	last  uint16
+	begun bool
+}
+
+func (a *rtcAudio) add(seq uint16, payload []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.begun && seq != a.last+1 {
+		a.gaps++
+	}
+	a.last, a.begun = seq, true
+	a.pkts = append(a.pkts, payload)
+}
+
+// report 解码收到的音频，用最小二乘拟合 1 kHz 正弦，返回包数、幅度和信噪比。
+func (a *rtcAudio) report() (string, error) {
+	a.mu.Lock()
+	pkts := append([][]byte(nil), a.pkts...)
+	gaps := a.gaps
+	a.mu.Unlock()
+	if len(pkts) < nAudio*9/10 {
+		return "", fmt.Errorf("只收回 %d/%d 个音频包", len(pkts), nAudio)
+	}
+	dec, err := opus.NewDecoder(rtcRate, 1)
+	if err != nil {
+		return "", err
+	}
+	defer dec.Close()
+	var pcm []int16
+	buf := make([]int16, rtcRate*120/1000)
+	for _, p := range pkts {
+		if n, err := dec.Decode(p, buf); err == nil {
+			pcm = append(pcm, buf[:n]...)
+		}
+	}
+	steady := pcm[len(pcm)/5 : len(pcm)*4/5] // 去掉起止的过渡
+	var ss, cc, sc, xs, xc float64
+	for i, v := range steady {
+		w := 2 * math.Pi * probeTone * float64(i) / rtcRate
+		s, c := math.Sin(w), math.Cos(w)
+		ss, cc, sc = ss+s*s, cc+c*c, sc+s*c
+		xs, xc = xs+float64(v)*s, xc+float64(v)*c
+	}
+	det := ss*cc - sc*sc
+	ca, cb := (xs*cc-xc*sc)/det, (xc*ss-xs*sc)/det
+	var sig, res float64
+	for i, v := range steady {
+		w := 2 * math.Pi * probeTone * float64(i) / rtcRate
+		y := ca*math.Sin(w) + cb*math.Cos(w)
+		sig, res = sig+y*y, res+(float64(v)-y)*(float64(v)-y)
+	}
+	snr := 10 * math.Log10(sig/res)
+	out := fmt.Sprintf("audio packets=%d rtp seq gaps=%d, 1 kHz tone amplitude=%.0f (sent 10000) SNR=%.1f dB", len(pkts), gaps, math.Hypot(ca, cb), snr)
+	if snr < 15 {
+		return out, fmt.Errorf("回来的音频不像送出去的正弦：%s", out)
+	}
+	return out, nil
+}
+
 func probeRTC(ctx context.Context, addr string) error {
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -239,12 +312,23 @@ func probeRTC(ctx context.Context, addr string) error {
 	}
 	defer pc.Close()
 
-	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", "probe")
-	if err != nil {
-		return err
-	}
-	if _, err := pc.AddTrack(track); err != nil {
-		return err
+	// 没编进 libopus 时只测 DataChannel（网关对带音频的 offer 会回 501）。
+	var track *webrtc.TrackLocalStaticSample
+	var enc *opus.Encoder
+	if opus.Available {
+		if enc, err = opus.NewEncoder(rtcRate, 1, opus.AppVoIP); err != nil {
+			return err
+		}
+		defer enc.Close()
+		track, err = webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: rtcRate, Channels: 2}, "mic", "probe")
+		if err != nil {
+			return err
+		}
+		if _, err := pc.AddTrack(track); err != nil {
+			return err
+		}
+	} else {
+		fmt.Println("rtc: 本构建没有 libopus，只测 DataChannel")
 	}
 	dc, err := pc.CreateDataChannel("control", nil)
 	if err != nil {
@@ -252,20 +336,14 @@ func probeRTC(ctx context.Context, addr string) error {
 	}
 
 	t := newTally()
-	var lastSeq uint16
-	var rtpGaps int
+	audio := &rtcAudio{}
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		first := true
 		for {
 			pkt, _, err := tr.ReadRTP()
 			if err != nil {
 				return
 			}
-			if !first && pkt.SequenceNumber != lastSeq+1 {
-				rtpGaps++
-			}
-			lastSeq, first = pkt.SequenceNumber, false
-			t.add(contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecOpus, Data: pkt.Payload})
+			audio.add(pkt.SequenceNumber, pkt.Payload)
 		}
 	})
 	dcOpen := make(chan struct{})
@@ -325,10 +403,21 @@ func probeRTC(ctx context.Context, addr string) error {
 
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
+	frame := make([]int16, rtcFrame)
+	pkt := make([]byte, opus.MaxPacket)
 	for i := range nAudio {
 		<-tick.C
-		if err := track.WriteSample(media.Sample{Data: payload(i), Duration: 20 * time.Millisecond}); err != nil {
-			return err
+		if track != nil {
+			for j := range frame {
+				frame[j] = int16(10000 * math.Sin(2*math.Pi*probeTone*float64(i*rtcFrame+j)/rtcRate))
+			}
+			n, err := enc.Encode(frame, pkt)
+			if err != nil {
+				return err
+			}
+			if err := track.WriteSample(media.Sample{Data: pkt[:n], Duration: 20 * time.Millisecond}); err != nil {
+				return err
+			}
 		}
 		if i == nAudio/2 {
 			for _, s := range []string{"你好", "hello"} {
@@ -342,10 +431,16 @@ func probeRTC(ctx context.Context, addr string) error {
 		}
 	}
 	time.Sleep(500 * time.Millisecond) // 等最后几帧回来
-	fmt.Println("rtc recv:", t, "rtp seq gaps:", rtpGaps)
+	fmt.Println("rtc recv:", t)
+	var aerr error
+	if track != nil {
+		var rep string
+		rep, aerr = audio.report()
+		fmt.Println("rtc audio:", rep)
+	}
 	_ = pc.Close() // 客户端挂断 → 服务端 PeerConnection 状态变化 → 会话取消
 	time.Sleep(500 * time.Millisecond)
-	return nil
+	return aerr
 }
 
 func liveSessions(addr string) (int, error) {

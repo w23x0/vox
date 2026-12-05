@@ -11,12 +11,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: 系统依赖（libopus：WebRTC 网关的 Opus 编解码走 cgo）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libopus-dev
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
       - run: go build ./...
+      - name: 无 cgo 也要能编译（WebRTC 音频报「不可用」）
+        run: CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test ./media/... ./gateway/rtcgw/
 
   app-linux:
     runs-on: ubuntu-24.04
