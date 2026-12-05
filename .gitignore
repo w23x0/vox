@@ -20,3 +20,7 @@ coverage.*
 /app/frontend/node_modules/
 /app/frontend/dist/
 /app/frontend/bindings/
+
+# Claude Code 本地状态（子代理 worktree、本机设置）
+/.claude/worktrees/
+/.claude/settings.local.json
