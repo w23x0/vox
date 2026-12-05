@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build --mode production"
+    "build": "tsc && vite build --mode production",
+    "build:viewer": "vite build -c vite.viewer.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

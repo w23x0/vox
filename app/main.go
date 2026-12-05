@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/w23x0/Vox/app/captionfeed"
 	"github.com/w23x0/Vox/app/captionstyle"
 	"github.com/w23x0/Vox/app/pipeline"
 )
@@ -28,9 +29,17 @@ func main() {
 	to := flag.String("to", "zh", "「听进来」的目标语种")
 	overlay := flag.Bool("overlay", false, "本次运行强制打开悬浮字幕（不改保存的设置）")
 	styleFile := flag.String("caption-style", "", "本次运行使用这份字幕样式 JSON（captionstyle.Style 格式，缺的字段取默认值；不改保存的设置）")
+	record := flag.String("record", "", "开发用：把本次运行的字幕快照带时间戳录到这个 jsonl 文件（格式见 app/captionfeed，观看平台回放用）")
 	flag.Parse()
 
 	svc := &VoxService{}
+	if *record != "" {
+		rec, err := captionfeed.Create(*record, captionfeed.Header{Note: "vox-app -record"})
+		if err != nil {
+			log.Fatalf("-record: %v", err)
+		}
+		svc.rec = rec
+	}
 	svc.ov.force = *overlay
 	if *styleFile != "" {
 		st, err := loadStyle(*styleFile)

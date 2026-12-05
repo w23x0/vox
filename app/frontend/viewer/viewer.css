@@ -1,0 +1,37 @@
+:root { color-scheme: dark; --bg: #111317; --panel: #1b1e24; --line: #2c313a; --text: #e6e8eb; --muted: #8b929c; --accent: #ffd166; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 system-ui, "Noto Sans CJK SC", sans-serif; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select { background: #262a32; border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+button:hover { border-color: #4a5160; }
+button:disabled { opacity: .5; cursor: default; }
+textarea { width: 100%; background: #14161a; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; }
+label { display: inline-flex; align-items: center; gap: 4px; }
+.app { min-height: 100vh; display: flex; flex-direction: column; }
+.bar { position: sticky; top: 0; z-index: 10; background: rgba(17,19,23,.96); border-bottom: 1px solid var(--line); padding: 8px 16px; display: flex; flex-direction: column; gap: 6px; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.muted { color: var(--muted); }
+.sep { width: 1px; height: 18px; background: var(--line); }
+.play { min-width: 64px; background: #3b4252; font-weight: 600; }
+.time { font-variant-numeric: tabular-nums; min-width: 110px; }
+.seek { position: relative; flex: 1; min-width: 200px; }
+.seek input { width: 100%; margin: 0; }
+.marks { position: relative; height: 6px; pointer-events: none; }
+.marks i { position: absolute; top: 0; width: 2px; height: 6px; opacity: .8; }
+.marks b { position: absolute; top: 0; height: 6px; background: rgba(255,255,255,.12); }
+.err { color: #ff8a80; }
+.grid { display: grid; gap: 14px; padding: 14px 16px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.screen { position: relative; overflow: hidden; }
+.meta { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.summary { margin: 0; color: #c9cdd3; }
+.stars button { background: none; border: none; padding: 0 1px; font-size: 18px; color: #4a5160; }
+.stars button.on { color: var(--accent); }
+.link { background: none; border: none; color: #8fb8ff; margin-left: auto; }
+details summary { cursor: pointer; color: var(--muted); }
+dl { margin: 4px 0 0; display: grid; grid-template-columns: 1fr; gap: 2px; }
+dl div { display: grid; grid-template-columns: 7.5em 1fr; gap: 6px; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+.foot { padding: 0 16px 24px; display: flex; flex-direction: column; gap: 8px; }
+.general { display: flex; flex-direction: column; align-items: stretch; }

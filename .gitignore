@@ -24,3 +24,9 @@ coverage.*
 # Claude Code 本地状态（子代理 worktree、本机设置）
 /.claude/worktrees/
 /.claude/settings.local.json
+
+# 字幕观看平台：页面构建产物；自己录的数据不进仓库（样例和打分保留）
+/app/frontend/viewer-dist/
+/app/recordings/*
+!/app/recordings/samples/
+!/app/recordings/ratings/
