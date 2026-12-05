@@ -15,6 +15,9 @@ type Spec struct {
 	Modes    []Mode       `json:"modes"`
 	AudioIn  *AudioFormat `json:"audio_in,omitempty"`  // nil = 不收音频
 	AudioOut *AudioFormat `json:"audio_out,omitempty"` // nil = 不出音频
+	// Upstream 是背后实际调用的厂商模型，写成模型目录里的 "provider/id"（如 alibaba-cn/qwen-flash），
+	// 网关据此查上下文长度、模态、价格。空 = 不对应任何厂商模型（echo 这类）或 driver 没声明。
+	Upstream string `json:"upstream,omitempty"`
 }
 
 // Describer 是 Model 的可选接口。没实现的模型被视为"能力未声明"，调用方只能按约定使用。

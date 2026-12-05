@@ -3,9 +3,10 @@
 //	vox -addr :8080                   # 默认单租户 "local"：echo，以及（有密钥时）qwen、livetranslate
 //	vox -config tenants.json          # 多租户：{"tenants":[{"id":"…","profiles":{…}}]}
 //
-// 除 /healthz 外所有路由都要本机令牌（Authorization: Bearer <令牌>，/v1/ws 也可用 ?token=）。
+// 除 /healthz 外所有路由都要本机令牌（Authorization: Bearer <令牌> 或 x-api-key: <令牌>，/v1/ws 也可用 ?token=）。
 // 令牌首次启动时生成，存在 -token-file（缺省 ~/.config/vox/token）。
-// OpenAI 兼容客户端：base_url 填 http://<addr>/v1，API Key 填令牌，model 填 profile 名。
+// 兼容客户端（OpenAI Chat Completions / Responses、Anthropic Messages）：API Key 填令牌，model 填 profile 名；
+// base_url 在 OpenAI SDK 里填 http://<addr>/v1，在 Anthropic SDK 里填 http://<addr>。
 package main
 
 import (
@@ -23,8 +24,8 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
+	"github.com/w23x0/Vox/gateway/compatgw"
 	"github.com/w23x0/Vox/gateway/httpgw"
-	"github.com/w23x0/Vox/gateway/openaigw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
 	"github.com/w23x0/Vox/gateway/wsgw"
 
@@ -85,11 +86,11 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins [
 	if err != nil {
 		return err
 	}
-	oa := openaigw.New(resolve)
+	compat := compatgw.New(resolve)
 	mux := http.NewServeMux()
 	mux.Handle("/", httpgw.New(resolve))
-	for _, p := range openaigw.Paths {
-		mux.Handle(p, oa)
+	for _, p := range compatgw.Paths {
+		mux.Handle(p, compat)
 	}
 	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins))
 	mux.Handle("POST /v1/rtc/offer", rtc)
@@ -100,8 +101,8 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins [
 		Origins: origins,
 		Public:  func(r *http.Request) bool { return r.URL.Path == "/healthz" },
 		Deny: func(w http.ResponseWriter, r *http.Request, code int, msg string) {
-			if openaigw.Owns(r.URL.Path) {
-				openaigw.Deny(w, r, code, msg)
+			if compatgw.Owns(r.URL.Path) {
+				compatgw.Deny(w, r, code, msg)
 				return
 			}
 			gateway.DenyJSON(w, r, code, msg)

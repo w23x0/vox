@@ -44,6 +44,16 @@ type config struct {
 	APIKey string `json:"api_key"`
 }
 
+// upstream 返回模型目录里的引用。国际站（新加坡，dashscope-intl）和北京站在目录里是两家服务商：
+// 在售模型和价格都不一样。工作区专属地址按北京站算。
+func (c config) upstream() string {
+	provider := "alibaba-cn"
+	if strings.Contains(c.Endpoint, "-intl.") {
+		provider = "alibaba"
+	}
+	return provider + "/" + c.Model
+}
+
 // Open 解析配置并在启动时就检查密钥是否存在（只检查有无，不读出来打印）。
 // 密钥默认按环境变量名引用而不是写进配置，这样多租户各用各的 key 时配置文件里也没有明文。
 func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
