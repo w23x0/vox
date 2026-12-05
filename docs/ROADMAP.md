@@ -73,6 +73,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 ## 进行中
 
 - **字幕显示体验第一轮**：观看平台和 9 个变体已就绪，**等用户观看打分**（`cd app && ./view.sh`）。
+- **WebRTC 音频**（P3 第 12 项前半，分支 `feat/webrtc-opus` 0c1a374，**待合并**）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。合并前提：开发机装 `libopus-dev`（否则默认构建在 pkg-config 失败）。发布包决定动态链接 libopus（桌面 Linux 普遍已有 libopus0），合并后把 `release.yml` 的 `vox` 改成带 cgo 构建。
 
 ---
 
