@@ -62,6 +62,9 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - **模型目录**（`catalog/`）：models.dev + LiteLLM 合并成 230KB 嵌入快照（18 家 588 个模型），叠 50 条按阿里云官方计价页核对过的实时模型补充表（2026-12-06）；`go generate` 重新生成。价格按计价项分开（token / 字符 / 秒 / 会话时长 / 张 / 次），`CostUsage` 遇到未定价的计价项报错而不是记 0。尚未接入 `/v1/models` 和计费钩子。
 - **字幕录制 + 观看平台**（分支 feat/caption-ux-platform，已合并）：字幕快照正式格式 `app/captionfeed`（jsonl：首行头 + 每行 `{t, stream, id, role, ref?, text, final}`，不含显示信息）；`voxpipe -file` 把音频文件直接喂给 driver 录制，App 加开发参数 `-record`；`app/view.sh` 起本地回放页（只听 127.0.0.1），9 个第一轮变体并排同步播放，打分存 `app/recordings/ratings/round-1.json`。样例 `app/recordings/samples/game-night`（qwen3.8，87 秒两路）。
 
+- **兼容接口补齐**（分支 feat/compat-more，已合并）：`gateway/openaigw` 改名 `gateway/compatgw`，三种格式共用一层转换。新增 OpenAI Responses（`previous_response_id` → 409 请重放，`store` 回 false）、Anthropic Messages（SSE，`x-api-key` 与 Bearer 都认本机令牌）；`/v1/models` 带目录里的上下文、模态、价格（契约新增 `Spec.Upstream`）。tools、图片、reasoning 等不支持的参数一律 400，不再悄悄透传。
+- **VRChat 聊天框**（分支 feat/vrchat-osc，已合并）：默认关闭；开启后默认只发「说出去」的定稿译文，`/chatbox/typing` 跟随说话状态；两条之间至少 2 秒，间隔内的句子合并，超 144 字按标点切分。设置页新增「VRChat」标签。真 UDP 收包测试 + 回放真实录制验证。
+
 开发机：Ubuntu 26.04，KDE Plasma 6 Wayland，PipeWire 1.6；Go 1.27.4 在 `~/.local/go`。
 
 ---
@@ -82,7 +85,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 4. **对外兼容接口（续）**：Chat Completions、Responses、Anthropic Messages 已完成（后两者成功路径待阿里云续费后真测）；接着 OpenAI Realtime 格式的 WebSocket。
 5. ~~本机最小鉴权~~（已完成，见「已完成」）。
 6. **模型目录接入**：`/v1/models` 已接；还差计费钩子（`contract.Usage` 要扩出按秒 / 按字符的用量）。
-7. **VRChat OSC、OBS 字幕页**：都内置、代码量小，读 `app/captionfeed` 的字幕快照格式。OBS 浏览器源页面需要一条本地 HTTP/WS 推字幕的通道。
+7. **VRChat OSC**：已完成（见「已完成」），待用户在真 VRChat 里看一次。**OBS 字幕页**暂缓：用户目前没有这个使用场景。
 
 8. **字幕显示体验**（用户确认必须做：不管接什么插件，最后都是给人看的）。优先于渲染器选型。
    1. 录真实数据：开发用命令行开关（不做界面开关），把字幕快照带时间戳录成 jsonl；用户正常使用时录，或把音频文件直接喂给 driver 批量录（不碰真实桌面）。
@@ -139,6 +142,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - 阿里云账号欠费（2026-12-06 发现，所有文本调用回 Arrearage），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
 - 兼容接口只传文本：`/v1/models` 列出的 input_modalities 是上游模型的能力，带图片的请求目前回 400。
 - Anthropic 格式的 `/v1/models`、`/v1/messages/count_tokens` 没做；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。
+- VRChat 的 2 秒间隔、typing 不计入频率限制都是推断（官方文档没写数字），要在真 VRChat 里验证一次，顺便看 144 个中文字是否在 9 行内。两路都开时句子可能合进同一条消息，没有区分标记。
 - 单实例锁只编译过，没在带窗口的 App 上实际验证。两个 Vox 进程（App + voxpipe）同时首次建虚拟麦克风，极小概率各建一份。
 - App 的 `-record` 只编译过没实跑；App 录制不带音频。
 - qwen3.8 livetranslate 只追加、从不改写已出的字，所以「改口过渡」这个显示维度在样例上看不出差别；能改写的老模型已下线。
