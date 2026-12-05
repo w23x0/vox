@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
@@ -103,8 +102,15 @@ type Pipeline struct {
 
 	cancel context.CancelFunc
 	done   chan struct{}
-	once   sync.Once
+
+	// 音频侧健康状态（只在 run 所在的 goroutine 里读写）。
+	audioKick     chan struct{} // 采集/播放的健康状态变了
+	audioErr      error         // 非 nil = 音频服务断开，正在等它恢复
+	audioDeadline <-chan time.Time
 }
+
+// audioGiveUp：音频服务断开这么久还没恢复就停止流水线并报错，而不是一直空跑（空跑也在消耗模型额度）。
+var audioGiveUp = 30 * time.Second
 
 // Start 打开采集与播放、启动会话循环。采集或播放打不开（比如程序没在出声）会直接返回错误。
 func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipeline, error) {
@@ -123,7 +129,8 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 		return nil, err
 	}
 
-	p := &Pipeline{cfg: cfg, t: t, cb: cb, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate, done: make(chan struct{})}
+	p := &Pipeline{cfg: cfg, t: t, cb: cb, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
+		done: make(chan struct{}), audioKick: make(chan struct{}, 1)}
 
 	out := cfg.Output
 	name := "Vox 译音"
@@ -156,6 +163,9 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 		p.player.Close()
 		return nil, err
 	}
+	// 音频服务器重启时采集和播放会中断、由 audio 层自动恢复；这里只负责把状态告诉用户、等太久就放弃。
+	p.capture.OnHealth(p.kickAudio)
+	p.player.OnHealth(p.kickAudio)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -178,12 +188,41 @@ func specOf(t *engine.Tenant, profile string) (contract.Spec, error) {
 
 // Stop 停止流水线并等它收尾（幂等）。
 func (p *Pipeline) Stop() {
-	p.once.Do(func() {
-		p.capture.Close() // 先停采集，之后不会再有回调往 frames 里塞
-		p.cancel()
-		<-p.done
-		p.player.Close()
-	})
+	p.cancel()
+	<-p.done
+}
+
+func (p *Pipeline) kickAudio() {
+	select {
+	case p.audioKick <- struct{}{}:
+	default:
+	}
+}
+
+// checkAudio 读出采集/播放的健康状态，在 正常 ⇄ 中断 之间切换时更新界面。ready 表示当前会话已就绪。
+func (p *Pipeline) checkAudio(ready bool) {
+	err := p.player.Health()
+	if err == nil {
+		err = p.capture.Health()
+	}
+	switch {
+	case err != nil && p.audioErr == nil:
+		p.audioErr = err
+		p.audioDeadline = time.After(audioGiveUp)
+		p.status(StateReconnecting, audioDetail(err))
+	case err == nil && p.audioErr != nil:
+		p.audioErr, p.audioDeadline = nil, nil
+		if ready {
+			p.status(StateRunning, "")
+		}
+	}
+}
+
+func audioDetail(err error) string { return "音频服务中断，正在恢复：" + err.Error() }
+
+// errAudioLost：音频服务断开超过 audioGiveUp 仍未恢复。
+func (p *Pipeline) errAudioLost() error {
+	return fmt.Errorf("音频服务中断超过 %d 秒仍未恢复，翻译已停止：%w", int(audioGiveUp/time.Second), p.audioErr)
 }
 
 // Done 在流水线结束（被 Stop 或出错退出）后关闭。
@@ -207,7 +246,12 @@ const (
 )
 
 func (p *Pipeline) run(ctx context.Context, profile string) {
-	defer close(p.done)
+	defer func() {
+		// 不论是被 Stop 还是自己出错退出，都在这里放掉音频资源：先停采集，再关播放。
+		p.capture.Close()
+		p.player.Close()
+		close(p.done)
+	}()
 	params, _ := json.Marshal(map[string]string{"target_language": p.cfg.Target, "source_language": p.cfg.Source})
 
 	everReady := false
@@ -222,6 +266,10 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 		ready, err := p.session(ctx, profile, params)
 		if ctx.Err() != nil {
 			p.status(StateStopped, "")
+			return
+		}
+		if errors.Is(err, errAudioGaveUp) {
+			p.status(StateError, p.errAudioLost().Error())
 			return
 		}
 		everReady = everReady || ready
@@ -242,14 +290,26 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 			backoff = 0 // 正常跑过一段后断开，立即重连，尽量少丢话
 		}
 		p.status(StateReconnecting, errText(err))
-		select {
-		case <-ctx.Done():
-			p.status(StateStopped, "")
-			return
-		case <-time.After(backoff):
+		wait := time.After(backoff)
+	backoffWait:
+		for {
+			select {
+			case <-ctx.Done():
+				p.status(StateStopped, "")
+				return
+			case <-p.audioKick:
+				p.checkAudio(false)
+			case <-p.audioDeadline:
+				p.status(StateError, p.errAudioLost().Error())
+				return
+			case <-wait:
+				break backoffWait
+			}
 		}
 	}
 }
+
+var errAudioGaveUp = errors.New("pipeline: audio did not recover")
 
 func errText(err error) string {
 	if err == nil {
@@ -280,10 +340,17 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 	lastAudio := time.Now()
 
 	audioC := audioSub.C()
+	p.checkAudio(ready) // 上一个会话期间可能有没处理的状态变化
 	for {
 		select {
 		case <-ctx.Done():
 			return ready, ctx.Err()
+
+		case <-p.audioKick:
+			p.checkAudio(ready)
+
+		case <-p.audioDeadline:
+			return ready, errAudioGaveUp
 
 		case pcm := <-p.frames:
 			lastAudio = time.Now()
@@ -309,7 +376,11 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 			switch {
 			case f.IsControl(contract.CtlReady):
 				ready = true
-				p.status(StateRunning, "")
+				if p.audioErr != nil {
+					p.status(StateReconnecting, audioDetail(p.audioErr))
+				} else {
+					p.status(StateRunning, "")
+				}
 			case f.Kind == contract.KindText && f.Codec == contract.CodecCaption && p.cb.Caption != nil:
 				var c contract.Caption
 				if json.Unmarshal(f.Data, &c) == nil {
