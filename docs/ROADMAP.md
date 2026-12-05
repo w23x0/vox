@@ -59,7 +59,8 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 ## 进行中
 
-- **对外兼容接口**（P1 第 4 项，独立对话）：先定多轮对话建模，再做 OpenAI Chat Completions。
+- **字幕显示体验**（P1 第 8 项，独立对话，分支 `feat/caption-ux-platform`）：录制 + 本地回放观看平台 + 第一轮变体。
+- **对外兼容接口**（P1 第 4 项）：Chat Completions + 本机鉴权已完成并实测，存在分支 `feat/compat-chat-completions`（c42f673），暂不合并；Responses / Anthropic Messages / Realtime 以后再开。
 
 ---
 
