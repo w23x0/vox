@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/captionfeed"
 	"github.com/w23x0/Vox/app/pipeline"
 	"github.com/w23x0/Vox/engine"
 )
@@ -40,6 +42,8 @@ type VoxService struct {
 	running   map[pipeline.Kind]*pipeline.Pipeline
 
 	ov overlayState // 悬浮字幕窗（overlay.go）
+
+	rec *captionfeed.Recorder // 命令行 -record：录字幕快照（开发用），nil = 不录
 }
 
 // ServiceStartup 在窗口出现前由 Wails 调用。
@@ -62,6 +66,13 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 
 // ServiceShutdown 在退出时调用（关窗口、Ctrl+C、SIGTERM 都会走到）：停流水线、关内核、卸载虚拟麦克风。
 func (s *VoxService) ServiceShutdown() error {
+	if s.rec != nil {
+		defer func() {
+			if err := s.rec.Close(); err != nil {
+				log.Printf("-record: %v", err)
+			}
+		}()
+	}
 	if s.sys == nil { // 启动时就没连上音频服务器，没有要收拾的
 		return nil
 	}
@@ -151,8 +162,13 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 		return errors.New("已经在运行")
 	}
 	p, err := pipeline.Start(s.sys, s.tenant, cfg, pipeline.Callbacks{
-		Status:  func(st pipeline.Status) { s.app.Event.Emit(eventStatus, st) },
-		Caption: func(c pipeline.Caption) { s.app.Event.Emit(eventCaption, c) },
+		Status: func(st pipeline.Status) { s.app.Event.Emit(eventStatus, st) },
+		Caption: func(c pipeline.Caption) {
+			if s.rec != nil {
+				s.rec.Record(string(c.Kind), c.Caption)
+			}
+			s.app.Event.Emit(eventCaption, c)
+		},
 	})
 	if err != nil {
 		return err

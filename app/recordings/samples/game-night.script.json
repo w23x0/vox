@@ -1,0 +1,15 @@
+[
+ {"id":"a1","track":"listen","voice":"Ethan","lang":"English","gap":0.8,"text":"Hey, can you hear me okay? I just joined the server."},
+ {"id":"b1","track":"speak","voice":"Cherry","lang":"Chinese","gap":0.6,"text":"听得到，欢迎欢迎！"},
+ {"id":"a2","track":"listen","voice":"Ethan","lang":"English","gap":0.7,"text":"So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle, because last time we split up and lost half the team in the first five minutes."},
+ {"id":"b2","track":"speak","voice":"Cherry","lang":"Chinese","gap":0.9,"text":"好的，那我负责带路，我知道一条去灯塔的近路。"},
+ {"id":"a3","track":"listen","voice":"Ethan","lang":"English","gap":1.2,"text":"We should leave at seven. No, wait, sorry, not seven. Eight. Eight o'clock, because Mike can't make it before then."},
+ {"id":"a4","track":"listen","voice":"Ethan","lang":"English","gap":3.5,"tempo":1.55,"text":"Okay okay okay, quick, quick, they're coming from the left! Grab the blue crystal and run to the bridge, go go go!"},
+ {"id":"b3","track":"speak","voice":"Cherry","lang":"Chinese","gap":-1.6,"tempo":1.3,"text":"左边左边！我来挡住他们，你们快跑！"},
+ {"id":"a5","track":"listen","voice":"Ethan","lang":"English","gap":2.5,"tempo":0.8,"text":"Alright. That was close. Let's take a minute, and check what everyone has."},
+ {"id":"a6","track":"listen","voice":"Ethan","lang":"English","gap":0.8,"text":"I've got three potions, two, actually, just two potions, and a map of the northern caves."},
+ {"id":"b4","track":"speak","voice":"Cherry","lang":"Chinese","gap":0.8,"text":"我这边有一把弓和五十支箭，还有一个，不对，是两个回城卷轴。"},
+ {"id":"a7","track":"listen","voice":"Ethan","lang":"English","gap":0.5,"tempo":1.2,"text":"Wait, what did you say about the bridge?"},
+ {"id":"b5","track":"speak","voice":"Cherry","lang":"Chinese","gap":0.4,"text":"我是说桥那边可能有埋伏，最好绕路走。"},
+ {"id":"a8","track":"listen","voice":"Ethan","lang":"English","gap":0.6,"text":"Oh, I see. Then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there. Probably."}
+]

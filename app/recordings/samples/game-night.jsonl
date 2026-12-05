@@ -1,0 +1,642 @@
+{"vox":"captions","v":1,"start":"2026-12-05T16:42:29.099905817Z","streams":[{"id":"listen","from":"auto","to":"zh"},{"id":"speak","from":"auto","to":"en"}],"audio":[{"file":"game-night.listen.ogg","stream":"listen","kind":"input"},{"file":"game-night.listen.tts.ogg","stream":"listen","kind":"tts"},{"file":"game-night.speak.ogg","stream":"speak","kind":"input"},{"file":"game-night.speak.tts.ogg","stream":"speak","kind":"tts"}],"note":"voxpipe -file，模型 qwen3.8-livetranslate-flash-realtime；台词与时间线见 game-night.script.json（qwen3-tts-flash 合成，gap=与上一句的间隔秒数，tempo=变速）"}
+{"t":3573,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey","final":false}
+{"t":3578,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey,","final":false}
+{"t":3584,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, ","final":false}
+{"t":3596,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿","final":false}
+{"t":3602,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，","final":false}
+{"t":4536,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can","final":false}
+{"t":4540,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you","final":false}
+{"t":4547,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear","final":false}
+{"t":4552,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me","final":false}
+{"t":4558,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay","final":false}
+{"t":4564,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay?","final":false}
+{"t":4571,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? ","final":false}
+{"t":4582,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能","final":false}
+{"t":4590,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听","final":false}
+{"t":4594,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚","final":false}
+{"t":4600,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我","final":false}
+{"t":4606,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话","final":false}
+{"t":4612,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗","final":false}
+{"t":4619,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？","final":false}
+{"t":5489,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I","final":false}
+{"t":5494,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just","final":false}
+{"t":5500,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just joined","final":false}
+{"t":5507,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just joined the","final":false}
+{"t":5513,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just joined the server","final":false}
+{"t":5519,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just joined the server.","final":false}
+{"t":5524,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just joined the server. ","final":false}
+{"t":5536,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？我刚","final":false}
+{"t":5542,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？我刚加入","final":false}
+{"t":5548,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？我刚加入这个","final":false}
+{"t":5554,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？我刚加入这个服务器","final":false}
+{"t":5561,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？我刚加入这个服务器。","final":false}
+{"t":7418,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听","final":false}
+{"t":7424,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听得到","final":false}
+{"t":7430,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听得到 ","final":false}
+{"t":7443,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I","final":false}
+{"t":7449,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can","final":false}
+{"t":7455,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear","final":false}
+{"t":7461,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you","final":false}
+{"t":7468,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you.","final":false}
+{"t":7481,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. ","final":false}
+{"t":8373,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听得到 欢迎","final":false}
+{"t":8379,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听得到 欢迎欢迎","final":false}
+{"t":8385,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听得到 欢迎欢迎 ","final":false}
+{"t":8400,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. Welcome","final":false}
+{"t":8404,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. Welcome,","final":false}
+{"t":8406,"stream":"listen","id":"item_G2JHShdwXe7aIbdt9QNSp","role":"source","text":"Hey, can you hear me okay? I just joined the server. ","final":true}
+{"t":8407,"stream":"listen","id":"item_R4aT9iQtmvBbGO7QZcEf6","role":"target","ref":"item_G2JHShdwXe7aIbdt9QNSp","text":"嘿，你能听清楚我说话吗？我刚加入这个服务器。","final":true}
+{"t":8417,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. Welcome, welcome","final":false}
+{"t":8425,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. Welcome, welcome.","final":false}
+{"t":8435,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. Welcome, welcome. ","final":false}
+{"t":10338,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So","final":false}
+{"t":10341,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So,","final":false}
+{"t":10347,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So, the","final":false}
+{"t":10353,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So, the plan","final":false}
+{"t":10359,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So, the plan for","final":false}
+{"t":10365,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So, the plan for ","final":false}
+{"t":10378,"stream":"listen","id":"item_Iiss9bpMszavkxAlNB6vU","role":"target","ref":"item_ADk66OGG2Iz9tru4yNsCT","text":"那么","final":false}
+{"t":10384,"stream":"listen","id":"item_Iiss9bpMszavkxAlNB6vU","role":"target","ref":"item_ADk66OGG2Iz9tru4yNsCT","text":"那么，","final":false}
+{"t":10397,"stream":"listen","id":"item_Iiss9bpMszavkxAlNB6vU","role":"target","ref":"item_ADk66OGG2Iz9tru4yNsCT","text":"那么，今天的","final":false}
+{"t":10406,"stream":"listen","id":"item_Iiss9bpMszavkxAlNB6vU","role":"target","ref":"item_ADk66OGG2Iz9tru4yNsCT","text":"那么，今天的计划","final":false}
+{"t":10410,"stream":"listen","id":"item_Iiss9bpMszavkxAlNB6vU","role":"target","ref":"item_ADk66OGG2Iz9tru4yNsCT","text":"那么，今天的计划是","final":false}
+{"t":10782,"stream":"listen","id":"item_ADk66OGG2Iz9tru4yNsCT","role":"source","text":"So, the plan for ","final":true}
+{"t":10782,"stream":"listen","id":"item_Iiss9bpMszavkxAlNB6vU","role":"target","ref":"item_ADk66OGG2Iz9tru4yNsCT","text":"那么，今天的计划是 ","final":true}
+{"t":10811,"stream":"speak","id":"item_EyLl65eJzEjCYByJdOJyu","role":"source","text":"听得到 欢迎欢迎 ","final":true}
+{"t":10811,"stream":"speak","id":"item_QaRrGuGbPb8f4mxXktwSj","role":"target","ref":"item_EyLl65eJzEjCYByJdOJyu","text":"I can hear you. Welcome, welcome. ","final":true}
+{"t":10888,"stream":"listen","id":"item_JQmBmwSxXoQGSmEnMTiyE","role":"source","text":"ton","final":false}
+{"t":10894,"stream":"listen","id":"item_JQmBmwSxXoQGSmEnMTiyE","role":"source","text":"tonight","final":false}
+{"t":10898,"stream":"listen","id":"item_JQmBmwSxXoQGSmEnMTiyE","role":"source","text":"tonight,","final":false}
+{"t":10904,"stream":"listen","id":"item_JQmBmwSxXoQGSmEnMTiyE","role":"source","text":"tonight, ","final":false}
+{"t":10916,"stream":"listen","id":"item_FQRjurkY521H3uNBjDf87","role":"target","ref":"item_JQmBmwSxXoQGSmEnMTiyE","text":"今晚","final":false}
+{"t":10922,"stream":"listen","id":"item_FQRjurkY521H3uNBjDf87","role":"target","ref":"item_JQmBmwSxXoQGSmEnMTiyE","text":"今晚，","final":false}
+{"t":11092,"stream":"listen","id":"item_JQmBmwSxXoQGSmEnMTiyE","role":"source","text":"tonight, ","final":true}
+{"t":11092,"stream":"listen","id":"item_FQRjurkY521H3uNBjDf87","role":"target","ref":"item_JQmBmwSxXoQGSmEnMTiyE","text":"今晚，","final":true}
+{"t":12742,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is","final":false}
+{"t":12747,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that","final":false}
+{"t":12753,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we","final":false}
+{"t":12759,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather","final":false}
+{"t":12765,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone","final":false}
+{"t":12771,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at","final":false}
+{"t":12777,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the","final":false}
+{"t":12783,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the ","final":false}
+{"t":12796,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把","final":false}
+{"t":12801,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家","final":false}
+{"t":12807,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集","final":false}
+{"t":12813,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到","final":false}
+{"t":14689,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old","final":false}
+{"t":14694,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old l","final":false}
+{"t":14700,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse","final":false}
+{"t":14706,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on","final":false}
+{"t":14712,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the","final":false}
+{"t":14718,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east","final":false}
+{"t":14724,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side","final":false}
+{"t":14730,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of","final":false}
+{"t":14736,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the","final":false}
+{"t":14742,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the ","final":false}
+{"t":14755,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东","final":false}
+{"t":14761,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边","final":false}
+{"t":14767,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座","final":false}
+{"t":14773,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧","final":false}
+{"t":14779,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔","final":false}
+{"t":14785,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里","final":false}
+{"t":14791,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里。","final":false}
+{"t":16587,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait","final":false}
+{"t":16593,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until","final":false}
+{"t":16599,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until the","final":false}
+{"t":16605,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until the storm","final":false}
+{"t":16611,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until the storm passes","final":false}
+{"t":16617,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until the storm passes.","final":false}
+{"t":16623,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until the storm passes. ","final":false}
+{"t":16635,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里。等","final":false}
+{"t":16641,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里。等暴风雨","final":false}
+{"t":16647,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里。等暴风雨过去","final":false}
+{"t":16653,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里。等暴风雨过去。","final":false}
+{"t":16920,"stream":"listen","id":"item_VWomi3BO1cQfuZyEW7879","role":"source","text":"is that we gather everyone at the old lighthouse on the east side of the wait until the storm passes. ","final":true}
+{"t":16920,"stream":"listen","id":"item_Lu4ef1sVxZjGWFINIuBV5","role":"target","ref":"item_VWomi3BO1cQfuZyEW7879","text":"就是把大家召集到东边那座旧灯塔那里。等暴风雨过去。","final":true}
+{"t":17105,"stream":"listen","id":"item_SsqJXeY1mDoceg35xeOOR","role":"source","text":"","final":true}
+{"t":17105,"stream":"listen","id":"item_ASQVqxosYR4Tjs6RarCKJ","role":"target","ref":"item_SsqJXeY1mDoceg35xeOOR","text":"","final":true}
+{"t":18059,"stream":"listen","id":"item_XIaeTQOe5J3u55zKGINzF","role":"source","text":"","final":true}
+{"t":18059,"stream":"listen","id":"item_SSstdWQ5wlYZDcfi42f4n","role":"target","ref":"item_XIaeTQOe5J3u55zKGINzF","text":"","final":true}
+{"t":19519,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and","final":false}
+{"t":19525,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then","final":false}
+{"t":19531,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move","final":false}
+{"t":19537,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together","final":false}
+{"t":19543,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward","final":false}
+{"t":19549,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the","final":false}
+{"t":19555,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle","final":false}
+{"t":19562,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle.","final":false}
+{"t":19567,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. ","final":false}
+{"t":19579,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后","final":false}
+{"t":19585,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起","final":false}
+{"t":19591,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向","final":false}
+{"t":19598,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡","final":false}
+{"t":19604,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进","final":false}
+{"t":19612,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发","final":false}
+{"t":19617,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。","final":false}
+{"t":20974,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because","final":false}
+{"t":20980,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last","final":false}
+{"t":20986,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time","final":false}
+{"t":20992,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time we","final":false}
+{"t":20998,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time we split","final":false}
+{"t":21006,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time we split up","final":false}
+{"t":21010,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time we split up,","final":false}
+{"t":21016,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time we split up, ","final":false}
+{"t":21029,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为","final":false}
+{"t":21034,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为上次","final":false}
+{"t":21040,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为上次我们","final":false}
+{"t":21046,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为上次我们分散","final":false}
+{"t":21053,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为上次我们分散了","final":false}
+{"t":21059,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为上次我们分散了，","final":false}
+{"t":21366,"stream":"listen","id":"item_SAEOxN62VwfPeRBBvLEbV","role":"source","text":"and then move together toward the castle. Because last time we split up, ","final":true}
+{"t":21366,"stream":"listen","id":"item_OGbDjgjjA8uRmNq51hpoQ","role":"target","ref":"item_SAEOxN62VwfPeRBBvLEbV","text":"然后一起向城堡进发。因为上次我们分散了，","final":true}
+{"t":21465,"stream":"listen","id":"item_G8oJHQdAJ1pq1C9Jk6ccS","role":"source","text":"","final":true}
+{"t":21465,"stream":"listen","id":"item_Z5XMzW4lmQa6bkssCVbJN","role":"target","ref":"item_G8oJHQdAJ1pq1C9Jk6ccS","text":"","final":true}
+{"t":22891,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and","final":false}
+{"t":22897,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost","final":false}
+{"t":22903,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half","final":false}
+{"t":22909,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the","final":false}
+{"t":22915,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team","final":false}
+{"t":22921,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in","final":false}
+{"t":22927,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the","final":false}
+{"t":22933,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the ","final":false}
+{"t":22945,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果","final":false}
+{"t":22951,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半","final":false}
+{"t":22957,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上","final":false}
+{"t":22963,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失","final":false}
+{"t":22969,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半","final":false}
+{"t":22977,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的","final":false}
+{"t":22982,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员","final":false}
+{"t":22988,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。","final":false}
+{"t":25356,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的","final":false}
+{"t":25361,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 ","final":false}
+{"t":25373,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay","final":false}
+{"t":25379,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay.","final":false}
+{"t":25393,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. ","final":false}
+{"t":26283,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in","final":false}
+{"t":26289,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the","final":false}
+{"t":26294,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the first","final":false}
+{"t":26300,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the first five","final":false}
+{"t":26307,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the first five minutes","final":false}
+{"t":26312,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the first five minutes.","final":false}
+{"t":26318,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the first five minutes. ","final":false}
+{"t":26330,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。就在","final":false}
+{"t":26336,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。就在最初的","final":false}
+{"t":26342,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。就在最初的五分钟","final":false}
+{"t":26348,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。就在最初的五分钟里","final":false}
+{"t":26354,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。就在最初的五分钟里。","final":false}
+{"t":26681,"stream":"listen","id":"item_VHJ4lOgFbmznTsCDHV4fM","role":"source","text":"and lost half the team in the in the first five minutes. ","final":true}
+{"t":26681,"stream":"listen","id":"item_ZesJ1qSqaKn4weWTy4Zpj","role":"target","ref":"item_VHJ4lOgFbmznTsCDHV4fM","text":"结果在半路上损失了一半的队员。就在最初的五分钟里。","final":true}
+{"t":27250,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我","final":false}
+{"t":27255,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责","final":false}
+{"t":27261,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带","final":false}
+{"t":27267,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路","final":false}
+{"t":27274,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 ","final":false}
+{"t":27285,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then","final":false}
+{"t":27292,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I","final":false}
+{"t":27297,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll","final":false}
+{"t":27349,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead","final":false}
+{"t":27357,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the","final":false}
+{"t":27364,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way","final":false}
+{"t":27371,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way.","final":false}
+{"t":27387,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. ","final":false}
+{"t":29115,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道","final":false}
+{"t":29120,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条","final":false}
+{"t":29126,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条去","final":false}
+{"t":29132,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条去灯塔","final":false}
+{"t":29183,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条去灯塔的近","final":false}
+{"t":29190,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条去灯塔的近路","final":false}
+{"t":29198,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条去灯塔的近路 ","final":false}
+{"t":29213,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I","final":false}
+{"t":29221,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know","final":false}
+{"t":29228,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a","final":false}
+{"t":29236,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut","final":false}
+{"t":29243,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to","final":false}
+{"t":29251,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to the","final":false}
+{"t":29259,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to the l","final":false}
+{"t":29266,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to the lighthouse","final":false}
+{"t":29273,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to the lighthouse.","final":false}
+{"t":29289,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to the lighthouse. ","final":false}
+{"t":31042,"stream":"speak","id":"item_ZXW3vVC7R9lLW5pNVmZyk","role":"source","text":"好的 那我负责带路 我知道一条去灯塔的近路 ","final":true}
+{"t":31042,"stream":"speak","id":"item_OHcNo4hcRHFHeZKT1Xu7k","role":"target","ref":"item_ZXW3vVC7R9lLW5pNVmZyk","text":"Okay. Then I'll lead the way. I know a shortcut to the lighthouse. ","final":true}
+{"t":31065,"stream":"listen","id":"item_HZ2v5Txo87h7jFldWuICZ","role":"source","text":"","final":true}
+{"t":31065,"stream":"listen","id":"item_TiLd3LFwq6m9dObR3NRQT","role":"target","ref":"item_HZ2v5Txo87h7jFldWuICZ","text":"","final":true}
+{"t":32020,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We","final":false}
+{"t":32028,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should","final":false}
+{"t":32039,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should leave","final":false}
+{"t":32039,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should leave at","final":false}
+{"t":32043,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should leave at seven","final":false}
+{"t":32051,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should leave at seven.","final":false}
+{"t":32056,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should leave at seven. ","final":false}
+{"t":32068,"stream":"listen","id":"item_QQM7k18s5gDMyiLFTI9CB","role":"target","ref":"item_ES4BXGaoeNNv6hSwKpyBr","text":"我们应该","final":false}
+{"t":32075,"stream":"listen","id":"item_QQM7k18s5gDMyiLFTI9CB","role":"target","ref":"item_ES4BXGaoeNNv6hSwKpyBr","text":"我们应该七","final":false}
+{"t":32080,"stream":"listen","id":"item_QQM7k18s5gDMyiLFTI9CB","role":"target","ref":"item_ES4BXGaoeNNv6hSwKpyBr","text":"我们应该七点","final":false}
+{"t":32086,"stream":"listen","id":"item_QQM7k18s5gDMyiLFTI9CB","role":"target","ref":"item_ES4BXGaoeNNv6hSwKpyBr","text":"我们应该七点出发","final":false}
+{"t":32093,"stream":"listen","id":"item_QQM7k18s5gDMyiLFTI9CB","role":"target","ref":"item_ES4BXGaoeNNv6hSwKpyBr","text":"我们应该七点出发。","final":false}
+{"t":32385,"stream":"listen","id":"item_ES4BXGaoeNNv6hSwKpyBr","role":"source","text":"We should leave at seven. ","final":true}
+{"t":32385,"stream":"listen","id":"item_QQM7k18s5gDMyiLFTI9CB","role":"target","ref":"item_ES4BXGaoeNNv6hSwKpyBr","text":"我们应该七点出发。","final":true}
+{"t":32620,"stream":"listen","id":"item_BQRSKelZ6vuAJykwfpwP6","role":"source","text":"","final":true}
+{"t":32620,"stream":"listen","id":"item_Ks7CjilaNWKzfE1vQ5kit","role":"target","ref":"item_BQRSKelZ6vuAJykwfpwP6","text":"","final":true}
+{"t":32982,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No","final":false}
+{"t":32987,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No,","final":false}
+{"t":32992,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight","final":false}
+{"t":32998,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight.","final":false}
+{"t":33004,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry","final":false}
+{"t":33010,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry.","final":false}
+{"t":33016,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. ","final":false}
+{"t":33028,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不","final":false}
+{"t":33034,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，","final":false}
+{"t":33055,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点","final":false}
+{"t":33055,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。","final":false}
+{"t":33067,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉","final":false}
+{"t":33072,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。","final":false}
+{"t":34955,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight","final":false}
+{"t":34960,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight,","final":false}
+{"t":34966,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight","final":false}
+{"t":34972,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o","final":false}
+{"t":34979,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock","final":false}
+{"t":34985,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock.","final":false}
+{"t":34991,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. ","final":false}
+{"t":35003,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点","final":false}
+{"t":35009,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，","final":false}
+{"t":35022,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点","final":false}
+{"t":35032,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整","final":false}
+{"t":35034,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。","final":false}
+{"t":36883,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because","final":false}
+{"t":36888,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike","final":false}
+{"t":36894,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can","final":false}
+{"t":36900,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't","final":false}
+{"t":36907,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make","final":false}
+{"t":36913,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make it","final":false}
+{"t":36919,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make it before","final":false}
+{"t":36925,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make it before then","final":false}
+{"t":36932,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make it before then.","final":false}
+{"t":36937,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make it before then. ","final":false}
+{"t":36949,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为","final":false}
+{"t":36955,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈","final":false}
+{"t":36962,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈克","final":false}
+{"t":36968,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈克之前","final":false}
+{"t":36974,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈克之前赶","final":false}
+{"t":36980,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈克之前赶不过来","final":false}
+{"t":36986,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈克之前赶不过来。","final":false}
+{"t":39329,"stream":"listen","id":"item_FWIR7mfvT6LdJvz6LRwG5","role":"source","text":"No, eight. Sorry. Eight, eight o'clock. because Mike can't make it before then. ","final":true}
+{"t":39329,"stream":"listen","id":"item_GsYFiVpISJuAQeVXraRau","role":"target","ref":"item_FWIR7mfvT6LdJvz6LRwG5","text":"不，八点。抱歉。八点，八点整。因为迈克之前赶不过来。","final":true}
+{"t":41631,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay","final":false}
+{"t":41636,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay,","final":false}
+{"t":41642,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay","final":false}
+{"t":41649,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay,","final":false}
+{"t":41655,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay","final":false}
+{"t":41661,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay.","final":false}
+{"t":41667,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick","final":false}
+{"t":41673,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick,","final":false}
+{"t":41679,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick","final":false}
+{"t":41685,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick.","final":false}
+{"t":41691,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. ","final":false}
+{"t":41703,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的","final":false}
+{"t":41709,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，","final":false}
+{"t":41731,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的","final":false}
+{"t":41731,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，","final":false}
+{"t":41743,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点","final":false}
+{"t":41749,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，","final":false}
+{"t":41761,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点","final":false}
+{"t":41767,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。","final":false}
+{"t":42580,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they","final":false}
+{"t":42586,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're","final":false}
+{"t":42592,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming","final":false}
+{"t":42598,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from","final":false}
+{"t":42607,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the","final":false}
+{"t":42610,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left","final":false}
+{"t":42616,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left.","final":false}
+{"t":42623,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. ","final":false}
+{"t":42635,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们","final":false}
+{"t":42641,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从","final":false}
+{"t":42647,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边","final":false}
+{"t":42653,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了","final":false}
+{"t":42659,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。","final":false}
+{"t":43579,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab","final":false}
+{"t":43585,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the","final":false}
+{"t":43591,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue","final":false}
+{"t":43597,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal","final":false}
+{"t":43603,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and","final":false}
+{"t":43609,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run","final":false}
+{"t":43615,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to","final":false}
+{"t":43621,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to ","final":false}
+{"t":43634,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿","final":false}
+{"t":43640,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上","final":false}
+{"t":43646,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色","final":false}
+{"t":43652,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶","final":false}
+{"t":43658,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，","final":false}
+{"t":43671,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后","final":false}
+{"t":43681,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑","final":false}
+{"t":43683,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向","final":false}
+{"t":44486,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边","final":false}
+{"t":44491,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边","final":false}
+{"t":44497,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 ","final":false}
+{"t":44510,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left","final":false}
+{"t":44516,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the","final":false}
+{"t":44516,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left,","final":false}
+{"t":44522,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge","final":false}
+{"t":44528,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge.","final":false}
+{"t":44529,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left","final":false}
+{"t":44534,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go","final":false}
+{"t":44539,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left.","final":false}
+{"t":44540,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go,","final":false}
+{"t":44546,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go, go","final":false}
+{"t":44547,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. ","final":false}
+{"t":44552,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go, go,","final":false}
+{"t":44558,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go, go, go","final":false}
+{"t":44564,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go, go, go!","final":false}
+{"t":44570,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go, go, go! ","final":false}
+{"t":44583,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥","final":false}
+{"t":44589,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里","final":false}
+{"t":44595,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。","final":false}
+{"t":44608,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快","final":false}
+{"t":44615,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快，","final":false}
+{"t":44627,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快，快","final":false}
+{"t":44632,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快，快，","final":false}
+{"t":44644,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快，快，快","final":false}
+{"t":44651,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快，快，快！","final":false}
+{"t":45429,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来","final":false}
+{"t":45434,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住","final":false}
+{"t":45440,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 ","final":false}
+{"t":45453,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I","final":false}
+{"t":45459,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll","final":false}
+{"t":45465,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block","final":false}
+{"t":45471,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block ","final":false}
+{"t":46416,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 他们","final":false}
+{"t":46421,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 他们你们","final":false}
+{"t":46427,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 他们你们快","final":false}
+{"t":46433,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 他们你们快跑","final":false}
+{"t":46439,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 他们你们快跑 ","final":false}
+{"t":46451,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them","final":false}
+{"t":46457,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them.","final":false}
+{"t":46477,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them. You guys","final":false}
+{"t":46482,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them. You guys run","final":false}
+{"t":46488,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them. You guys run!","final":false}
+{"t":46501,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them. You guys run! ","final":false}
+{"t":47424,"stream":"listen","id":"item_GByPqLfOvU4lRDtZfacUV","role":"source","text":"Okay, okay, okay. Quick, quick. they're coming from the left. grab the blue crystal and run to the bridge. Go, go, go! ","final":true}
+{"t":47424,"stream":"listen","id":"item_CJ4yBwddtfmZYwlb1M781","role":"target","ref":"item_GByPqLfOvU4lRDtZfacUV","text":"好的，好的，快点，快点。他们从左边过来了。拿上蓝色水晶，然后跑向桥那里。快，快，快！","final":true}
+{"t":48842,"stream":"speak","id":"item_FVFhPwaLTb4fIDXcMRY7e","role":"source","text":"左边左边 我来挡住 他们你们快跑 ","final":true}
+{"t":48842,"stream":"speak","id":"item_DKdjWlSYYLL7OdxYfrG65","role":"target","ref":"item_FVFhPwaLTb4fIDXcMRY7e","text":"Left, left. I'll block them. You guys run! ","final":true}
+{"t":50358,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All","final":false}
+{"t":50365,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right","final":false}
+{"t":50370,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right.","final":false}
+{"t":50377,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. ","final":false}
+{"t":50388,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的","final":false}
+{"t":50394,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。","final":false}
+{"t":51230,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That","final":false}
+{"t":51236,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was","final":false}
+{"t":51243,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close","final":false}
+{"t":51248,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close.","final":false}
+{"t":51254,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. ","final":false}
+{"t":51266,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才","final":false}
+{"t":51272,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太","final":false}
+{"t":51278,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险","final":false}
+{"t":51284,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了","final":false}
+{"t":51291,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。","final":false}
+{"t":54133,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let","final":false}
+{"t":54138,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's","final":false}
+{"t":54145,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take","final":false}
+{"t":54150,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a","final":false}
+{"t":54157,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute","final":false}
+{"t":54162,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and","final":false}
+{"t":54169,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and ","final":false}
+{"t":54181,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们","final":false}
+{"t":54187,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息","final":false}
+{"t":54193,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟","final":false}
+{"t":54201,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟，","final":false}
+{"t":56070,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check","final":false}
+{"t":56076,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check what","final":false}
+{"t":56081,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check what everyone","final":false}
+{"t":56087,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check what everyone has","final":false}
+{"t":56094,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check what everyone has.","final":false}
+{"t":56100,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check what everyone has. ","final":false}
+{"t":56118,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟，检查一下","final":false}
+{"t":56121,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟，检查一下大家的","final":false}
+{"t":56124,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟，检查一下大家的装备","final":false}
+{"t":56131,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟，检查一下大家的装备。","final":false}
+{"t":57007,"stream":"listen","id":"item_EMJQCQJXscAZ3mgBqbPnO","role":"source","text":"All right. That was close. let's take a minute and check what everyone has. ","final":true}
+{"t":57007,"stream":"listen","id":"item_ZjBtHEoORvHOO1goekRLx","role":"target","ref":"item_EMJQCQJXscAZ3mgBqbPnO","text":"好的。刚才太危险了。我们休息一分钟，检查一下大家的装备。","final":true}
+{"t":58949,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I","final":false}
+{"t":58955,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've","final":false}
+{"t":58961,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got","final":false}
+{"t":58967,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three","final":false}
+{"t":58973,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions","final":false}
+{"t":58979,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions.","final":false}
+{"t":58985,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two","final":false}
+{"t":58991,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two.","final":false}
+{"t":58997,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. ","final":false}
+{"t":59010,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有","final":false}
+{"t":59016,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三","final":false}
+{"t":59022,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶","final":false}
+{"t":59029,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水","final":false}
+{"t":59034,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。","final":false}
+{"t":59049,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两","final":false}
+{"t":59061,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶","final":false}
+{"t":59063,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。","final":false}
+{"t":60908,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually","final":false}
+{"t":60914,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually,","final":false}
+{"t":60920,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just","final":false}
+{"t":60926,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two","final":false}
+{"t":60933,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions","final":false}
+{"t":60938,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions.","final":false}
+{"t":60946,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. ","final":false}
+{"t":60958,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实","final":false}
+{"t":60963,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，","final":false}
+{"t":60983,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有","final":false}
+{"t":60984,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两","final":false}
+{"t":60988,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶","final":false}
+{"t":60994,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。","final":false}
+{"t":64193,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and","final":false}
+{"t":64199,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a","final":false}
+{"t":64205,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map","final":false}
+{"t":64211,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of","final":false}
+{"t":64217,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of the","final":false}
+{"t":64223,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of the northern","final":false}
+{"t":64229,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of the northern caves","final":false}
+{"t":64235,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of the northern caves.","final":false}
+{"t":64241,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of the northern caves. ","final":false}
+{"t":64253,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还","final":false}
+{"t":64259,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一","final":false}
+{"t":64266,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张","final":false}
+{"t":64272,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张北部","final":false}
+{"t":64278,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张北部洞穴","final":false}
+{"t":64286,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张北部洞穴的","final":false}
+{"t":64291,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张北部洞穴的地图","final":false}
+{"t":64297,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张北部洞穴的地图。","final":false}
+{"t":65596,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我","final":false}
+{"t":65602,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边","final":false}
+{"t":65607,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一","final":false}
+{"t":65613,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把","final":false}
+{"t":65620,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓","final":false}
+{"t":65626,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 ","final":false}
+{"t":65638,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I","final":false}
+{"t":65645,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have","final":false}
+{"t":65650,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a","final":false}
+{"t":65657,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow","final":false}
+{"t":65663,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here","final":false}
+{"t":65669,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here.","final":false}
+{"t":65683,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. ","final":false}
+{"t":66124,"stream":"listen","id":"item_OA3RcP3tr8SgDaBbgDZ91","role":"source","text":"I've got three potions. Two. actually, just two potions. and a map of the northern caves. ","final":true}
+{"t":66124,"stream":"listen","id":"item_XaD7gfYvv2fqw8biRQGyz","role":"target","ref":"item_OA3RcP3tr8SgDaBbgDZ91","text":"我有三瓶药水。两瓶。其实，只有两瓶。还有一张北部洞穴的地图。","final":true}
+{"t":66565,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和","final":false}
+{"t":66571,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十","final":false}
+{"t":66577,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支","final":false}
+{"t":66583,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭","final":false}
+{"t":66589,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 ","final":false}
+{"t":66601,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and","final":false}
+{"t":66607,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty","final":false}
+{"t":66614,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows","final":false}
+{"t":66620,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows.","final":false}
+{"t":66633,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. ","final":false}
+{"t":67547,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个","final":false}
+{"t":67553,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 ","final":false}
+{"t":67565,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There","final":false}
+{"t":67571,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's","final":false}
+{"t":67577,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another","final":false}
+{"t":67584,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one","final":false}
+{"t":67590,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one.","final":false}
+{"t":67602,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. ","final":false}
+{"t":69487,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对","final":false}
+{"t":69493,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，","final":false}
+{"t":69499,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个","final":false}
+{"t":69505,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回","final":false}
+{"t":69512,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城","final":false}
+{"t":69517,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴","final":false}
+{"t":69523,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 ","final":false}
+{"t":69536,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No","final":false}
+{"t":69542,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No,","final":false}
+{"t":69565,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it","final":false}
+{"t":69565,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's","final":false}
+{"t":69568,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two","final":false}
+{"t":69574,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleport","final":false}
+{"t":69580,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation","final":false}
+{"t":69586,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls","final":false}
+{"t":69593,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls.","final":false}
+{"t":69605,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. ","final":false}
+{"t":72400,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait","final":false}
+{"t":72406,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait,","final":false}
+{"t":72412,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what","final":false}
+{"t":72418,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did","final":false}
+{"t":72425,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you","final":false}
+{"t":72430,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say","final":false}
+{"t":72436,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say about","final":false}
+{"t":72442,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say about the","final":false}
+{"t":72448,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say about the bridge","final":false}
+{"t":72454,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say about the bridge?","final":false}
+{"t":72460,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say about the bridge? ","final":false}
+{"t":72472,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等","final":false}
+{"t":72479,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，","final":false}
+{"t":72493,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你","final":false}
+{"t":72505,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你刚才说","final":false}
+{"t":72509,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你刚才说那座","final":false}
+{"t":72515,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你刚才说那座桥","final":false}
+{"t":72521,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你刚才说那座桥怎么了","final":false}
+{"t":72527,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你刚才说那座桥怎么了？","final":false}
+{"t":73341,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是","final":false}
+{"t":73347,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说","final":false}
+{"t":73353,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥","final":false}
+{"t":73359,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边","final":false}
+{"t":73365,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有","final":false}
+{"t":73371,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 ","final":false}
+{"t":73383,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I","final":false}
+{"t":73389,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean","final":false}
+{"t":73396,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean,","final":false}
+{"t":73410,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there","final":false}
+{"t":73422,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be","final":false}
+{"t":73435,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be ","final":false}
+{"t":74209,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏","final":false}
+{"t":74215,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 ","final":false}
+{"t":74227,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an","final":false}
+{"t":74234,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush","final":false}
+{"t":74240,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on","final":false}
+{"t":74246,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the","final":false}
+{"t":74248,"stream":"listen","id":"item_GSxthSVHwt89e2cA1goEi","role":"source","text":"Wait, what did you say about the bridge? ","final":true}
+{"t":74248,"stream":"listen","id":"item_KBDpD1pA88S1NhgYrX96I","role":"target","ref":"item_GSxthSVHwt89e2cA1goEi","text":"等等，你刚才说那座桥怎么了？","final":true}
+{"t":74252,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other","final":false}
+{"t":74259,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side","final":false}
+{"t":74265,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of","final":false}
+{"t":74271,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the","final":false}
+{"t":74277,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge","final":false}
+{"t":74283,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge.","final":false}
+{"t":74297,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. ","final":false}
+{"t":75226,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 最好","final":false}
+{"t":75232,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 最好绕","final":false}
+{"t":75238,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 最好绕路","final":false}
+{"t":75244,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 最好绕路走","final":false}
+{"t":75250,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 最好绕路走 ","final":false}
+{"t":75262,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It","final":false}
+{"t":75269,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's","final":false}
+{"t":75274,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best","final":false}
+{"t":75280,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to","final":false}
+{"t":75286,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take","final":false}
+{"t":75293,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take a","final":false}
+{"t":75299,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take a det","final":false}
+{"t":75305,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take a detour","final":false}
+{"t":75311,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take a detour.","final":false}
+{"t":75325,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take a detour. ","final":false}
+{"t":76665,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh","final":false}
+{"t":76670,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh,","final":false}
+{"t":76676,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I","final":false}
+{"t":76682,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see","final":false}
+{"t":76688,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see.","final":false}
+{"t":76701,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. ","final":false}
+{"t":76709,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦","final":false}
+{"t":76713,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，","final":false}
+{"t":76725,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了","final":false}
+{"t":76736,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。","final":false}
+{"t":77768,"stream":"speak","id":"item_IFu1VCSNHLH44vXPsjbkq","role":"source","text":"我这边有一把弓 和五十支箭 还有一个 不对，是两个回城卷轴 我是说桥那边可能有 埋伏 最好绕路走 ","final":true}
+{"t":77768,"stream":"speak","id":"item_NXoSwlSbcxkuRTOwkFv8S","role":"target","ref":"item_IFu1VCSNHLH44vXPsjbkq","text":"I have a bow here. and fifty arrows. There's another one. No, it's two teleportation scrolls. I mean, there might be an ambush on the other side of the bridge. It's best to take a detour. ","final":true}
+{"t":79572,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then","final":false}
+{"t":79577,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let","final":false}
+{"t":79584,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's","final":false}
+{"t":79590,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go","final":false}
+{"t":79596,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through","final":false}
+{"t":79602,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the","final":false}
+{"t":79609,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves","final":false}
+{"t":79614,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead","final":false}
+{"t":79620,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead.","final":false}
+{"t":79626,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. ","final":false}
+{"t":79639,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那","final":false}
+{"t":79645,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就","final":false}
+{"t":79651,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走","final":false}
+{"t":79657,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴","final":false}
+{"t":79663,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧","final":false}
+{"t":79669,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。","final":false}
+{"t":81021,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It","final":false}
+{"t":81027,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's","final":false}
+{"t":81033,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer","final":false}
+{"t":81039,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer,","final":false}
+{"t":81045,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but","final":false}
+{"t":81051,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but ","final":false}
+{"t":81063,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然","final":false}
+{"t":81069,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路","final":false}
+{"t":81075,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长","final":false}
+{"t":81081,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，","final":false}
+{"t":81095,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但","final":false}
+{"t":82951,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at","final":false}
+{"t":82957,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least","final":false}
+{"t":82963,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody","final":false}
+{"t":82969,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will","final":false}
+{"t":82975,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be","final":false}
+{"t":82981,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting","final":false}
+{"t":82987,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for","final":false}
+{"t":82993,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us","final":false}
+{"t":82999,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there","final":false}
+{"t":83006,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there.","final":false}
+{"t":83012,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there. ","final":false}
+{"t":83024,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少","final":false}
+{"t":83030,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里","final":false}
+{"t":83036,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会","final":false}
+{"t":83042,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人","final":false}
+{"t":83049,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着","final":false}
+{"t":83054,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着我们","final":false}
+{"t":83060,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着我们。","final":false}
+{"t":84883,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there. probably","final":false}
+{"t":84889,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there. probably.","final":false}
+{"t":84894,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there. probably. ","final":false}
+{"t":84906,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着我们。大概","final":false}
+{"t":84912,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着我们。大概吧","final":false}
+{"t":84918,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着我们。大概吧。","final":false}
+{"t":86724,"stream":"listen","id":"item_M2fUDhNe38QHsNNGFLSjk","role":"source","text":"Oh, I see. then let's go through the caves instead. It's longer, but at least nobody will be waiting for us there. probably. ","final":true}
+{"t":86724,"stream":"listen","id":"item_R2SOnmIZF3GE2p8LZLT1t","role":"target","ref":"item_M2fUDhNe38QHsNNGFLSjk","text":"哦，我明白了。那我们就走洞穴吧。虽然路更长，但至少那里不会有人等着我们。大概吧。","final":true}

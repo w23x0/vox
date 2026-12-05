@@ -3,6 +3,11 @@
 //	voxpipe -list                                   # 列出正在发声的程序和麦克风
 //	voxpipe -listen firefox -to zh                  # 听进来：抓 firefox 的声音，译音播到默认输出
 //	voxpipe -speak -mic <设备ID> -to en             # 说出去：麦克风 → 虚拟麦克风
+//	voxpipe -listen firefox -record cap.jsonl       # 同时把字幕快照录成 jsonl（格式见 app/captionfeed）
+//
+//	# 文件输入：不碰音频设备，把音频文件按真实节奏喂给模型，录字幕快照给观看平台回放。
+//	# 每个 -file 是一路（可加 "路名:" 前缀，默认 listen）；speak 路译成 -speak-to。需要 ffmpeg 解码。
+//	voxpipe -file listen:a.ogg -file speak:b.ogg -to zh -speak-to en -record talk.jsonl -tts
 //
 // 密钥从环境变量 DASHSCOPE_API_KEY 读取（桌面 App 用系统钥匙串，这里只为开发方便）。
 package main
@@ -16,6 +21,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/captionfeed"
 	"github.com/w23x0/Vox/app/pipeline"
 	"github.com/w23x0/Vox/engine"
 )
@@ -29,15 +35,27 @@ func main() {
 	from := flag.String("from", "auto", "源语种")
 	to := flag.String("to", "zh", "目标语种")
 	dur := flag.Duration("dur", 0, "运行多久后自动停止，0 = 直到 Ctrl+C")
+	record := flag.String("record", "", "把字幕快照带时间戳录到这个 jsonl 文件（开发用）")
+	var files fileList
+	flag.Var(&files, "file", "文件输入：[路名:]音频文件，可重复；给了就不碰音频设备")
+	speakTo := flag.String("speak-to", "en", "文件输入里 speak 路的目标语种")
+	model := flag.String("model", "qwen3.8-livetranslate-flash-realtime", "文件输入用的模型（3.8 只能自动识别源语种）")
+	tts := flag.Bool("tts", false, "文件输入：同时把译音按到达时刻录成 <录制名>.<路名>.tts.wav")
 	flag.Parse()
 
-	if err := run(*list, *listen, *speak, *mic, *out, *from, *to, *dur); err != nil {
+	var err error
+	if len(files) > 0 {
+		err = runFiles(parseInputs(files, *to, *speakTo), *model, *from, *record, *tts)
+	} else {
+		err = run(*list, *listen, *speak, *mic, *out, *from, *to, *dur, *record)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "voxpipe:", err)
 		os.Exit(1)
 	}
 }
 
-func run(list bool, listen string, speak bool, mic, out, from, to string, dur time.Duration) error {
+func run(list bool, listen string, speak bool, mic, out, from, to string, dur time.Duration, record string) error {
 	sys, err := audio.Open()
 	if err != nil {
 		return err
@@ -85,11 +103,27 @@ func run(list bool, listen string, speak bool, mic, out, from, to string, dur ti
 		return err
 	}
 
+	var rec *captionfeed.Recorder
+	if record != "" {
+		h := captionfeed.Header{Streams: []captionfeed.Stream{{ID: string(cfg.Kind), From: from, To: to}}}
+		if rec, err = captionfeed.Create(record, h); err != nil {
+			return err
+		}
+		defer func() {
+			if err := rec.Close(); err != nil {
+				fmt.Fprintln(os.Stderr, "voxpipe: 录制：", err)
+			}
+		}()
+	}
+
 	start := time.Now()
 	stamp := func() string { return fmt.Sprintf("%6.2fs", time.Since(start).Seconds()) }
 	p, err := pipeline.Start(sys, t, cfg, pipeline.Callbacks{
 		Status: func(s pipeline.Status) { fmt.Printf("%s [状态] %s %s\n", stamp(), s.State, s.Detail) },
 		Caption: func(c pipeline.Caption) {
+			if rec != nil {
+				rec.Record(string(c.Kind), c.Caption)
+			}
 			if c.Final { // 中间快照太多，命令行只打最终结果
 				fmt.Printf("%s [%s] %s\n", stamp(), c.Role, c.Text)
 			}

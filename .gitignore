@@ -20,3 +20,9 @@ coverage.*
 /app/frontend/node_modules/
 /app/frontend/dist/
 /app/frontend/bindings/
+
+# 字幕观看平台：页面构建产物；自己录的数据不进仓库（样例和打分保留）
+/app/frontend/viewer-dist/
+/app/recordings/*
+!/app/recordings/samples/
+!/app/recordings/ratings/
