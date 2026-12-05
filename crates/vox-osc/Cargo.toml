@@ -1,8 +1,0 @@
-[package]
-name = "vox-osc"
-description = "VRChat OpenSoundControl (OSC) 发送（纯 UDP，跨平台）"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]

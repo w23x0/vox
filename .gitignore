@@ -1,38 +1,16 @@
-/target/
-/app/ui/node_modules/
-/app/ui/dist/
-/app/ui/.refs/
-/app/ui/.shots/
-/app/ui/.vite/
-
+# 密钥与本地配置
 .env
 .env.*
-!.env.example
-*.local
-*.log
 
-# 本机安装包、调试符号和临时截图不进源码仓库。
+# Go 构建产物
+/bin/
+/dist/
 *.exe
-*.msi
-*.pdb
-*.dmp
-*.tmp
-*.bak
+*.test
+*.out
+coverage.*
 
-# 本机快捷方式(含本机绝对路径)。
-*.lnk
-
-# 个人笔记与本地编辑配置。
-.vox.md
-vox.md
-.obsidian/
-V2V/
-
-# Tauri updater 签名密钥：私钥绝不入库。
-/tools/signing/
-/tools/bundle/
-/tools/.audit-log/
-
-
-# 本地 VR 验证用的独立构建目录（编译产物，2.3GB）
-/target-vr-check/
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
