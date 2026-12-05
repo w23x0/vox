@@ -1,14 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
+import { RefreshCw } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { KeyStatus, Options } from "../bindings/github.com/w23x0/Vox/app";
+import type { KeyStatus, Options, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
+import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Caption, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
 import * as AppEvents from "../bindings/events";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Choice } from "@/components/choice";
+import OverlaySettings from "./OverlaySettings";
 
-// —— 字幕 ——
-// 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行，两行并排显示。
+// —— 主窗口字幕记录 ——
+// 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
 type Row = { source?: string; target?: string; done: boolean };
 type Board = { order: string[]; rows: Record<string, Row>; alias: Record<string, string> };
 const emptyBoard = (): Board => ({ order: [], rows: {}, alias: {} });
@@ -34,12 +44,31 @@ function applyCaption(b: Board, c: Caption): Board {
   return { order, rows, alias };
 }
 
-// —— 设置记忆（只是便利，读写失败就当没有）——
-type Settings = { listenSrc: string; listenDst: string; speakSrc: string; speakDst: string; program: string; mic: string };
-const defaults: Settings = { listenSrc: "auto", listenDst: "zh", speakSrc: "auto", speakDst: "en", program: "", mic: "" };
+// —— 设置记忆（localStorage，只是便利，读写失败就当没有）——
+// 悬浮字幕的 style 缺省（从没改过）时由 Go 给默认样式。
+export type SavedOverlay = { enabled: boolean; includeSpeak: boolean; style?: Style };
+type Settings = {
+  listenSrc: string;
+  listenDst: string;
+  speakSrc: string;
+  speakDst: string;
+  program: string;
+  mic: string;
+  overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
+};
+const defaults: Settings = {
+  listenSrc: "auto",
+  listenDst: "zh",
+  speakSrc: "auto",
+  speakDst: "en",
+  program: "",
+  mic: "",
+  overlay: { enabled: false, includeSpeak: false },
+};
 function loadSettings(): Settings {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem("vox.settings") || "{}") };
+    const saved = JSON.parse(localStorage.getItem("vox.settings") || "{}");
+    return { ...defaults, ...saved, overlay: { ...defaults.overlay, ...saved.overlay } };
   } catch {
     return defaults;
   }
@@ -68,6 +97,7 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
+  const overlay = useOverlay(settings.overlay, (o) => update({ overlay: o }));
 
   useEffect(() => {
     VoxService.Options().then(setOptions);
@@ -90,45 +120,84 @@ export default function App() {
     });
 
   return (
-    <div className="app">
-      <header>
-        <h1>Vox 实时翻译</h1>
+    <div className="flex h-screen flex-col gap-3 bg-muted/40 p-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-base font-semibold">Vox 实时翻译</h1>
         <KeyBar status={key} onSaved={setKey} />
       </header>
-      <main>
-        <Panel
-          kind={Kind.Listen}
-          title="听进来"
-          hint="抓取某个程序的声音，翻译后播放到耳机"
-          options={options}
-          src={settings.listenSrc}
-          dst={settings.listenDst}
-          onLang={(listenSrc, listenDst) => update({ listenSrc, listenDst })}
-          device={settings.program}
-          onDevice={(program) => update({ program })}
-          status={status[Kind.Listen]}
-          board={boards.listen}
-          onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
-          keyReady={key.set}
-        />
-        <Panel
-          kind={Kind.Speak}
-          title="说出去"
-          hint="麦克风翻译后输出到「Vox 虚拟麦克风」，在 Discord 等软件里把它选为输入设备"
-          options={options}
-          src={settings.speakSrc}
-          dst={settings.speakDst}
-          onLang={(speakSrc, speakDst) => update({ speakSrc, speakDst })}
-          device={settings.mic}
-          onDevice={(mic) => update({ mic })}
-          status={status[Kind.Speak]}
-          board={boards.speak}
-          onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
-          keyReady={key.set}
-        />
-      </main>
+      <Tabs defaultValue="translate" className="min-h-0 flex-1">
+        <TabsList>
+          <TabsTrigger value="translate">翻译</TabsTrigger>
+          <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
+        </TabsList>
+        <TabsContent value="translate" className="grid min-h-0 grid-cols-2 gap-3">
+          <Panel
+            kind={Kind.Listen}
+            title="听进来"
+            hint="抓取某个程序的声音，翻译后播放到耳机"
+            options={options}
+            src={settings.listenSrc}
+            dst={settings.listenDst}
+            onLang={(listenSrc, listenDst) => update({ listenSrc, listenDst })}
+            device={settings.program}
+            onDevice={(program) => update({ program })}
+            status={status[Kind.Listen]}
+            board={boards.listen}
+            onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
+            keyReady={key.set}
+          />
+          <Panel
+            kind={Kind.Speak}
+            title="说出去"
+            hint="麦克风翻译后输出到「Vox 虚拟麦克风」，在 Discord 等软件里把它选为输入设备"
+            options={options}
+            src={settings.speakSrc}
+            dst={settings.speakDst}
+            onLang={(speakSrc, speakDst) => update({ speakSrc, speakDst })}
+            device={settings.mic}
+            onDevice={(mic) => update({ mic })}
+            status={status[Kind.Speak]}
+            board={boards.speak}
+            onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
+            keyReady={key.set}
+          />
+        </TabsContent>
+        <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
+          <OverlaySettings {...overlay} />
+        </TabsContent>
+      </Tabs>
     </div>
   );
+}
+
+// 悬浮字幕的状态放在 App 一级：启动时就要把保存的设置推给 Go（不管设置页有没有打开）。
+// Go 校正样式后返回实际生效的设置；之后每改一项推一次并保存，悬浮窗实时跟着变。
+function useOverlay(saved: SavedOverlay, onSaved: (c: SavedOverlay) => void) {
+  const [support, setSupport] = useState<OverlaySupport | null>(null);
+  const [cfg, setCfg] = useState<OverlayConfig | null>(null);
+  const [error, setError] = useState("");
+
+  const push = useCallback(
+    (next: OverlayConfig) =>
+      VoxService.SetOverlay(next)
+        .then(setCfg)
+        .catch((e) => setError(errMsg(e))),
+    [],
+  );
+
+  useEffect(() => {
+    VoxService.OverlaySupport().then(setSupport);
+    // 没存过样式就传空样式，Go 换成默认样式。
+    push({ enabled: saved.enabled, includeSpeak: saved.includeSpeak, style: saved.style ?? ({} as Style) });
+  }, []);
+
+  const change = (next: OverlayConfig) => {
+    setError("");
+    setCfg(next);
+    onSaved(next);
+    push(next);
+  };
+  return { support, cfg, error, change };
 }
 
 function KeyBar({ status, onSaved }: { status: KeyStatus; onSaved: (k: KeyStatus) => void }) {
@@ -147,27 +216,34 @@ function KeyBar({ status, onSaved }: { status: KeyStatus; onSaved: (k: KeyStatus
   };
   const label = !status.set ? "未设置" : status.source === "keyring" ? "已保存在系统钥匙串" : "来自环境变量（开发用）";
   return (
-    <div className="keybar">
-      <span className={status.set ? "ok" : "warn"}>百炼 API Key：{label}</span>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className={status.set ? "text-muted-foreground" : "text-destructive"}>百炼 API Key：{label}</span>
       {editing || !status.set ? (
         <>
-          <input
+          <Input
             type="password"
             placeholder="sk-…"
             value={value}
             autoComplete="off"
+            className="h-8 w-64"
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && value && save()}
           />
-          <button onClick={save} disabled={!value}>
+          <Button size="sm" onClick={save} disabled={!value}>
             保存
-          </button>
-          {status.set && <button onClick={() => setEditing(false)}>取消</button>}
+          </Button>
+          {status.set && (
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              取消
+            </Button>
+          )}
         </>
       ) : (
-        <button onClick={() => setEditing(true)}>更换</button>
+        <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+          更换
+        </Button>
       )}
-      {error && <span className="error">{error}</span>}
+      {error && <span className="text-destructive">{error}</span>}
     </div>
   );
 }
@@ -187,6 +263,9 @@ type PanelProps = {
   onClear: () => void;
   keyReady: boolean;
 };
+
+const badgeVariant = (s?: Status) =>
+  s?.state === "error" ? "destructive" : s?.state === "running" ? "default" : isActive(s) ? "secondary" : "outline";
 
 function Panel(p: PanelProps) {
   const listen = p.kind === Kind.Listen;
@@ -224,86 +303,85 @@ function Panel(p: PanelProps) {
 
   const label = (d: Program | Device) =>
     "detail" in d ? `${d.name}${d.detail ? " — " + d.detail : ""}` : `${d.name}${d.default ? "（默认）" : ""}`;
-  const missing = p.device !== "" && !devices.some((d) => d.id === p.device);
+  // 下拉框不接受空字符串作值，「系统默认麦克风」用一个占位值代替。
+  const DEFAULT_MIC = "@default";
+  const deviceOptions = [
+    ...(listen ? [] : [{ value: DEFAULT_MIC, label: "系统默认麦克风" }]),
+    ...(p.device !== "" && !devices.some((d) => d.id === p.device) ? [{ value: p.device, label: `${p.device}（当前没有声音）` }] : []),
+    ...devices.map((d) => ({ value: d.id, label: label(d) })),
+  ];
+  const langs = (l: { code: string; name: string }[] | null) => (l ?? []).map((x) => ({ value: x.code, label: x.name }));
 
   return (
-    <section className="panel">
-      <div className="panel-head">
-        <h2>{p.title}</h2>
-        <span className={`badge ${p.status?.state ?? "idle"}`}>{p.status ? stateText[p.status.state] : "未开始"}</span>
-      </div>
-      <p className="hint">{p.hint}</p>
-
-      <div className="form">
-        <label>
-          源语言
-          <select value={p.src} disabled={active} onChange={(e) => p.onLang(e.target.value, p.dst)}>
-            {(p.options.sources ?? []).map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          目标语言
-          <select value={p.dst} disabled={active} onChange={(e) => p.onLang(p.src, e.target.value)}>
-            {(p.options.targets ?? []).map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="wide">
-          {listen ? "要抓的程序" : "麦克风"}
-          <div className="row">
-            <select value={p.device} disabled={active} onChange={(e) => p.onDevice(e.target.value)} onFocus={refresh}>
-              <option value="">{listen ? "请选择正在出声的程序" : "系统默认麦克风"}</option>
-              {missing && <option value={p.device}>{p.device}（当前没有声音）</option>}
-              {devices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {label(d)}
-                </option>
-              ))}
-            </select>
-            <button onClick={refresh} disabled={active} title="刷新列表">
-              刷新
-            </button>
-          </div>
-        </label>
-      </div>
-
-      <div className="actions">
-        {active ? (
-          <button className="stop" onClick={() => VoxService.Stop(p.kind)}>
-            停止
-          </button>
-        ) : (
-          <button className="start" onClick={start} disabled={!p.keyReady || (listen && !p.device)}>
-            开始
-          </button>
-        )}
-        <button onClick={p.onClear} disabled={p.board.order.length === 0}>
-          清空字幕
-        </button>
-        {p.src !== "auto" && <span className="note">指定源语言会改用旧版 qwen3.5 模型（需要该模型有额度）</span>}
-        {p.status?.state === "reconnecting" && p.status.detail && <span className="note">{p.status.detail}</span>}
-      </div>
-      {error && <div className="error">{error}</div>}
-
-      <div className="captions" ref={scroller}>
-        {p.board.order.length === 0 && <div className="empty">字幕会显示在这里</div>}
-        {p.board.order.map((id) => {
-          const r = p.board.rows[id];
-          return (
-            <div key={id} className={`line ${r.done ? "" : "live"}`}>
-              {r.source && <div className="src">{r.source}</div>}
-              {r.target && <div className="dst">{r.target}</div>}
+    <Card className="min-h-0">
+      <CardHeader>
+        <CardTitle>{p.title}</CardTitle>
+        <CardDescription>{p.hint}</CardDescription>
+        <CardAction>
+          <Badge variant={badgeVariant(p.status)}>{p.status ? stateText[p.status.state] : "未开始"}</Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="grid grid-cols-2 gap-3">
+          <Field>
+            <FieldLabel>源语言</FieldLabel>
+            <Choice value={p.src} options={langs(p.options.sources)} disabled={active} onChange={(v) => p.onLang(v, p.dst)} />
+          </Field>
+          <Field>
+            <FieldLabel>目标语言</FieldLabel>
+            <Choice value={p.dst} options={langs(p.options.targets)} disabled={active} onChange={(v) => p.onLang(p.src, v)} />
+          </Field>
+          <Field className="col-span-2">
+            <FieldLabel>{listen ? "要抓的程序" : "麦克风"}</FieldLabel>
+            <div className="flex gap-2">
+              <Choice
+                value={p.device === "" ? (listen ? null : DEFAULT_MIC) : p.device}
+                options={deviceOptions}
+                placeholder="请选择正在出声的程序"
+                disabled={active}
+                onChange={(v) => p.onDevice(v === DEFAULT_MIC ? "" : v)}
+                className="min-w-0 flex-1"
+              />
+              <Button variant="outline" size="icon" onClick={refresh} disabled={active} title="刷新列表">
+                <RefreshCw />
+              </Button>
             </div>
-          );
-        })}
-      </div>
-    </section>
+          </Field>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {active ? (
+            <Button variant="destructive" onClick={() => VoxService.Stop(p.kind)}>
+              停止
+            </Button>
+          ) : (
+            <Button onClick={start} disabled={!p.keyReady || (listen && !p.device)}>
+              开始
+            </Button>
+          )}
+          <Button variant="outline" onClick={p.onClear} disabled={p.board.order.length === 0}>
+            清空字幕
+          </Button>
+          {p.src !== "auto" && <span className="text-xs text-muted-foreground">指定源语言会改用旧版 qwen3.5 模型（需要该模型有额度）</span>}
+          {p.status?.state === "reconnecting" && p.status.detail && (
+            <span className="text-xs text-muted-foreground">{p.status.detail}</span>
+          )}
+        </div>
+        {error && <div className="text-sm break-words whitespace-pre-wrap text-destructive">{error}</div>}
+
+        <div ref={scroller} className="flex min-h-32 flex-1 flex-col gap-3 overflow-y-auto border-t pt-3">
+          {p.board.order.length === 0 && <div className="mt-6 text-center text-sm text-muted-foreground">字幕会显示在这里</div>}
+          {p.board.order.map((id) => {
+            const r = p.board.rows[id];
+            return (
+              <div key={id}>
+                {r.source && <div className="text-xs text-muted-foreground">{r.source}</div>}
+                {r.target && <div className={r.done ? "text-[15px] leading-relaxed" : "text-[15px] leading-relaxed text-foreground/70"}>{r.target}</div>}
+              </div>
+            );
+          })}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

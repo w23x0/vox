@@ -38,6 +38,8 @@ type VoxService struct {
 	tenant    *engine.Tenant // 没有密钥时为 nil
 	keySource string
 	running   map[pipeline.Kind]*pipeline.Pipeline
+
+	ov overlayState // 悬浮字幕窗（overlay.go）
 }
 
 // ServiceStartup 在窗口出现前由 Wails 调用。

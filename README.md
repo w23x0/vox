@@ -30,8 +30,10 @@ cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
 app/                桌面 App（独立 Go 模块，内核以库的形式进程内嵌入；Wails v3 + React）
 app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
 app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
+app/captionstyle/   通用字幕样式数据（扁平 JSON，字段对齐 ASS / Google Cast / CEA-708 / WebVTT），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用
-app/frontend/       界面（React + TypeScript + Vite）
+app/frontend/       界面（React + TypeScript + Vite，组件用 shadcn/ui + Tailwind v4）
+app/frontend/src/caption/  共享字幕显示模块：样式数据 → CSS、条目增删、渲染（悬浮字幕窗和以后的 OBS 浏览器源共用）
 ```
 
 ## 如何运行
@@ -63,7 +65,7 @@ HTTP 与 WebSocket 路径由 driver 自己拼。
 
 ## 如何运行桌面 App（Linux）
 
-依赖：Go 1.27+、Node/npm、gcc、`libgtk-3-dev` 与 `libwebkit2gtk-4.1-dev`、PipeWire（带 pipewire-pulse）或 PulseAudio，
+依赖：Go 1.27+、Node/npm、gcc、`libgtk-3-dev`、`libwebkit2gtk-4.1-dev` 与 `libgtk-layer-shell-dev`、PipeWire（带 pipewire-pulse）或 PulseAudio，
 以及 Wails CLI：
 
 ```sh
@@ -91,6 +93,11 @@ API Key：界面里填写后存进系统钥匙串（Secret Service，KDE 上是 
 - **说出去**：麦克风 → 译音输出到「Vox 虚拟麦克风」。第一次开始时会建好这个设备，App 退出时删除；
   在 Discord 等软件里把输入设备选成它即可。
 
+**悬浮字幕**：把字幕叠在所有窗口（包括全屏视频、游戏）上面，鼠标点穿、不抢焦点。
+只支持带 wlr-layer-shell 协议的 Wayland 桌面（KDE Plasma、Sway、Hyprland、labwc 等），基于 gtk-layer-shell；
+GNOME 和 X11 会话不支持，界面里开关会置灰并写明原因。
+外观由一份通用样式数据（`app/captionstyle`，JSON）决定，主窗口「悬浮字幕」页里逐项可调，实时生效。
+
 源语言选「自动识别」用 `qwen3.8-livetranslate-flash-realtime`；指定源语言时只能用 `qwen3.5-livetranslate-flash-realtime`
 （3.8 不支持指定源语种）。
 
@@ -103,3 +110,6 @@ set -a; . ../.env; set +a
 ./bin/voxpipe -listen firefox -to zh         # 听进来
 ./bin/voxpipe -speak -to en                  # 说出去（默认麦克风 → 虚拟麦克风）
 ```
+
+桌面 App 也有几个排查用参数：`./run.sh -listen <程序> -out <设备>` 启动后自动开始「听进来」，
+`-overlay` 本次强制打开悬浮字幕，`-caption-style style.json` 本次使用一份样式 JSON（只写要改的字段）。

@@ -1,0 +1,173 @@
+package main
+
+import (
+	"errors"
+	"log"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"github.com/w23x0/Vox/app/captionstyle"
+)
+
+// 悬浮字幕窗：一个透明、置顶、鼠标点穿、不抢焦点的窗口，把字幕叠在全屏视频/游戏上面。
+// 它只是字幕样式（captionstyle.Style）的一个承载方：外观全部由样式数据决定，页面按样式画。
+//
+// 实现方式：复用 Wails 的 webview 窗口（字幕用 HTML/CSS 画，和主窗口同一份前端），
+// 在它第一次显示（map）之前用 gtk-layer-shell 把它变成 wlr-layer-shell 的 overlay 层表面。
+// Wails 给得出这个时机：窗口以 Hidden 创建时，GtkWindow 已经建好但还没 realize，
+// NativeWindow() 能拿到 GtkWindow 指针，第一次 Show() 时才 realize + map。
+// 窗口铺满默认输出（避开面板），整块透明、输入区域为空；字幕块的位置、对齐、边距都由页面按样式排，
+// 这样它和"整块画布上的网页"（比如 OBS 浏览器源）是同一种排版模型，样式数据在两边含义一致。
+// 平台相关的部分（layer-shell 的 cgo 调用）在 overlay_layershell_linux.go，其他平台编进去的是空实现。
+//
+// 支持范围（已拍板）：带 wlr-layer-shell 协议的 Wayland 桌面——KDE Plasma、Sway、Hyprland、labwc 等。
+// GNOME（Mutter 不实现该协议）和 X11 会话不支持，界面里开关置灰，不做任何兜底。
+
+// 推给悬浮窗页面的事件：设置变了就重发一次完整设置。
+const eventOverlay = "overlay"
+
+func init() {
+	application.RegisterEvent[OverlayConfig](eventOverlay)
+}
+
+// OverlayConfig 是悬浮字幕的设置：开关、内容过滤，加一份通用字幕样式。
+// 持久化在前端 localStorage，和其他界面设置放在一起。
+type OverlayConfig struct {
+	Enabled      bool               `json:"enabled"`
+	IncludeSpeak bool               `json:"includeSpeak"` // 把「说出去」的字幕也显示上来
+	Style        captionstyle.Style `json:"style"`
+}
+
+// OverlaySupport 告诉界面当前桌面能不能用悬浮字幕；不能时 Reason 是给用户看的一句原因。
+type OverlaySupport struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason"`
+}
+
+// overlayState 是 VoxService 里悬浮窗相关的状态，单独一把锁：和流水线互不阻塞。
+type overlayState struct {
+	mu      sync.Mutex
+	cfg     OverlayConfig
+	support *OverlaySupport // 第一次查询后缓存（探测要做一次 Wayland 往返）
+	win     *application.WebviewWindow
+	force   bool                // 命令行 -overlay：第一次 SetOverlay 时强制打开（只影响本次运行，不写进保存的设置）
+	style   *captionstyle.Style // 命令行 -caption-style：第一次 SetOverlay 时用这份样式代替保存的样式（同上）
+}
+
+// OverlaySupport 返回当前桌面是否支持悬浮字幕。
+func (s *VoxService) OverlaySupport() OverlaySupport {
+	s.ov.mu.Lock()
+	defer s.ov.mu.Unlock()
+	return s.overlaySupportLocked()
+}
+
+func (s *VoxService) overlaySupportLocked() OverlaySupport {
+	if s.ov.support == nil {
+		var sup OverlaySupport
+		switch application.InvokeSyncWithResult(layerProbe) { // GDK 调用必须在 GTK 主线程
+		case layerOK:
+			sup = OverlaySupport{Supported: true}
+		case layerNotWayland:
+			sup.Reason = "当前是 X11 会话，悬浮字幕只支持带 wlr-layer-shell 的 Wayland 桌面（KDE Plasma、Sway、Hyprland 等）"
+		case layerNoProtocol:
+			if strings.Contains(strings.ToUpper(os.Getenv("XDG_CURRENT_DESKTOP")), "GNOME") {
+				sup.Reason = "GNOME 不提供 wlr-layer-shell 协议，悬浮字幕不可用（支持 KDE Plasma、Sway、Hyprland 等）"
+			} else {
+				sup.Reason = "当前桌面不支持 wlr-layer-shell 协议，悬浮字幕不可用（支持 KDE Plasma、Sway、Hyprland 等）"
+			}
+		default:
+			sup.Reason = "悬浮字幕目前只支持 Linux 上带 wlr-layer-shell 的 Wayland 桌面"
+		}
+		if !sup.Supported {
+			log.Printf("悬浮字幕不可用：%s", sup.Reason)
+		}
+		s.ov.support = &sup
+	}
+	return *s.ov.support
+}
+
+// DefaultCaptionStyle 返回默认字幕样式，界面「恢复默认」用。
+func (s *VoxService) DefaultCaptionStyle() captionstyle.Style { return captionstyle.Default() }
+
+// OverlayConfig 返回当前生效的设置，悬浮窗页面加载时用。
+func (s *VoxService) OverlayConfig() OverlayConfig {
+	s.ov.mu.Lock()
+	defer s.ov.mu.Unlock()
+	return s.ov.cfg
+}
+
+// SetOverlay 应用设置，返回实际生效的设置（样式经过校正；不支持时 Enabled 恒为 false）。
+// 主窗口每次加载都会把保存的设置推一次过来，之后每改一项推一次。
+func (s *VoxService) SetOverlay(cfg OverlayConfig) (OverlayConfig, error) {
+	s.ov.mu.Lock()
+	defer s.ov.mu.Unlock()
+	if s.ov.style != nil {
+		cfg.Style, s.ov.style = *s.ov.style, nil
+	}
+	cfg.Style = cfg.Style.Normalize() // 从没保存过样式时前端传零值，这里换成默认样式
+	if s.ov.force {
+		cfg.Enabled, s.ov.force = true, false
+	}
+	if cfg.Enabled && !s.overlaySupportLocked().Supported {
+		cfg.Enabled = false
+	}
+	s.ov.cfg = cfg
+	s.app.Event.Emit(eventOverlay, cfg) // 样式变化实时推给悬浮窗页面
+
+	if s.ov.win == nil {
+		if !cfg.Enabled {
+			return cfg, nil // 从没打开过就不建窗口
+		}
+		if err := s.createOverlayLocked(); err != nil {
+			s.ov.cfg.Enabled = false
+			return s.ov.cfg, err
+		}
+	}
+	if cfg.Enabled {
+		s.ov.win.Show()
+	} else {
+		s.ov.win.Hide() // 只是 unmap；再次打开时 gtk-layer-shell 会重新建 layer 表面
+	}
+	return s.ov.cfg, nil
+}
+
+// createOverlayLocked 建悬浮窗：先以隐藏状态建出 Wails 窗口，在 map 之前套上 layer-shell。
+func (s *VoxService) createOverlayLocked() error {
+	w := s.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "overlay",
+		Title:            "Vox 字幕",
+		Frameless:        true,
+		Hidden:           true, // 关键：先不 map，留出初始化 layer-shell 的时机
+		BackgroundType:   application.BackgroundTypeTransparent,
+		BackgroundColour: application.NewRGBA(0, 0, 0, 0),
+		URL:              "/#overlay",
+	})
+	// 应用已在运行时 NewWithOptions 会同步在 GTK 主线程上建好原生窗口，这里一定拿得到。
+	ptr := w.NativeWindow()
+	if ptr == nil {
+		w.Close()
+		return errors.New("悬浮窗创建失败")
+	}
+	var err error
+	application.InvokeSync(func() { err = layerAttach(ptr) })
+	if err != nil {
+		w.Close()
+		return err
+	}
+	s.ov.win = w
+	return nil
+}
+
+// closeOverlay 在主窗口关闭时调用。悬浮窗也是一个窗口：不关掉它，Wails 会认为还有窗口开着而不退出。
+func (s *VoxService) closeOverlay() {
+	s.ov.mu.Lock()
+	w := s.ov.win
+	s.ov.win = nil
+	s.ov.mu.Unlock()
+	if w != nil {
+		w.Close()
+	}
+}
