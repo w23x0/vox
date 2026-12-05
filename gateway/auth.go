@@ -154,9 +154,13 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 	})
 }
 
-// tokenOK 检查请求里的令牌。WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 另外接受 ?token=。
+// tokenOK 检查请求里的令牌。Anthropic SDK 默认把 API Key 放在 x-api-key 头里，所以也认它。
+// WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 另外接受 ?token=。
 func tokenOK(r *http.Request, want []byte) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok && r.Header.Get("X-Api-Key") != "" {
+		got, ok = r.Header.Get("X-Api-Key"), true
+	}
 	if !ok && r.URL.Path == "/v1/ws" {
 		got, ok = r.URL.Query().Get("token"), true
 	}

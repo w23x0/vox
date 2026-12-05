@@ -63,6 +63,7 @@ func (m *liveModel) Spec() contract.Spec {
 		Modes:    []contract.Mode{contract.Duplex},
 		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveInRate, Channels: 1},
 		AudioOut: &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveOutRate, Channels: 1},
+		Upstream: m.cfg.upstream(),
 	}
 }
 

@@ -65,6 +65,8 @@ func TestGuard(t *testing.T) {
 		{"no token", "GET", "/v1/models", nil, http.StatusUnauthorized},
 		{"wrong token", "GET", "/v1/models", map[string]string{"Authorization": "Bearer nope"}, http.StatusUnauthorized},
 		{"good token", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok}, http.StatusTeapot},
+		{"x-api-key", "POST", "/v1/messages", map[string]string{"X-Api-Key": tok}, http.StatusTeapot},
+		{"wrong x-api-key", "POST", "/v1/messages", map[string]string{"X-Api-Key": "nope"}, http.StatusUnauthorized},
 		{"query token on ws", "GET", "/v1/ws?token=" + tok, nil, http.StatusTeapot},
 		{"query token elsewhere", "GET", "/v1/models?token=" + tok, nil, http.StatusUnauthorized},
 		{"foreign origin", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok, "Origin": "https://evil.example"}, http.StatusForbidden},

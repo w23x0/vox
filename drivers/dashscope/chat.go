@@ -26,7 +26,7 @@ type chatModel struct {
 }
 
 func (m *chatModel) Spec() contract.Spec {
-	return contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream}}
+	return contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream}, Upstream: m.cfg.upstream()}
 }
 
 func (m *chatModel) Run(ctx context.Context, c contract.Call) error {

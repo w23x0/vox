@@ -27,7 +27,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 | 设置界面组件 | shadcn/ui（Base UI + Tailwind v4），React 19。 | |
 | Discord 语音 | **不用 Bot**（2026-03 起 DAVE 端到端加密强制，Bot 收音基本坏了）。走 Vencord 插件路线，外部插件形式。 | 见待做 P3。 |
 | 多轮对话建模 | 正确性不依赖状态，状态只用来提速：调用方默认送完整历史，一条消息一帧（`KindText` + 编码 `message`，JSON：role + 内容片段）；`Call.Thread` 是可选续接句柄，带句柄时只送新增消息，找不到时返回「请用完整历史重放」（HTTP 409）。句柄绑定租户与 profile。第一版不产生句柄。 | 照搬 Anthropic Message Threads 的思路；厂商自带续接时由 driver 转换；缓存只在中继场景有意义。 |
-| 本机网关鉴权 | 本机令牌（首次启动随机生成，存 `~/.config/vox/token`，权限 600），客户端用 `Authorization: Bearer` 发送（即 OpenAI 客户端里填的 API Key）；带 Origin 的浏览器请求只放行白名单，默认 `https://discord.com`（含 ptb / canary）。 | 令牌挡盗用；白名单让 Vencord 插件能读到响应。 |
+| 本机网关鉴权 | 本机令牌（首次启动随机生成，存 `~/.config/vox/token`，权限 600），客户端用 `Authorization: Bearer` 或 `x-api-key` 发送（即 OpenAI / Anthropic 客户端里填的 API Key）；带 Origin 的浏览器请求只放行白名单，默认 `https://discord.com`（含 ptb / canary）。 | 令牌挡盗用；白名单让 Vencord 插件能读到响应。 |
 | 部署形态 | 就四种：自用（本机）、第三方自部署、官方中继、浏览器客户端连中继（暂缓）。**官方中继和其余几种边界分明**：它在内核之上另外承载账号、额度、免费模型、TURN 兜底等内容，按独立产品看待，不是「内核开个中继开关」。 | 用户 2026-12-06 确认。 |
 | 桌面 App 不开对外接口 | OpenAI 兼容接口只在内核程序 `cmd/vox` 上提供，App 不内置开关；验证靠沙盒和直接调接口自测。 | 用户没有这个使用场景。 |
 | 阿里云实时协议基准 | 以官方 Python SDK `dashscope/dashscope-sdk-python` 源码为准并跟踪提交；当前对照 v2.1.5。 | 官方文档常滞后于 SDK。 |
@@ -57,6 +57,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 - **CI**（`.github/workflows/ci.yml`）：内核 + Linux 桌面 App 的构建 / vet / test，push 到 main 和 PR 时跑。
 - **OpenAI 兼容接口 + 本机鉴权**（分支 feat/compat-chat-completions，已合并）：`/v1/chat/completions`（含 SSE、include_usage）+ `/v1/models`；`model` = Vox profile 名。阿里云 + 官方 openai Python SDK 实测。顺手修了错误帧 seq（输出序号从 1 起，0 = 未编号）和空输入 400。
+- **兼容接口（续）+ 目录接入 `/v1/models`**（分支 feat/compat-more）：`openaigw` 改名 `gateway/compatgw`，三种格式共用一条「请求 → 契约 Call → 响应」通路（`compat.go`），各格式只写解析和写回。`/v1/responses`（含流式事件；`previous_response_id` → `Call.Thread` → 409「请用完整历史重放」，`store` 一律回 false）、`/v1/messages`（Anthropic，含 SSE；令牌认 Bearer 和 `x-api-key`）。会改变语义的参数（tools、多候选、logprobs、图片、thinking/reasoning、json_schema 输出……）一律 400，Chat Completions 也补上了这层拦截。`/v1/models` 按 profile 的 `Spec.Upstream`（新增契约字段，dashscope 按地域填 `alibaba-cn/…` / `alibaba/…`）查目录，附上下文、最大输出、模态、价格（含分档）、发布日期、状态。官方 openai / anthropic Python SDK 实测：鉴权失败、不支持参数、previous_response_id、未知模型、`/v1/models` 全过；**成功路径因阿里云账号欠费（Arrearage）未能真测**，只用 echo 验证了两个 SDK 能解析非流式和流式事件结构。
 - **音频稳定性**（分支 fix/audio-robustness，已合并）：单实例锁（Wails SingleInstance）+ 虚拟设备按主人清理；PipeWire 断线自动重连并重建设备与采集，中断时流水线显示「音频服务中断，正在恢复」，30 秒未恢复就报错停止；修了重启后流被接错设备的时序问题。在私有 PipeWire 沙盒真测（`VOX_AUDIO_SANDBOX=1` 才跑，`-p 1` 串行）。
 - **模型目录**（`catalog/`）：models.dev + LiteLLM 合并成 230KB 嵌入快照（18 家 588 个模型），叠 50 条按阿里云官方计价页核对过的实时模型补充表（2026-12-06）；`go generate` 重新生成。价格按计价项分开（token / 字符 / 秒 / 会话时长 / 张 / 次），`CostUsage` 遇到未定价的计价项报错而不是记 0。尚未接入 `/v1/models` 和计费钩子。
 - **字幕录制 + 观看平台**（分支 feat/caption-ux-platform，已合并）：字幕快照正式格式 `app/captionfeed`（jsonl：首行头 + 每行 `{t, stream, id, role, ref?, text, final}`，不含显示信息）；`voxpipe -file` 把音频文件直接喂给 driver 录制，App 加开发参数 `-record`；`app/view.sh` 起本地回放页（只听 127.0.0.1），9 个第一轮变体并排同步播放，打分存 `app/recordings/ratings/round-1.json`。样例 `app/recordings/samples/game-night`（qwen3.8，87 秒两路）。
@@ -78,9 +79,9 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 3. **KDE 悬浮窗真实画面确认**：沙盒 KWin 不给截图，只能由用户在自己桌面上开一次 App 看一眼（我们不在真实桌面上测试）。
 
 ### P1 —— 杠杆最大：让现有生态直接接入内核
-4. **对外兼容接口（续）**：Chat Completions 已完成；接着 OpenAI Responses → Anthropic Messages → OpenAI Realtime 格式的 WebSocket。
+4. **对外兼容接口（续）**：Chat Completions、Responses、Anthropic Messages 已完成（后两者成功路径待阿里云续费后真测）；接着 OpenAI Realtime 格式的 WebSocket。
 5. ~~本机最小鉴权~~（已完成，见「已完成」）。
-6. **模型目录接入**：目录已建；接到 `/v1/models`（带能力和价格）和计费钩子（`contract.Usage` 要扩出按秒 / 按字符的用量）。
+6. **模型目录接入**：`/v1/models` 已接；还差计费钩子（`contract.Usage` 要扩出按秒 / 按字符的用量）。
 7. **VRChat OSC、OBS 字幕页**：都内置、代码量小，读 `app/captionfeed` 的字幕快照格式。OBS 浏览器源页面需要一条本地 HTTP/WS 推字幕的通道。
 
 8. **字幕显示体验**（用户确认必须做：不管接什么插件，最后都是给人看的）。优先于渲染器选型。
@@ -134,7 +135,10 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 - 阿里云约 60 秒没有语义结果就断开，靠退避重连兜底；长时间运行未验证。
 - 3.5 模型（指定源语言时用）免费额度已用完。
-- 上游返回 4xx 仍映射成 502；兼容接口的 finish_reason 一律是 stop（driver 拿不到上游真实原因）；流式输出到一半出错的路径没实测到。
+- 上游返回 4xx 仍映射成 502（如阿里云欠费 Arrearage 是上游 400，客户端看到 502）；兼容接口的 finish_reason / stop_reason / status 一律是「正常结束」（driver 拿不到上游真实原因，被 max_tokens 截断也报 stop / end_turn / completed）；流式输出到一半出错的路径没实测到。
+- 阿里云账号欠费（2026-12-06 发现，所有文本调用回 Arrearage），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
+- 兼容接口只传文本：`/v1/models` 列出的 input_modalities 是上游模型的能力，带图片的请求目前回 400。
+- Anthropic 格式的 `/v1/models`、`/v1/messages/count_tokens` 没做；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。
 - 单实例锁只编译过，没在带窗口的 App 上实际验证。两个 Vox 进程（App + voxpipe）同时首次建虚拟麦克风，极小概率各建一份。
 - App 的 `-record` 只编译过没实跑；App 录制不带音频。
 - qwen3.8 livetranslate 只追加、从不改写已出的字，所以「改口过渡」这个显示维度在样例上看不出差别；能改写的老模型已下线。
