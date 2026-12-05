@@ -1,0 +1,33 @@
+# wails3 内置了 Task 运行器：`wails3 build` 执行这里的 build，`wails3 task run` 执行 run。
+# 比模板精简得多——只保留 Linux 桌面构建需要的三步：生成绑定 → 构建前端 → 编译 Go。
+version: '3'
+
+vars:
+  # Wails 3.1 在 Linux 上默认用 GTK4 + WebKitGTK 6.0；这台机器装的是 GTK3 + WebKit2GTK 4.1，所以加 gtk3 标签。
+  TAGS: gtk3
+
+tasks:
+  bindings:
+    desc: 由 Go 服务生成前端 TS 绑定（frontend/bindings）
+    cmds:
+      - wails3 generate bindings -ts -i -f '-tags {{.TAGS}}'
+
+  frontend:
+    desc: 构建前端到 frontend/dist（会被 go:embed 编进二进制）
+    deps: [bindings]
+    dir: frontend
+    cmds:
+      - npm install --no-audit --no-fund
+      - npm run build
+
+  build:
+    desc: 编译桌面 App 到 bin/vox-app
+    deps: [frontend]
+    cmds:
+      - go build -tags {{.TAGS}},production -trimpath -ldflags="-w -s" -o bin/vox-app .
+
+  run:
+    desc: 构建并启动
+    deps: [build]
+    cmds:
+      - ./bin/vox-app

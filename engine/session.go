@@ -128,6 +128,14 @@ func (s *Session) ID() string { return s.info.ID }
 // Info 返回会话描述。
 func (s *Session) Info() SessionInfo { return s.info }
 
+// Spec 返回会话所用模型的能力声明；模型未声明时 ok 为 false。
+func (s *Session) Spec() (spec contract.Spec, ok bool) {
+	if p := specOf(s.model); p != nil {
+		return *p, true
+	}
+	return contract.Spec{}, false
+}
+
 // Context 返回会话 ctx（会话结束后被取消）。
 func (s *Session) Context() context.Context { return s.ctx }
 

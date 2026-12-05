@@ -14,3 +14,9 @@ coverage.*
 .idea/
 .vscode/
 .DS_Store
+
+# 桌面 App 构建产物（绑定和前端都由 `wails3 build` 生成）
+/app/bin/
+/app/frontend/node_modules/
+/app/frontend/dist/
+/app/frontend/bindings/

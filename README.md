@@ -19,13 +19,19 @@ queue/              单个接收方的有界帧队列：Reliable（满则阻塞�
 hub/                一对多分发：一个来源 → N 个订阅者，各自队列与策略，按 Kind 过滤
 engine/             租户与会话生命周期：context 级联取消、超时、会话上限、用量/延迟钩子
 drivers/echo/       回环 driver，冒烟验证整条链路用
-drivers/dashscope/  阿里云百炼 OpenAI 兼容接口：文本 Unary + SSE 流式
+drivers/dashscope/  阿里云百炼：OpenAI 兼容文本（Unary + SSE），以及实时音视频翻译（livetranslate，WebSocket Duplex）
 gateway/            网关共用的线上格式（JSON 帧、二进制帧头）与租户解析
 gateway/httpgw/     HTTP：控制面 + /v1/unary + /v1/stream（SSE）
 gateway/wsgw/       WebSocket：二进制音频帧 + JSON 控制帧，支持旁听已有会话
 gateway/rtcgw/      WebRTC（Pion v4）：HTTP offer/answer 信令，Opus RTP 原样进出，DataChannel 走控制
 cmd/vox/            可执行入口
 cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
+
+app/                桌面 App（独立 Go 模块，内核以库的形式进程内嵌入；Wails v3 + React）
+app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
+app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
+app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用
+app/frontend/       界面（React + TypeScript + Vite）
 ```
 
 ## 如何运行
@@ -51,3 +57,49 @@ go test ./...
 多租户：`./bin/vox -config tenants.json`，格式为
 `{"tenants":[{"id":"a","max_sessions":100,"profiles":{"qwen":{"driver":"dashscope","config":{"model":"qwen-plus"}}}}]}`，
 请求用 `X-Vox-Tenant` 头选择租户（骨架阶段尚无鉴权）。
+
+`VOX_ALIYUN_ENDPOINT` 可覆盖百炼地域根地址（只写协议和主机，如 `https://dashscope-intl.aliyuncs.com`），
+HTTP 与 WebSocket 路径由 driver 自己拼。
+
+## 如何运行桌面 App（Linux）
+
+依赖：Go 1.27+、Node/npm、gcc、`libgtk-3-dev` 与 `libwebkit2gtk-4.1-dev`、PipeWire（带 pipewire-pulse）或 PulseAudio，
+以及 Wails CLI：
+
+```sh
+go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+```
+
+构建与启动（在 `app/` 下）：
+
+```sh
+cd app
+wails3 build                  # 生成 TS 绑定 → 构建前端 → 编译，产物 bin/vox-app
+./run.sh                      # 启动；缺图形会话变量时自动补上，并读取 ../.env
+```
+
+Wails 3.1 在 Linux 默认用 GTK4 + WebKitGTK 6.0；`Taskfile.yml` 里固定加了 `gtk3` 标签，对应上面装的 GTK3 依赖。
+`app/` 是单独的 Go 模块（`replace` 指向仓库根），在仓库根 `go build ./...` 只编内核，不需要 GTK。
+在 `app/` 里跑 `go vet -tags gtk3 ./...` 之前需要先 `wails3 build` 一次（`frontend/dist` 要存在才能 embed）。
+
+API Key：界面里填写后存进系统钥匙串（Secret Service，KDE 上是 KWallet，GNOME 上是 GNOME Keyring）。
+开发时也可以不填，`run.sh` 会从仓库根 `.env` 读。
+
+两条流水线：
+
+- **听进来**：选一个正在出声的程序（比如浏览器），只抓它自己的声音，译音播到系统默认输出设备，字幕显示在窗口里。
+- **说出去**：麦克风 → 译音输出到「Vox 虚拟麦克风」。第一次开始时会建好这个设备，App 退出时删除；
+  在 Discord 等软件里把输入设备选成它即可。
+
+源语言选「自动识别」用 `qwen3.8-livetranslate-flash-realtime`；指定源语言时只能用 `qwen3.5-livetranslate-flash-realtime`
+（3.8 不支持指定源语种）。
+
+不开界面排查（同一套流水线代码）：
+
+```sh
+cd app && go build -o bin/ ./cmd/voxpipe
+set -a; . ../.env; set +a
+./bin/voxpipe -list                          # 正在出声的程序与麦克风
+./bin/voxpipe -listen firefox -to zh         # 听进来
+./bin/voxpipe -speak -to en                  # 说出去（默认麦克风 → 虚拟麦克风）
+```

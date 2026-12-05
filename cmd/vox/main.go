@@ -1,6 +1,6 @@
 // Command vox 启动 Vox 内核，挂上 HTTP / WebSocket / WebRTC 三个入口。
 //
-//	vox -addr :8080                   # 默认单租户 "local"：echo，以及（有密钥时）qwen
+//	vox -addr :8080                   # 默认单租户 "local"：echo，以及（有密钥时）qwen、livetranslate
 //	vox -config tenants.json          # 多租户：{"tenants":[{"id":"…","profiles":{…}}]}
 package main
 
@@ -108,6 +108,7 @@ func loadTenants(path string) ([]engine.TenantConfig, error) {
 	local := engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{"echo": {Driver: "echo"}}}
 	if os.Getenv("DASHSCOPE_API_KEY") != "" {
 		local.Profiles["qwen"] = engine.Profile{Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen-flash"}`)}
+		local.Profiles["livetranslate"] = engine.Profile{Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen3.8-livetranslate-flash-realtime"}`)}
 	}
 	return []engine.TenantConfig{local}, nil
 }

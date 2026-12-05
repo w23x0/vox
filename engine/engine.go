@@ -138,15 +138,16 @@ func (t *Tenant) ID() string { return t.id }
 
 // ProfileInfo 是对外展示的 profile 摘要（不含配置，配置里可能有敏感项）。
 type ProfileInfo struct {
-	Name   string `json:"name"`
-	Driver string `json:"driver"`
+	Name   string         `json:"name"`
+	Driver string         `json:"driver"`
+	Spec   *contract.Spec `json:"spec,omitempty"` // 模型未声明能力时为 nil
 }
 
 // Profiles 列出租户可用的 profile。
 func (t *Tenant) Profiles() []ProfileInfo {
 	out := make([]ProfileInfo, 0, len(t.models))
 	for n, m := range t.models {
-		out = append(out, ProfileInfo{Name: n, Driver: m.driver})
+		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -178,6 +179,14 @@ func (t *Tenant) Close() {
 	t.e.mu.Lock()
 	delete(t.e.tenants, t.id)
 	t.e.mu.Unlock()
+}
+
+func specOf(m contract.Model) *contract.Spec {
+	if d, ok := m.(contract.Describer); ok {
+		s := d.Spec()
+		return &s
+	}
+	return nil
 }
 
 func newID() string {

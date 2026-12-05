@@ -41,6 +41,8 @@ const (
 	CodecText  = "text"  // UTF-8
 	CodecPNG   = "png"
 	CodecJSON  = "json"
+	// CodecCaption：KindText 帧，Data 是 Caption 的 JSON。
+	CodecCaption = "caption"
 )
 
 // 控制帧名。控制帧没有"编码"可言，所以 Codec 字段在控制帧里承载控制名，
@@ -50,6 +52,9 @@ const (
 	CtlInterrupt = "interrupt"
 	// CtlError：内核 → 订阅者，会话因错误结束，Data 是错误文本。
 	CtlError = "error"
+	// CtlReady：模型 → 订阅者，上游连接已就绪（会话配置已被厂商确认）。
+	// 只对需要握手的 Duplex 模型有意义；调用方可据此把状态从"连接中"切到"运行中"。
+	CtlReady = "ready"
 )
 
 // Frame 是内核里流动的唯一数据单元。

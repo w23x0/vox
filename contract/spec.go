@@ -1,0 +1,41 @@
+package contract
+
+// AudioFormat 描述一路 PCM/编码音频的格式。Frame.Codec 只说"是什么编码"，
+// 采样率和声道数不随每帧携带，而是由模型在 Spec 里一次性声明——这和 SDP 里
+// "编码名 + 时钟频率"分开协商是同一个思路，省得每 20ms 一帧都重复同样的元数据。
+type AudioFormat struct {
+	Codec    string `json:"codec"`
+	Rate     int    `json:"rate"`
+	Channels int    `json:"channels"`
+}
+
+// Spec 是模型对自身能力的声明：支持哪些交互形态、要什么样的输入音频、给出什么样的输出音频。
+// 调用方据此准备采集参数、选择播放格式，而不是把"阿里云要 16k、出 24k"硬编码在应用里。
+type Spec struct {
+	Modes    []Mode       `json:"modes"`
+	AudioIn  *AudioFormat `json:"audio_in,omitempty"`  // nil = 不收音频
+	AudioOut *AudioFormat `json:"audio_out,omitempty"` // nil = 不出音频
+}
+
+// Describer 是 Model 的可选接口。没实现的模型被视为"能力未声明"，调用方只能按约定使用。
+// 做成可选而不是塞进 Model，是为了不强迫每个 driver（比如 echo）都写一份声明。
+type Describer interface {
+	Spec() Spec
+}
+
+// Caption 是实时字幕的一条快照，放在 KindText 帧里（Codec = CodecCaption，Data = JSON）。
+//
+// 语音类模型（识别、翻译、全模态对话）都会对"同一句话"反复修正，所以这里传快照而不是增量：
+// 同一 ID 的后一条完整覆盖前一条，接收方无需关心厂商是 delta 累加还是 text+stash 改写。
+type Caption struct {
+	Role  string `json:"role"`          // CaptionSource 原文 / CaptionTarget 译文或回答
+	ID    string `json:"id"`            // 同一句话的所有快照共享 ID
+	Ref   string `json:"ref,omitempty"` // 译文所对应原文句子的 ID，用于把两行并排展示
+	Text  string `json:"text"`          // 这句话到目前为止的完整文本
+	Final bool   `json:"final"`         // true 后不会再有同 ID 的快照
+}
+
+const (
+	CaptionSource = "source"
+	CaptionTarget = "target"
+)
