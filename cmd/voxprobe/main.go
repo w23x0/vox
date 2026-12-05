@@ -1,0 +1,323 @@
+// Command voxprobe 是手工冒烟工具：对着运行中的 vox 跑 echo 回环，打印收发统计。
+//
+//	voxprobe -addr 127.0.0.1:8080 ws    # WebSocket 拥有者 + 一个旁听者
+//	voxprobe -addr 127.0.0.1:8080 rtc   # WebRTC：RTP 音频 + DataChannel 文本
+//
+// 音频载荷是任意字节、标成 opus——内核不解码，正好验证它确实原样透传。
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+
+	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/gateway"
+)
+
+const nAudio = 100
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:8080", "vox 地址")
+	flag.Parse()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var err error
+	switch flag.Arg(0) {
+	case "ws":
+		err = probeWS(ctx, *addr)
+	case "rtc":
+		err = probeRTC(ctx, *addr)
+	default:
+		err = fmt.Errorf("usage: voxprobe [-addr host:port] ws|rtc")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL:", err)
+		os.Exit(1)
+	}
+	if n, err := liveSessions(*addr); err == nil {
+		fmt.Printf("server live sessions after probe: %d\n", n)
+	}
+}
+
+func payload(i int) []byte { return fmt.Appendf(nil, "opus-%03d", i) }
+
+// tally 统计收到的帧，并检查音频是否按序、原样回来。
+type tally struct {
+	mu               sync.Mutex
+	audio, text, ctl int
+	audioInOrder     bool
+	texts, controls  []string
+	firstBad         string
+}
+
+func newTally() *tally { return &tally{audioInOrder: true} }
+
+func (t *tally) add(f contract.Frame) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch f.Kind {
+	case contract.KindAudio:
+		if !bytes.Equal(f.Data, payload(t.audio)) && t.audioInOrder {
+			t.audioInOrder = false
+			t.firstBad = fmt.Sprintf("audio #%d seq=%d data=%q", t.audio, f.Seq, f.Data)
+		}
+		t.audio++
+	case contract.KindText:
+		t.text++
+		t.texts = append(t.texts, string(f.Data))
+	case contract.KindControl:
+		t.ctl++
+		t.controls = append(t.controls, f.Codec)
+	}
+}
+
+func (t *tally) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s := fmt.Sprintf("audio=%d (in order & identical: %v) text=%d %q control=%d %q", t.audio, t.audioInOrder, t.text, t.texts, t.ctl, t.controls)
+	if t.firstBad != "" {
+		s += " first mismatch: " + t.firstBad
+	}
+	return s
+}
+
+// ---------- WebSocket ----------
+
+func probeWS(ctx context.Context, addr string) error {
+	owner, _, err := websocket.Dial(ctx, "ws://"+addr+"/v1/ws?profile=echo&mode=duplex", nil)
+	if err != nil {
+		return err
+	}
+	defer owner.CloseNow()
+	id, err := readSessionID(ctx, owner)
+	if err != nil {
+		return err
+	}
+	fmt.Println("ws owner session:", id)
+
+	listener, _, err := websocket.Dial(ctx, "ws://"+addr+"/v1/ws?attach="+id, nil)
+	if err != nil {
+		return err
+	}
+	defer listener.CloseNow()
+	if _, err := readSessionID(ctx, listener); err != nil { // 收到 session 帧 = 已订阅
+		return err
+	}
+
+	ownerT, listenT := newTally(), newTally()
+	var wg sync.WaitGroup
+	for _, x := range []struct {
+		c *websocket.Conn
+		t *tally
+	}{{owner, ownerT}, {listener, listenT}} {
+		wg.Go(func() { readWS(ctx, x.c, x.t) })
+	}
+
+	// 按真实节奏每 20ms 发一帧。不节流地狂发会触发 Realtime 队列丢旧帧（这是设计行为，
+	// 接收端能从 Seq 跳号看到），那样就验证不了"原样回环"了。
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for i := range nAudio {
+		<-tick.C
+		f := contract.Frame{Kind: contract.KindAudio, Seq: uint64(i), TS: int64(i) * 20000, Codec: contract.CodecOpus, Data: payload(i)}
+		if err := owner.Write(ctx, websocket.MessageBinary, gateway.EncodeBinary(f)); err != nil {
+			return err
+		}
+	}
+	for i, s := range []string{"你好", "hello", "第三句"} {
+		f := contract.Text(s)
+		f.Seq = uint64(i)
+		if err := writeJSON(ctx, owner, f); err != nil {
+			return err
+		}
+	}
+	if err := writeJSON(ctx, owner, contract.Control(contract.CtlInterrupt, nil)); err != nil {
+		return err
+	}
+	if err := writeJSON(ctx, owner, contract.Control(gateway.CtlEnd, nil)); err != nil {
+		return err
+	}
+	wg.Wait() // 输入结束 → echo 返回 → 会话结束 → 服务端关闭两条连接
+	fmt.Println("ws owner   :", ownerT)
+	fmt.Println("ws listener:", listenT)
+	return nil
+}
+
+func readSessionID(ctx context.Context, c *websocket.Conn) (string, error) {
+	_, b, err := c.Read(ctx)
+	if err != nil {
+		return "", err
+	}
+	var j gateway.JSONFrame
+	if err := json.Unmarshal(b, &j); err != nil || j.Codec != gateway.CtlSession {
+		return "", fmt.Errorf("expected session frame, got %s", b)
+	}
+	return j.Text, nil
+}
+
+func readWS(ctx context.Context, c *websocket.Conn, t *tally) {
+	for {
+		typ, b, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		var f contract.Frame
+		if typ == websocket.MessageBinary {
+			f, err = gateway.DecodeBinary(b)
+		} else {
+			var j gateway.JSONFrame
+			if err = json.Unmarshal(b, &j); err == nil {
+				f, err = j.Frame()
+			}
+		}
+		if err == nil {
+			t.add(f)
+		}
+	}
+}
+
+func writeJSON(ctx context.Context, c *websocket.Conn, f contract.Frame) error {
+	b, _ := json.Marshal(gateway.ToJSON(f))
+	return c.Write(ctx, websocket.MessageText, b)
+}
+
+// ---------- WebRTC ----------
+
+func probeRTC(ctx context.Context, addr string) error {
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return err
+	}
+	defer pc.Close()
+
+	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "mic", "probe")
+	if err != nil {
+		return err
+	}
+	if _, err := pc.AddTrack(track); err != nil {
+		return err
+	}
+	dc, err := pc.CreateDataChannel("control", nil)
+	if err != nil {
+		return err
+	}
+
+	t := newTally()
+	var lastSeq uint16
+	var rtpGaps int
+	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		first := true
+		for {
+			pkt, _, err := tr.ReadRTP()
+			if err != nil {
+				return
+			}
+			if !first && pkt.SequenceNumber != lastSeq+1 {
+				rtpGaps++
+			}
+			lastSeq, first = pkt.SequenceNumber, false
+			t.add(contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecOpus, Data: pkt.Payload})
+		}
+	})
+	dcOpen := make(chan struct{})
+	dc.OnOpen(func() { close(dcOpen) })
+	dc.OnMessage(func(m webrtc.DataChannelMessage) {
+		var j gateway.JSONFrame
+		if json.Unmarshal(m.Data, &j) == nil {
+			if f, err := j.Frame(); err == nil {
+				t.add(f)
+			}
+		}
+	})
+	connected := make(chan struct{})
+	var once sync.Once
+	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
+		if s == webrtc.PeerConnectionStateConnected {
+			once.Do(func() { close(connected) })
+		}
+	})
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		return err
+	}
+	gathered := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(offer); err != nil {
+		return err
+	}
+	<-gathered
+	body, _ := json.Marshal(pc.LocalDescription())
+	resp, err := http.Post("http://"+addr+"/v1/rtc/offer?profile=echo", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("offer: HTTP %d: %s", resp.StatusCode, b)
+	}
+	fmt.Println("rtc session:", resp.Header.Get("X-Vox-Session"))
+	var answer webrtc.SessionDescription
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		return err
+	}
+	if err := pc.SetRemoteDescription(answer); err != nil {
+		return err
+	}
+
+	for _, ch := range []chan struct{}{connected, dcOpen} {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return fmt.Errorf("connect: %w (state=%s)", ctx.Err(), pc.ConnectionState())
+		}
+	}
+	fmt.Println("rtc connected, data channel open")
+
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for i := range nAudio {
+		<-tick.C
+		if err := track.WriteSample(media.Sample{Data: payload(i), Duration: 20 * time.Millisecond}); err != nil {
+			return err
+		}
+		if i == nAudio/2 {
+			for _, s := range []string{"你好", "hello"} {
+				b, _ := json.Marshal(gateway.ToJSON(contract.Text(s)))
+				if err := dc.SendText(string(b)); err != nil {
+					return err
+				}
+			}
+			b, _ := json.Marshal(gateway.ToJSON(contract.Control(contract.CtlInterrupt, nil)))
+			_ = dc.SendText(string(b))
+		}
+	}
+	time.Sleep(500 * time.Millisecond) // 等最后几帧回来
+	fmt.Println("rtc recv:", t, "rtp seq gaps:", rtpGaps)
+	_ = pc.Close() // 客户端挂断 → 服务端 PeerConnection 状态变化 → 会话取消
+	time.Sleep(500 * time.Millisecond)
+	return nil
+}
+
+func liveSessions(addr string) (int, error) {
+	resp, err := http.Get("http://" + addr + "/v1/sessions")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var list []json.RawMessage
+	err = json.NewDecoder(resp.Body).Decode(&list)
+	return len(list), err
+}

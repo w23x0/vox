@@ -1,0 +1,187 @@
+// Package engine 管理租户与会话的生命周期：创建、取消、超时、用量/延迟钩子。
+//
+// 没有全局单例：一切运行时状态挂在 Engine → Tenant → Session 这棵树上，
+// context 也沿这棵树派生，取消任何一层都会级联到下面所有会话和上游连接。
+// 本机模式只是"只有一个租户"的特例。
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+
+	"github.com/w23x0/Vox/contract"
+)
+
+var (
+	ErrUnknownTenant   = errors.New("engine: unknown tenant")
+	ErrUnknownProfile  = errors.New("engine: unknown profile")
+	ErrTooManySessions = errors.New("engine: tenant session limit reached")
+)
+
+// Profile = driver 名 + 透传给 driver 的 JSON 配置。
+type Profile struct {
+	Driver string          `json:"driver"`
+	Config json.RawMessage `json:"config,omitempty"`
+}
+
+// TenantConfig 描述一个租户。
+type TenantConfig struct {
+	ID          string             `json:"id"`
+	Profiles    map[string]Profile `json:"profiles"`
+	MaxSessions int                `json:"max_sessions,omitempty"` // 0 = 不限
+}
+
+// Engine 是内核实例。一个进程里可以有多个（测试、嵌入时很方便），彼此完全隔离。
+type Engine struct {
+	hooks  Hooks
+	ctx    context.Context // 所有租户 ctx 的根；Close 取消它即可关停一切
+	cancel context.CancelFunc
+
+	mu       sync.RWMutex
+	tenants  map[string]*Tenant
+	sessions sync.WaitGroup // 所有存活会话；Shutdown 用它等收尾完成
+}
+
+// New 创建引擎。hooks 为 nil 时使用 NopHooks。
+func New(hooks Hooks) *Engine {
+	if hooks == nil {
+		hooks = NopHooks{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Engine{hooks: hooks, ctx: ctx, cancel: cancel, tenants: map[string]*Tenant{}}
+}
+
+// AddTenant 按配置创建租户，并立即用各 driver 打开所有 profile（配置错误在启动时暴露）。
+func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
+	if cfg.ID == "" {
+		return nil, errors.New("engine: tenant id is empty")
+	}
+	models := make(map[string]boundModel, len(cfg.Profiles))
+	for name, p := range cfg.Profiles {
+		d, ok := contract.Lookup(p.Driver)
+		if !ok {
+			return nil, fmt.Errorf("engine: profile %q: driver %q not compiled in (have %v)", name, p.Driver, contract.Drivers())
+		}
+		m, err := d.Open(p.Config)
+		if err != nil {
+			return nil, fmt.Errorf("engine: profile %q: %w", name, err)
+		}
+		models[name] = boundModel{driver: p.Driver, model: m}
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, dup := e.tenants[cfg.ID]; dup {
+		return nil, fmt.Errorf("engine: tenant %q already exists", cfg.ID)
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	t := &Tenant{
+		id: cfg.ID, e: e, ctx: ctx, cancel: cancel,
+		models: models, max: cfg.MaxSessions,
+		sessions: map[string]*Session{},
+	}
+	e.tenants[cfg.ID] = t
+	return t, nil
+}
+
+// Tenant 按 ID 查租户。
+func (e *Engine) Tenant(id string) (*Tenant, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	t, ok := e.tenants[id]
+	return t, ok
+}
+
+// Shutdown 关停引擎：取消根 ctx，所有租户、会话、上游连接随之级联关闭，
+// 然后等所有会话收尾完毕，或 ctx 到期（某个 driver 不理会取消时）。
+func (e *Engine) Shutdown(ctx context.Context) error {
+	e.cancel()
+	done := make(chan struct{})
+	go func() {
+		e.sessions.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type boundModel struct {
+	driver string
+	model  contract.Model
+}
+
+// Tenant 是一个租户：自己的 profile 集合、会话表和会话上限。
+type Tenant struct {
+	id     string
+	e      *Engine
+	ctx    context.Context
+	cancel context.CancelFunc
+	models map[string]boundModel // 创建后只读，无需加锁
+	max    int
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+}
+
+// ID 返回租户 ID。
+func (t *Tenant) ID() string { return t.id }
+
+// ProfileInfo 是对外展示的 profile 摘要（不含配置，配置里可能有敏感项）。
+type ProfileInfo struct {
+	Name   string `json:"name"`
+	Driver string `json:"driver"`
+}
+
+// Profiles 列出租户可用的 profile。
+func (t *Tenant) Profiles() []ProfileInfo {
+	out := make([]ProfileInfo, 0, len(t.models))
+	for n, m := range t.models {
+		out = append(out, ProfileInfo{Name: n, Driver: m.driver})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Session 按 ID 查会话。
+func (t *Tenant) Session(id string) (*Session, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s, ok := t.sessions[id]
+	return s, ok
+}
+
+// Sessions 列出当前会话。
+func (t *Tenant) Sessions() []SessionInfo {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]SessionInfo, 0, len(t.sessions))
+	for _, s := range t.sessions {
+		out = append(out, s.info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Started.Before(out[j].Started) })
+	return out
+}
+
+// Close 关停租户：它的所有会话被取消，并从引擎中移除。
+func (t *Tenant) Close() {
+	t.cancel()
+	t.e.mu.Lock()
+	delete(t.e.tenants, t.id)
+	t.e.mu.Unlock()
+}
+
+func newID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
