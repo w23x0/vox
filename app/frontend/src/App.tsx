@@ -7,6 +7,7 @@ import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/mo
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Caption, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
+import type { Config as VRChatConfig } from "../bindings/github.com/w23x0/Vox/app/vrchat/models";
 import * as AppEvents from "../bindings/events";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Choice } from "@/components/choice";
 import OverlaySettings from "./OverlaySettings";
+import VRChatSettings from "./VRChatSettings";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -55,6 +57,7 @@ type Settings = {
   program: string;
   mic: string;
   overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
+  vrchat?: VRChatConfig; // 同上；从没存过时取 Go 的默认设置
 };
 const defaults: Settings = {
   listenSrc: "auto",
@@ -98,6 +101,7 @@ export default function App() {
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
   const overlay = useOverlay(settings.overlay, (o) => update({ overlay: o }));
+  const vrchat = useVRChat(settings.vrchat, (v) => update({ vrchat: v }));
 
   useEffect(() => {
     VoxService.Options().then(setOptions);
@@ -129,6 +133,7 @@ export default function App() {
         <TabsList>
           <TabsTrigger value="translate">翻译</TabsTrigger>
           <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
+          <TabsTrigger value="vrchat">VRChat</TabsTrigger>
         </TabsList>
         <TabsContent value="translate" className="grid min-h-0 grid-cols-2 gap-3">
           <Panel
@@ -165,6 +170,9 @@ export default function App() {
         <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
           <OverlaySettings {...overlay} />
         </TabsContent>
+        <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
+          <VRChatSettings {...vrchat} />
+        </TabsContent>
       </Tabs>
     </div>
   );
@@ -198,6 +206,37 @@ function useOverlay(saved: SavedOverlay, onSaved: (c: SavedOverlay) => void) {
     push(next);
   };
   return { support, cfg, error, change };
+}
+
+// VRChat 聊天框输出：和悬浮字幕一样，启动时就把保存的设置推给 Go，之后每改一项推一次并保存。
+// Go 补齐地址/端口后返回实际生效的设置；地址无效时返回错误，输出保持关闭。
+function useVRChat(saved: VRChatConfig | undefined, onSaved: (c: VRChatConfig) => void) {
+  const [cfg, setCfg] = useState<VRChatConfig | null>(null);
+  const [error, setError] = useState("");
+
+  const push = useCallback(
+    (next: VRChatConfig) =>
+      VoxService.SetVRChat(next)
+        .then(setCfg)
+        .catch((e) => {
+          setCfg({ ...next, enabled: false });
+          setError(errMsg(e));
+        }),
+    [],
+  );
+
+  useEffect(() => {
+    if (saved) push(saved);
+    else VoxService.DefaultVRChatConfig().then(push);
+  }, []);
+
+  const change = (next: VRChatConfig) => {
+    setError("");
+    setCfg(next);
+    onSaved(next);
+    push(next);
+  };
+  return { cfg, error, change };
 }
 
 function KeyBar({ status, onSaved }: { status: KeyStatus; onSaved: (k: KeyStatus) => void }) {

@@ -41,7 +41,8 @@ type VoxService struct {
 	keySource string
 	running   map[pipeline.Kind]*pipeline.Pipeline
 
-	ov overlayState // 悬浮字幕窗（overlay.go）
+	ov  overlayState // 悬浮字幕窗（overlay.go）
+	vrc vrchatState  // VRChat 聊天框输出（vrchat.go）
 
 	rec *captionfeed.Recorder // 命令行 -record：录字幕快照（开发用），nil = 不录
 }
@@ -66,6 +67,7 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 
 // ServiceShutdown 在退出时调用（关窗口、Ctrl+C、SIGTERM 都会走到）：停流水线、关内核、卸载虚拟麦克风。
 func (s *VoxService) ServiceShutdown() error {
+	defer s.closeVRChat() // 关掉亮着的 typing 指示
 	if s.rec != nil {
 		defer func() {
 			if err := s.rec.Close(); err != nil {
@@ -167,6 +169,7 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 			if s.rec != nil {
 				s.rec.Record(string(c.Kind), c.Caption)
 			}
+			s.feedVRChat(c)
 			s.app.Event.Emit(eventCaption, c)
 		},
 	})
