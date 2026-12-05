@@ -57,6 +57,7 @@ const (
 	retryFastFor  = 10 * time.Second // 断开后这段时间内快速重试（服务重启通常一两秒），之后放慢
 	startTimeout  = 3 * time.Second  // 播放流迟迟等不到服务器的 Started 就当失败
 	deadCloseWait = 300 * time.Millisecond
+	firstTryWait  = 2 * time.Second // OpenBackground 最多等第一次连接这么久
 )
 
 // ErrDisconnected：到音频服务器的连接断了，System 正在后台重连。
@@ -87,6 +88,10 @@ type System struct {
 	connErr error         // 最近一次断开/连不上的原因
 	heals   map[healer]struct{}
 
+	statusFn func()        // 连接状态（连上 ⇄ 断开）变化时的通知，见 OnStatus
+	everUp   bool          // 是否连上过：第一次连上时清扫残留虚拟麦克风（只在 Open 和 monitor 里用）
+	firstTry chan struct{} // OpenBackground 等第一次连接尝试结束
+
 	micMu      sync.Mutex
 	micWanted  bool     // 建过虚拟麦克风：重连后要重建
 	micModules []uint32 // 当前连接上本实例加载的模块；为空且 micWanted 表示待重建
@@ -96,23 +101,73 @@ type System struct {
 	closeOnce sync.Once
 }
 
-// Open 连接音频服务器，并清理主人已经不在的残留虚拟麦克风。
+// Open 连接音频服务器，并清理主人已经不在的残留虚拟麦克风。连不上直接返回错误（命令行工具和测试用）。
 func Open() (*System, error) {
-	s := &System{
-		pid:   strconv.Itoa(os.Getpid()),
-		owner: newOwnerID(),
-		heals: map[healer]struct{}{},
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
-	}
+	s := newSystem()
 	c, err := s.dial()
 	if err != nil {
 		return nil, fmt.Errorf("audio: connect to sound server: %w", err)
 	}
-	s.c = c
+	s.c, s.everUp = c, true
 	_ = s.sweepMic(c) // 别的实例在用就留着；列表失败也不影响使用
+	close(s.firstTry)
 	go s.monitor()
 	return s, nil
+}
+
+// OpenBackground 和 Open 一样，但连不上音频服务器不算错误：返回的 System 处于断开状态
+// （各方法返回 ErrDisconnected，Status 说明原因），后台按断线重连的节奏一直试，连上后照常工作。
+// 桌面 App 用它：音频服务没起来（或起得比 App 晚）时界面照样出来，只是提示"音频服务不可用"。
+//
+// 第一次连接在后台进行，这里最多等 firstTryWait：本地 socket 一般瞬间就有结果，
+// 而指向不可达主机的 PULSE_SERVER 可能卡很久，不能让它拖住窗口出现。
+func OpenBackground() *System {
+	s := newSystem()
+	s.connErr = errors.New("connecting")
+	go s.monitor()
+	select {
+	case <-s.firstTry:
+	case <-time.After(firstTryWait):
+	}
+	return s
+}
+
+func newSystem() *System {
+	return &System{
+		pid:      strconv.Itoa(os.Getpid()),
+		owner:    newOwnerID(),
+		heals:    map[healer]struct{}{},
+		firstTry: make(chan struct{}),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+}
+
+// Status 返回 nil 表示已连上音频服务器；否则是连不上/断开的原因，System 正在后台重连。
+func (s *System) Status() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.c == nil {
+		return fmt.Errorf("%w: %v", ErrDisconnected, s.connErr)
+	}
+	return nil
+}
+
+// OnStatus 设置连接状态变化（连上 ⇄ 断开）时的通知。fn 在后台线程里被调用，必须立即返回；
+// 收到通知后用 Status 读当前状态。
+func (s *System) OnStatus(fn func()) {
+	s.mu.Lock()
+	s.statusFn = fn
+	s.mu.Unlock()
+}
+
+func (s *System) notifyStatus() {
+	s.mu.Lock()
+	fn := s.statusFn
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func newOwnerID() string {
@@ -192,12 +247,17 @@ func (s *System) monitor() {
 	t := time.NewTicker(pingEvery)
 	defer t.Stop()
 	timeouts := 0
-	var downSince, nextTry time.Time
+	downSince, nextTry := time.Now(), time.Time{}
+	first := true // 第一轮不等 tick：OpenBackground 启动时还没连过，立刻试
 	for {
-		select {
-		case <-s.stop:
-			return
-		case <-t.C:
+		if first {
+			first = false
+		} else {
+			select {
+			case <-s.stop:
+				return
+			case <-t.C:
+			}
 		}
 		s.mu.Lock()
 		c := s.c
@@ -232,13 +292,31 @@ func (s *System) monitor() {
 			s.mu.Lock()
 			s.connErr = err
 			s.mu.Unlock()
+			s.closeFirstTry()
 			continue
+		}
+		// 启动时没连上的，补上 Open 里那次残留清扫。要在把连接交出去之前做：
+		// sweepMic 也会卸掉本实例的模块，交出去之后再扫可能把刚建好的虚拟麦克风拆掉。
+		// everUp 只在本 goroutine 里读写（Open 在启动 monitor 之前设置），不用加锁。
+		if !s.everUp {
+			_ = s.sweepMic(nc)
+			s.everUp = true
 		}
 		s.mu.Lock()
 		s.c, s.connErr = nc, nil
 		s.mu.Unlock()
+		s.closeFirstTry()
 		timeouts = 0
+		s.notifyStatus()
 		s.heal(nc)
+	}
+}
+
+func (s *System) closeFirstTry() {
+	select {
+	case <-s.firstTry:
+	default:
+		close(s.firstTry)
 	}
 }
 
@@ -265,6 +343,7 @@ func (s *System) drop(c *pulse.Client, cause error) {
 	for _, h := range hs {
 		h.lost(err)
 	}
+	s.notifyStatus()
 }
 
 // heal 在连接 c 上重建还没恢复的东西：先虚拟麦克风，再播放，最后采集。失败的下一轮再试。

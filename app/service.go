@@ -21,11 +21,13 @@ import (
 const (
 	eventStatus  = "status"
 	eventCaption = "caption"
+	eventAudio   = "audio" // 音频服务连上/断开
 )
 
 func init() {
 	application.RegisterEvent[pipeline.Status](eventStatus)
 	application.RegisterEvent[pipeline.Caption](eventCaption)
+	application.RegisterEvent[AudioStatus](eventAudio)
 }
 
 // VoxService 是暴露给前端的全部方法（Wails 把导出方法生成成 TS 函数）。
@@ -48,12 +50,23 @@ type VoxService struct {
 }
 
 // ServiceStartup 在窗口出现前由 Wails 调用。
+//
+// 音频服务（PipeWire / PulseAudio）连不上不算启动失败：窗口照常出来，界面提示「音频服务不可用」，
+// audio 层在后台一直重连，连上后通过 audio 事件告诉界面。
 func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
-	sys, err := audio.Open()
-	if err != nil {
-		return err
+	s.sys = audio.OpenBackground()
+	if err := s.sys.Status(); err != nil {
+		log.Printf("音频服务暂不可用，后台继续重连：%v", err)
 	}
-	s.sys = sys
+	s.sys.OnStatus(func() {
+		st := s.AudioStatus()
+		if st.OK {
+			log.Printf("音频服务已连上")
+		} else {
+			log.Printf("音频服务断开：%s", st.Detail)
+		}
+		s.app.Event.Emit(eventAudio, st)
+	})
 	s.eng = engine.New(nil)
 	s.running = map[pipeline.Kind]*pipeline.Pipeline{}
 	key, src := loadKey()
@@ -75,7 +88,7 @@ func (s *VoxService) ServiceShutdown() error {
 			}
 		}()
 	}
-	if s.sys == nil { // 启动时就没连上音频服务器，没有要收拾的
+	if s.sys == nil { // ServiceStartup 没走到（启动早期就退出了），没有要收拾的
 		return nil
 	}
 	s.mu.Lock()
@@ -118,11 +131,41 @@ func (s *VoxService) Options() Options {
 	return Options{Sources: pipeline.SourceLanguages, Targets: pipeline.TargetLanguages}
 }
 
+// AudioStatus 是到音频服务的连接状态。
+type AudioStatus struct {
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"` // 不可用时的原因（给排查用的原始错误）
+}
+
+// AudioStatus 告诉界面音频服务是否可用。断开期间 audio 层在后台重连，状态变化时推 audio 事件。
+func (s *VoxService) AudioStatus() AudioStatus {
+	if err := s.sys.Status(); err != nil {
+		return AudioStatus{Detail: err.Error()}
+	}
+	return AudioStatus{OK: true}
+}
+
+// errNoAudio 是音频服务不可用时给用户看的错误（开始翻译、刷新列表时）。原始原因在界面顶部的提示里。
+func errNoAudio(err error) error {
+	log.Printf("音频服务不可用：%v", err)
+	return errors.New("音频服务不可用（PipeWire / PulseAudio 没有运行或连不上），连上后会自动恢复，请稍后再试")
+}
+
 // Programs 列出正在发声的程序。
-func (s *VoxService) Programs() ([]audio.Program, error) { return s.sys.Programs() }
+func (s *VoxService) Programs() ([]audio.Program, error) {
+	if err := s.sys.Status(); err != nil {
+		return nil, errNoAudio(err)
+	}
+	return s.sys.Programs()
+}
 
 // Microphones 列出麦克风。
-func (s *VoxService) Microphones() ([]audio.Device, error) { return s.sys.Microphones() }
+func (s *VoxService) Microphones() ([]audio.Device, error) {
+	if err := s.sys.Status(); err != nil {
+		return nil, errNoAudio(err)
+	}
+	return s.sys.Microphones()
+}
 
 // KeyStatus 告诉界面密钥是否已设置、来自哪里。
 type KeyStatus struct {
@@ -163,6 +206,9 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 	if _, ok := s.running[cfg.Kind]; ok {
 		return errors.New("已经在运行")
 	}
+	if err := s.sys.Status(); err != nil {
+		return errNoAudio(err)
+	}
 	p, err := pipeline.Start(s.sys, s.tenant, cfg, pipeline.Callbacks{
 		Status: func(st pipeline.Status) { s.app.Event.Emit(eventStatus, st) },
 		Caption: func(c pipeline.Caption) {
@@ -173,6 +219,9 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 			s.app.Event.Emit(eventCaption, c)
 		},
 	})
+	if errors.Is(err, audio.ErrDisconnected) { // 刚好在检查之后断开
+		return errNoAudio(err)
+	}
 	if err != nil {
 		return err
 	}

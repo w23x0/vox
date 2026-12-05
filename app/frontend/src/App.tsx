@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { KeyStatus, Options, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
+import type { AudioStatus, KeyStatus, Options, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
 import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Caption, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
@@ -97,6 +97,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export default function App() {
   const [options, setOptions] = useState<Options>({ sources: [], targets: [] });
   const [key, setKey] = useState<KeyStatus>({ set: false, source: "" });
+  // 音频服务（PipeWire / PulseAudio）是否连着。没查到之前当作连着，免得启动时闪一下提示。
+  const [audio, setAudio] = useState<AudioStatus>({ ok: true, detail: "" });
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
@@ -106,11 +108,15 @@ export default function App() {
   useEffect(() => {
     VoxService.Options().then(setOptions);
     VoxService.KeyStatus().then(setKey);
+    // 先订阅再查询：两者之间刚好连上也不会漏掉。
+    const offAudio = Events.On(AppEvents.Audio, (ev) => setAudio(ev.data));
+    VoxService.AudioStatus().then(setAudio);
     const offStatus = Events.On(AppEvents.Status, (ev) => setStatus((s) => ({ ...s, [ev.data.kind]: ev.data })));
     const offCaption = Events.On(AppEvents.Caption, (ev) =>
       setBoards((b) => ({ ...b, [ev.data.kind]: applyCaption(b[ev.data.kind], ev.data) })),
     );
     return () => {
+      offAudio();
       offStatus();
       offCaption();
     };
@@ -129,6 +135,7 @@ export default function App() {
         <h1 className="text-base font-semibold">Vox 实时翻译</h1>
         <KeyBar status={key} onSaved={setKey} />
       </header>
+      {!audio.ok && <AudioBanner detail={audio.detail} />}
       <Tabs defaultValue="translate" className="min-h-0 flex-1">
         <TabsList>
           <TabsTrigger value="translate">翻译</TabsTrigger>
@@ -150,6 +157,7 @@ export default function App() {
             board={boards.listen}
             onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
             keyReady={key.set}
+            audioOK={audio.ok}
           />
           <Panel
             kind={Kind.Speak}
@@ -165,6 +173,7 @@ export default function App() {
             board={boards.speak}
             onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
             keyReady={key.set}
+            audioOK={audio.ok}
           />
         </TabsContent>
         <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
@@ -239,6 +248,22 @@ function useVRChat(saved: VRChatConfig | undefined, onSaved: (c: VRChatConfig) =
   return { cfg, error, change };
 }
 
+// 音频服务不可用时的常驻提示。后台一直在重连，连上后提示自动消失、列表自动刷新。
+function AudioBanner({ detail }: { detail: string }) {
+  return (
+    <div role="alert" className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+      <VolumeX className="mt-0.5 size-4 shrink-0" />
+      <div>
+        <div className="font-medium">音频服务不可用</div>
+        <div className="text-xs text-destructive/80">
+          没有连上 PipeWire / PulseAudio，暂时无法采集和播放。正在后台自动重连，服务起来后会自动恢复。
+        </div>
+        {detail && <div className="mt-1 text-xs break-all text-muted-foreground">{detail}</div>}
+      </div>
+    </div>
+  );
+}
+
 function KeyBar({ status, onSaved }: { status: KeyStatus; onSaved: (k: KeyStatus) => void }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
@@ -301,6 +326,7 @@ type PanelProps = {
   board: Board;
   onClear: () => void;
   keyReady: boolean;
+  audioOK: boolean;
 };
 
 const badgeVariant = (s?: Status) =>
@@ -310,13 +336,30 @@ function Panel(p: PanelProps) {
   const listen = p.kind === Kind.Listen;
   const [devices, setDevices] = useState<(Program | Device)[]>([]);
   const [error, setError] = useState("");
+  // 刷新列表的错误单独放：音频服务不可用时顶部已有提示，这里不再重复。
+  const [listError, setListError] = useState("");
   const active = isActive(p.status);
 
   const refresh = useCallback(() => {
     const req = listen ? VoxService.Programs() : VoxService.Microphones();
-    req.then((list) => setDevices(list ?? [])).catch((e) => setError(errMsg(e)));
+    req
+      .then((list) => {
+        setDevices(list ?? []);
+        setListError("");
+      })
+      .catch((e) => setListError(errMsg(e)));
   }, [listen]);
   useEffect(refresh, [refresh]);
+
+  // 音频服务恢复后自动刷新列表，并清掉断开期间「开始」留下的错误（正在跑的流水线有自己的状态，不动）。
+  const wasAudioOK = useRef(p.audioOK);
+  useEffect(() => {
+    if (p.audioOK && !wasAudioOK.current) {
+      if (!active) setError("");
+      refresh();
+    }
+    wasAudioOK.current = p.audioOK;
+  }, [p.audioOK]);
 
   // 状态事件里的错误优先展示（会话中途断开、重连失败等）。
   useEffect(() => {
@@ -406,7 +449,9 @@ function Panel(p: PanelProps) {
             <span className="text-xs text-muted-foreground">{p.status.detail}</span>
           )}
         </div>
-        {error && <div className="text-sm break-words whitespace-pre-wrap text-destructive">{error}</div>}
+        {(error || (p.audioOK && listError)) && (
+          <div className="text-sm break-words whitespace-pre-wrap text-destructive">{error || listError}</div>
+        )}
 
         <div ref={scroller} className="flex min-h-32 flex-1 flex-col gap-3 overflow-y-auto border-t pt-3">
           {p.board.order.length === 0 && <div className="mt-6 text-center text-sm text-muted-foreground">字幕会显示在这里</div>}

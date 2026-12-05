@@ -32,6 +32,9 @@ func main() {
 	record := flag.String("record", "", "开发用：把本次运行的字幕快照带时间戳录到这个 jsonl 文件（格式见 app/captionfeed，观看平台回放用）")
 	flag.Parse()
 
+	// 尽早读：GTK 初始化时会读走并清掉这两个环境变量（它要拿来激活自己的第一个窗口）。
+	token := activationToken()
+
 	svc := &VoxService{}
 	if *record != "" {
 		rec, err := captionfeed.Create(*record, captionfeed.Header{Note: "vox-app -record"})
@@ -49,23 +52,37 @@ func main() {
 		svc.ov.style = &st
 	}
 	var mainWin *application.WebviewWindow
-	app := application.New(application.Options{
-		Name:        "Vox",
-		Description: "实时语音翻译",
-		Services:    []application.Service{application.NewService(svc)},
-		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
-		// 只允许一个实例：用户再开一次多半是找不到窗口了，把已有窗口叫到前面就好；
-		// 真开两个还会争同一个虚拟麦克风。第二个进程在这里就退出，不会走到连接音频服务器那一步。
-		SingleInstance: &application.SingleInstanceOptions{
+	// 只允许一个实例：用户再开一次多半是找不到窗口了，把已有窗口叫到前面就好；
+	// 真开两个还会争同一个虚拟麦克风。第二个进程在 application.New 里就退出，不会走到连接音频服务器那一步。
+	// Linux 上这把锁靠 session D-Bus；没有 session bus 时跳过它照常启动，而不是让 Wails 直接 FATAL。
+	var single *application.SingleInstanceOptions
+	if err := sessionBusError(); err != nil {
+		log.Printf("没有可用的 session D-Bus，跳过单实例锁：%v", err)
+	} else {
+		single = &application.SingleInstanceOptions{
 			UniqueID: "io.github.w23x0.vox",
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				if mainWin != nil {
-					mainWin.UnMinimise()
-					mainWin.Show()
-					mainWin.Focus()
+			// 第二个实例把启动器给它的激活令牌转交过来，首实例拿它激活窗口（见 activation_linux.go）。
+			AdditionalData: map[string]string{activationTokenKey: token},
+			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
+				if mainWin == nil {
+					return
+				}
+				mainWin.UnMinimise()
+				mainWin.Show()
+				if t := d.AdditionalData[activationTokenKey]; t != "" {
+					application.InvokeSync(func() { presentWithToken(mainWin.NativeWindow(), t) })
+				} else {
+					mainWin.Focus() // 没有令牌：Wayland 上多半会被合成器拒绝，只能尽力
 				}
 			},
-		},
+		}
+	}
+	app := application.New(application.Options{
+		Name:           "Vox",
+		Description:    "实时语音翻译",
+		Services:       []application.Service{application.NewService(svc)},
+		Assets:         application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
+		SingleInstance: single,
 	})
 	svc.app = app
 
@@ -95,6 +112,17 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+const activationTokenKey = "activationToken"
+
+// activationToken 返回启动器交给本进程的激活令牌：Wayland 的 XDG_ACTIVATION_TOKEN，
+// 或 X11 启动通知的 DESKTOP_STARTUP_ID。从终端直接运行时两者都没有。
+func activationToken() string {
+	if t := os.Getenv("XDG_ACTIVATION_TOKEN"); t != "" {
+		return t
+	}
+	return os.Getenv("DESKTOP_STARTUP_ID")
 }
 
 // loadStyle 读一份样式 JSON：先填默认值再解码，文件里只写想改的字段即可。

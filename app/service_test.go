@@ -1,0 +1,47 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/pipeline"
+	"github.com/w23x0/Vox/engine"
+)
+
+// 音频服务不可用时，「开始」要立刻给出明确的错误，而不是卡住或报一串英文。
+// PULSE_SERVER 指向临时目录里不存在的 socket：只会连不上，不会碰到任何真实的音频服务器。
+func TestStartWithoutAudioServer(t *testing.T) {
+	t.Setenv("PULSE_SERVER", "unix:"+t.TempDir()+"/no-such-server")
+	sys := audio.OpenBackground()
+	defer sys.Close()
+	if err := sys.Status(); !errors.Is(err, audio.ErrDisconnected) {
+		t.Fatalf("Status 应为 ErrDisconnected，实际 %v", err)
+	}
+
+	s := &VoxService{sys: sys, eng: engine.New(nil), running: map[pipeline.Kind]*pipeline.Pipeline{}}
+	if err := s.setKey("sk-test", keyFromEnv); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.AudioStatus(); st.OK || st.Detail == "" {
+		t.Fatalf("AudioStatus 应为不可用且带原因，实际 %+v", st)
+	}
+	for _, cfg := range []pipeline.Config{
+		{Kind: pipeline.Listen, Program: "firefox", Target: "zh"},
+		{Kind: pipeline.Speak, Target: "en"},
+	} {
+		t0 := time.Now()
+		err := s.Start(cfg)
+		if err == nil || !strings.Contains(err.Error(), "音频服务不可用") {
+			t.Fatalf("%s：应报音频服务不可用，实际 %v", cfg.Kind, err)
+		}
+		if d := time.Since(t0); d > 200*time.Millisecond {
+			t.Fatalf("%s：Start 耗时 %v，应立即失败", cfg.Kind, d)
+		}
+	}
+	if _, err := s.Programs(); err == nil || !strings.Contains(err.Error(), "音频服务不可用") {
+		t.Fatalf("Programs 应报音频服务不可用，实际 %v", err)
+	}
+}

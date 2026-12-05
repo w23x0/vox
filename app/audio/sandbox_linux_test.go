@@ -380,3 +380,60 @@ func TestSandboxServerRestart(t *testing.T) {
 	waitFor(t, 15*time.Second, "服务回来后全部恢复", healthy)
 	flowing("长时间断开恢复后声音重新流通")
 }
+
+// 启动时音频服务还没起来（App 比 PipeWire 先启动、或服务挂着）：OpenBackground 不失败、不挂住，
+// 状态明确报 ErrDisconnected，请求立刻失败；服务起来后自动连上、通知状态变化，之后照常工作。
+func TestSandboxOpenBackgroundBeforeServer(t *testing.T) {
+	env := sandbox(t)
+	env.run("down")
+	t.Cleanup(func() {
+		if !hasServer() {
+			env.run("up")
+		}
+	})
+
+	t0 := time.Now()
+	sys := OpenBackground()
+	defer sys.Close()
+	if d := time.Since(t0); d > time.Second {
+		t.Fatalf("服务不在时 OpenBackground 耗时 %v，应立即返回", d)
+	}
+	if err := sys.Status(); !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("服务不在时 Status 应为 ErrDisconnected，实际 %v", err)
+	}
+	if _, err := sys.VirtualMic(); !errors.Is(err, ErrDisconnected) {
+		t.Fatalf("服务不在时建虚拟麦克风应报 ErrDisconnected，实际 %v", err)
+	}
+	var changes atomic.Int32
+	sys.OnStatus(func() { changes.Add(1) })
+
+	env.run("up")
+	waitFor(t, 10*time.Second, "服务起来后自动连上", func() bool { return sys.Status() == nil })
+	waitFor(t, time.Second, "收到状态变化通知", func() bool { return changes.Load() > 0 })
+	if _, err := sys.VirtualMic(); err != nil {
+		t.Fatalf("连上后建虚拟麦克风：%v", err)
+	}
+	if got := micOwners(t); len(got) != 2 || got[0] != sys.owner {
+		t.Fatalf("虚拟麦克风应由本实例建，实际 %v", got)
+	}
+
+	// 连上之后再断：同样报告并通知
+	n := changes.Load()
+	env.run("down")
+	waitFor(t, 5*time.Second, "停服后报告断开", func() bool { return errors.Is(sys.Status(), ErrDisconnected) })
+	if changes.Load() == n {
+		t.Fatal("断开时没有状态变化通知")
+	}
+	env.run("up")
+	waitFor(t, 15*time.Second, "再次连上", func() bool { return sys.Status() == nil })
+	waitFor(t, 5*time.Second, "虚拟麦克风重建", func() bool { return hasSource(t, micSourceName) })
+}
+
+func hasServer() bool {
+	c, err := pulse.NewClient()
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
