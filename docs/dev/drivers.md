@@ -24,7 +24,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`；识别：`language`（`source_language` 同义）、`enable_itn` |
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality` |
-| `node` | `url` 或 `rendezvous` + `signal_token`（二选一）、`token` / `token_file`（对方签的调用凭证）、`profile`（对方的 profile 名）、`identity`、`ice_servers` | 原样转给对方 |
+| `node` | `url` 或 `rendezvous` + `signal_token`（二选一）、`token` / `token_file`（对方签的调用凭证）、`profile`（对方的 profile 名）、`identity`、`ice_servers`、`spec`（可选，上次问到的对方能力，对方不在线时先用它） | 原样转给对方 |
 
 密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
 

@@ -63,7 +63,7 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 - **内核命令行**：`vox -node` 开 `/v1/node`（和其余入口同一个端口），持本机签的凭证就能调。签发 / 撤销：`vox token issue -holder <对方 vox id> …`、`vox token revoke <凭证>`。
 - **桌面 App**：「接口」页的「让别的电脑借用」。节点入口是单独的端口（默认 8787，所有地址），默认关；本机接口照旧只听 127.0.0.1。放行要同时满足：凭证有效，且对方的机器身份**此刻**在名单里。把对方的机器身份加进名单时 App 签一张只有那台机器能用的凭证（90 天，「复制凭证」发给对方）；移出名单 = 撤销凭证 + 立即断开它的会话。App 和 `vox` 命令行共用机器身份（`~/.config/vox/identity`）和撤销名单（同目录的 `revoked`），在哪边撤销都算。
 
-对方用 `node` driver 把你当上游（目前要用 `vox` 命令行配置；App 里还不能配「经别的机器」）：
+对方也用 App 时，在「模型」页「借别的电脑的模型」里填名字、地址（`IP:端口`）和凭证就行：App 连一次问清能借哪些模型（节点协议的 `list`），和本机同名的模型并成一条路线，由选路决定走哪边。用 `vox` 命令行时，用 `node` driver 把你当上游：
 
 ```json
 {"tenants":[{"id":"local","profiles":{
