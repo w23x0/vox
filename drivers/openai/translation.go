@@ -18,6 +18,12 @@ package openai
 // 是只追加的文本片段，没有句子 ID、没有「这句说完」的事件，所以用 drivers/internal/caption 按句末标点
 // 和静默分句。原文和译文之间也没有对应关系，译文字幕的 Ref 留空。
 //
+// 结束信号：不发 contract.CtlTurnEnd 的 stop / length 等。这个协议没有 response / 轮次：译文是一条连续的流，
+// 没有「这一段说完了」的事件（只有整个会话的 session.closed），硬切轮次只能靠 driver 猜，契约要求发了就要如实，
+// 所以不发；网关（/v1/realtime 兼容接口）照旧按安静兜底。唯一的例外是可恢复的 error 事件：按契约发
+// TurnEnd{Reason: error}（「出错了、会话还在」），/v1/realtime/translations 网关会把它转成 error 事件。
+// 错误规则同 errors.go：握手阶段的 error 致命；之后 error 不结束会话，服务端随后关连接才算致命。
+//
 // 用量：协议里没有任何用量事件（目录按输入音频秒数计价，但上游不报），按契约规矩不估算，不调 Report。
 // 计费钩子因此会得到 engine.ErrNoUsage。
 //
@@ -109,7 +115,7 @@ func (m *translationModel) Run(ctx context.Context, c contract.Call) error {
 
 	conn, resp, err := websocket.Dial(ctx, m.wsURL(), &websocket.DialOptions{HTTPHeader: authHeader(m.key)})
 	if err != nil {
-		return wsx.DialError(vendor, err, resp)
+		return dialError(err, resp)
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(readLimit)
@@ -204,6 +210,8 @@ type trReceiver struct {
 	call     contract.Call
 	msgs     <-chan wsx.Msg
 	src, tgt *caption.Segmenter
+	ready    bool        // 握手完成（session.updated 之后）
+	lastErr  *errorEvent // 最近一条 error 事件；之后服务端关连接时作为结束原因
 }
 
 func (r *trReceiver) next(ctx context.Context) (trEvent, error) {
@@ -222,13 +230,16 @@ func (r *trReceiver) next(ctx context.Context) (trEvent, error) {
 func (r *trReceiver) decode(m wsx.Msg) (trEvent, error) {
 	var ev trEvent
 	if m.Err != nil {
-		return ev, wsx.ReadError(vendor, m.Err)
+		return ev, closedError(m.Err, r.lastErr)
 	}
 	if err := json.Unmarshal(m.Data, &ev); err != nil {
 		return ev, fmt.Errorf("openai: bad event: %w", err)
 	}
-	if ev.Type == "error" && ev.Error != nil {
-		return ev, ev.Error.err()
+	if ev.Type == "error" && ev.Error != nil && !ignorable(ev.Error) {
+		r.lastErr = ev.Error
+		if !r.ready { // 握手阶段的 error：会话配置被拒，致命
+			return ev, fmt.Errorf("openai: %w", ev.Error.classify(0))
+		}
 	}
 	return ev, nil
 }
@@ -246,6 +257,7 @@ func (r *trReceiver) handshake(ctx context.Context, conn *websocket.Conn, update
 				return err
 			}
 		case "session.updated":
+			r.ready = true
 			return nil
 		}
 	}
@@ -300,6 +312,10 @@ func (r *trReceiver) handle(ctx context.Context, ev trEvent) (done bool, err err
 		return false, r.emit(ctx, r.tgt.Append(ev.Delta))
 	case "session.closed":
 		return true, r.emit(ctx, append(r.src.Break(), r.tgt.Break()...))
+	case "error": // 握手之后的 error：可恢复（见 errors.go）
+		if ev.Error != nil && !ignorable(ev.Error) {
+			return false, r.call.Out.Put(ctx, eventTurnEnd(ev.Error).Frame())
+		}
 	}
 	return false, nil
 }

@@ -41,6 +41,12 @@ type Reply func(msg map[string]any) []string
 // closeAfter 非 nil 且对某条消息返回 true 时，回完就以 1000 关闭连接。
 func New(t *testing.T, greeting []string, reply Reply, closeAfter func(map[string]any) bool) *Server {
 	t.Helper()
+	return NewClosing(t, greeting, reply, closeAfter, websocket.StatusNormalClosure, "")
+}
+
+// NewClosing 同 New，但 closeAfter 触发时用给定的关闭码和原因关闭（模拟上游带错误说明断开）。
+func NewClosing(t *testing.T, greeting []string, reply Reply, closeAfter func(map[string]any) bool, code websocket.StatusCode, reason string) *Server {
+	t.Helper()
 	s := &Server{connected: make(chan struct{}), done: make(chan struct{})}
 	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -78,7 +84,7 @@ func New(t *testing.T, greeting []string, reply Reply, closeAfter func(map[strin
 				}
 			}
 			if closeAfter != nil && closeAfter(msg) {
-				conn.Close(websocket.StatusNormalClosure, "")
+				conn.Close(code, reason)
 				return
 			}
 		}
@@ -242,6 +248,17 @@ func (s *Sink) Captions() []contract.Caption {
 }
 
 // WaitFor 等到输出里出现满足 ok 的帧，最多 5 秒。
+// TurnEnds 返回到目前为止收到的 turn_end 控制帧（按顺序）。
+func (s *Sink) TurnEnds() []contract.TurnEnd {
+	var out []contract.TurnEnd
+	for _, f := range s.All() {
+		if t, ok := contract.ParseTurnEnd(f); ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func (s *Sink) WaitFor(t *testing.T, ok func(contract.Frame) bool) {
 	t.Helper()
 	deadline := time.After(5 * time.Second)

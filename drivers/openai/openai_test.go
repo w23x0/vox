@@ -194,14 +194,50 @@ func TestTranslationEvents(t *testing.T) {
 	}
 }
 
-func TestTranslationError(t *testing.T) {
-	// [TR] error 的 Example 原文。
-	errEv := `{"event_id":"event_890","type":"error","error":{"type":"invalid_request_error","code":"invalid_event","message":"The 'type' field is missing.","param":null,"event_id":"event_567"}}`
-	srv := wsfake.New(t, []string{trCreated}, trReply(errEv), nil)
+// [TR] / [RT] error 的 Example 原文（两页的样例相同）。
+const errEvent = `{"event_id":"event_890","type":"error","error":{"type":"invalid_request_error","code":"invalid_event","message":"The 'type' field is missing.","param":null,"event_id":"event_567"}}`
+
+func TestTranslationRecoverableError(t *testing.T) {
+	// 握手之后的 error：可恢复，发 TurnEnd{error}，会话照常走到 session.closed。
+	srv := wsfake.New(t, []string{trCreated}, trReply(errEvent), nil)
 	s := start(t, fmt.Sprintf(`{"model":"gpt-realtime-translate","endpoint":%q,"api_key":"k"}`, srv.URL+"/v1"), `{}`)
-	err := s.wait(t)
-	if err == nil || !strings.Contains(err.Error(), "invalid_event") || !strings.Contains(err.Error(), "type' field is missing") {
-		t.Fatalf("err = %v", err)
+	s.out.WaitFor(t, func(f contract.Frame) bool { return f.IsControl(contract.CtlTurnEnd) })
+	close(s.in)
+	if err := s.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	want := []contract.TurnEnd{{Reason: contract.TurnError, Code: "invalid_event", Message: "The 'type' field is missing."}}
+	if got := s.out.TurnEnds(); !reflect.DeepEqual(got, want) {
+		t.Errorf("turn ends = %+v, want %+v", got, want)
+	}
+}
+
+func TestTranslationFatalErrors(t *testing.T) {
+	cfg := func(srv *wsfake.Server) string {
+		return fmt.Sprintf(`{"model":"gpt-realtime-translate","endpoint":%q,"api_key":"k"}`, srv.URL+"/v1")
+	}
+	// 1. 握手阶段（回 session.update 的是 error 而不是 session.updated）：致命。
+	srv := wsfake.New(t, []string{trCreated}, func(msg map[string]any) []string {
+		if typeOf(msg) == "session.update" {
+			return []string{errEvent}
+		}
+		return nil
+	}, nil)
+	err := start(t, cfg(srv), `{}`).wait(t)
+	var ue *contract.UpstreamError
+	if !errors.As(err, &ue) || ue.Class != contract.UpstreamBadRequest || ue.Code != "invalid_event" {
+		t.Errorf("handshake error: err = %v", err)
+	}
+	// 2. 握手之后 error，随后服务端关连接（关闭码是构造的）：那条 error 就是会话的结束原因。
+	srv = wsfake.NewClosing(t, []string{trCreated}, trReply(errEvent),
+		func(msg map[string]any) bool { return typeOf(msg) == "session.update" }, 1011, "bye")
+	s := start(t, cfg(srv), `{}`)
+	err = s.wait(t)
+	if !errors.As(err, &ue) || ue.Code != "invalid_event" || !strings.Contains(err.Error(), "1011") {
+		t.Errorf("error then close: err = %v", err)
+	}
+	if got := s.out.TurnEnds(); len(got) != 1 || got[0].Reason != contract.TurnError {
+		t.Errorf("turn ends = %+v", got)
 	}
 }
 
@@ -325,20 +361,73 @@ func TestRealtimeEvents(t *testing.T) {
 	}
 }
 
-func TestRealtimeFailedResponse(t *testing.T) {
-	// status=failed 的形状对照 openai-python types/realtime/realtime_response_status.py（type / reason / error{type, code}）；
-	// 具体取值是构造的。
-	failed := `{"type":"response.done","response":{"id":"r","status":"failed","status_details":{"type":"failed","error":{"type":"server_error","code":"internal"}}}}`
+func TestRealtimeTurnEnds(t *testing.T) {
+	// response.done 的各种 status。只有第一条（completed）是 [RT] 样例原文（rtDone）；其余是构造的，
+	// 形状和取值对照 openai-python types/realtime/realtime_response_status.py（status_details 的 type / reason /
+	// error{type, code, message}，reason 的四个取值）。
+	done := func(status, details string) string {
+		return `{"type":"response.done","response":{"id":"r","status":"` + status + `","status_details":` + details + `}}`
+	}
+	created := `{"type":"response.created","response":{"id":"r","status":"in_progress"}}`
+	events := []string{
+		created, rtDone,
+		created, done("cancelled", `{"type":"cancelled","reason":"turn_detected"}`),
+		created, done("cancelled", `{"type":"cancelled","reason":"client_cancelled"}`),
+		created, done("incomplete", `{"type":"incomplete","reason":"max_output_tokens"}`),
+		created, done("incomplete", `{"type":"incomplete","reason":"content_filter"}`),
+		created, done("failed", `{"type":"failed","error":{"type":"server_error","code":"internal","message":"boom"}}`),
+		// 没有 response 进行中时来的 error（[RT] 样例）：可恢复，发 TurnEnd{error}。
+		errEvent,
+		// response_cancel_not_active（码名见 openai-python resources/realtime/realtime.py 对 response.cancel 的说明：
+		// 没有可取消的 response 时服务端回 error；事件是构造的）：忽略。
+		`{"type":"error","error":{"type":"invalid_request_error","code":"response_cancel_not_active","message":"no active response"}}`,
+	}
 	reply := func(msg map[string]any) []string {
 		if typeOf(msg) == "session.update" {
-			return []string{`{"type":"session.updated","session":` + rtSession + `}`, `{"type":"response.created","response":{"id":"r"}}`, failed}
+			return append([]string{`{"type":"session.updated","session":` + rtSession + `}`}, events...)
 		}
 		return nil
 	}
 	srv := wsfake.New(t, []string{`{"type":"session.created","session":` + rtSession + `}`}, reply, nil)
 	s := start(t, fmt.Sprintf(`{"model":"gpt-realtime-2","endpoint":%q,"api_key":"k"}`, srv.URL+"/v1"), `{}`)
-	if err := s.wait(t); err == nil || !strings.Contains(err.Error(), "internal") {
-		t.Fatalf("err = %v", err)
+	waitUntil(t, func() bool { return len(s.out.TurnEnds()) == 7 })
+	close(s.in)
+	if err := s.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	want := []contract.TurnEnd{
+		{Reason: contract.TurnStop, Code: "completed"},
+		{Reason: contract.TurnInterrupted, Code: "turn_detected"},
+		{Reason: contract.TurnInterrupted, Code: "client_cancelled"},
+		{Reason: contract.TurnLength, Code: "max_output_tokens"},
+		{Reason: contract.TurnContentFilter, Code: "content_filter"},
+		{Reason: contract.TurnError, Code: "internal", Message: "boom"},
+		{Reason: contract.TurnError, Code: "invalid_event", Message: "The 'type' field is missing."},
+	}
+	if got := s.out.TurnEnds(); !reflect.DeepEqual(got, want) {
+		t.Errorf("turn ends:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestRealtimeErrorDuringResponse(t *testing.T) {
+	// response 进行中来的 error 不单独发 TurnEnd（等 response.done）；之后服务端关连接 → 致命，结束原因是那条 error。
+	// 事件取值是构造的（形状同 [RT] error 样例）；关闭码是构造的。
+	srv := wsfake.NewClosing(t, []string{`{"type":"session.created","session":` + rtSession + `}`}, func(msg map[string]any) []string {
+		if typeOf(msg) == "session.update" {
+			return []string{`{"type":"session.updated","session":` + rtSession + `}`,
+				`{"type":"response.created","response":{"id":"r","status":"in_progress"}}`,
+				`{"type":"error","error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota"}}`}
+		}
+		return nil
+	}, func(msg map[string]any) bool { return typeOf(msg) == "session.update" }, 1008, "quota")
+	s := start(t, fmt.Sprintf(`{"model":"gpt-realtime-2","endpoint":%q,"api_key":"k"}`, srv.URL+"/v1"), `{}`)
+	err := s.wait(t)
+	var ue *contract.UpstreamError
+	if !errors.As(err, &ue) || ue.Class != contract.UpstreamPermission || ue.Code != "insufficient_quota" {
+		t.Errorf("err = %v", err)
+	}
+	if got := s.out.TurnEnds(); len(got) != 0 {
+		t.Errorf("turn ends = %+v, want none", got)
 	}
 }
 
@@ -404,7 +493,12 @@ data: [DONE]
 		}
 		var text string
 		for _, f := range out.All() {
-			text += string(f.Data)
+			if f.Kind == contract.KindText {
+				text += string(f.Data)
+			}
+		}
+		if te := out.TurnEnds(); len(te) != 1 || te[0] != (contract.TurnEnd{Reason: contract.TurnStop, Code: "stop"}) {
+			t.Errorf("%v: turn ends = %+v", mode, te)
 		}
 		return text, us
 	}

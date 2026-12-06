@@ -214,6 +214,16 @@ func TestLiveEvents(t *testing.T) {
 	if us := s.usageSnapshot(); len(us) != 1 || us[0] != (contract.Usage{InputTokens: 15, OutputTokens: 25}) {
 		t.Errorf("usage = %+v", us)
 	}
+	// 两轮各一个 turn_end（都正常结束）；对 audioStreamEnd 回的那个空 turnComplete 不算一轮。
+	stop := contract.TurnEnd{Reason: contract.TurnStop, Code: "turnComplete"}
+	if got := s.out.TurnEnds(); !reflect.DeepEqual(got, []contract.TurnEnd{stop, stop}) {
+		t.Errorf("turn ends = %+v", got)
+	}
+	// turn_end 在这一轮的内容之后：最后一帧是第二轮的 turn_end，倒数第二帧是它同一条消息里的文本。
+	all := s.out.All()
+	if n := len(all); n < 2 || !all[n-1].IsControl(contract.CtlTurnEnd) || string(all[n-2].Data) != "This is a simple response." {
+		t.Errorf("turn_end not after content: %+v", all)
+	}
 }
 
 func TestTranslateCaptions(t *testing.T) {

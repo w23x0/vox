@@ -29,6 +29,12 @@ package gemini
 //	inputTranscription.text        原文字幕（Caption source）
 //	outputTranscription.text       回答 / 译文字幕（Caption target）
 //	usageMetadata                  用量
+//	turnComplete                   这一轮有输出（或被打断、或带 turnCompleteReason）时发 contract.CtlTurnEnd：
+//	                               收到过 interrupted → interrupted；否则按 turnCompleteReason（见 errors.go 的 turnEnd）
+//
+// 错误（errors.go）：握手被拒按 HTTP 状态码和 Google API 错误体（status 如 RESOURCE_EXHAUSTED）归成
+// contract.UpstreamError；会话中服务端关连接时按关闭原因里的规范状态名、再按关闭码归类；
+// 收到的消息是错误体（[SDK] live.py：认不出任何字段的消息当错误抛）时同样归类，致命。
 //
 // 转写只给追加的文本片段，没有句子 ID，所以字幕 ID 由 driver 编（src-N / tgt-N）：
 // 对话模型一轮一条（turnComplete、interrupted、模型开始回答时收句），译文的 Ref 指向这一轮的原文；
@@ -44,6 +50,9 @@ package gemini
 //   - 客户端消息的键：我们按官方 WebSocket 文档写 lowerCamelCase（realtimeInput、speechConfig.voiceConfig…）；
 //     google-genai 实际发的是混写（顶层 realtime_input / client_content、speechConfig 里 voice_config…）。
 //     protobuf JSON 解析两种都认，测试里统一大小写后逐项比对。
+//   - Live 用哪些 WebSocket 关闭码、关闭原因怎么写，文档没写；归类规则见 errors.go 的 closeError（RFC 6455 含义 +
+//     原因里的规范状态名），真测时核对。没有 turnComplete 的轮次（比如输入结束后安静超时）不发 turn_end。
+//   - 翻译模型会不会发 turnComplete 不知道；发了就照样发 turn_end，不发就没有（网关按安静兜底）。
 //   - goAway 后连接会被断开；没实现会话续接（sessionResumption），断了就报错结束，由调用方重连。
 
 import (
@@ -171,7 +180,7 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 		HTTPHeader: http.Header{"X-Goog-Api-Key": {m.key}},
 	})
 	if err != nil {
-		return wsx.DialError(vendor, err, resp)
+		return dialError(err, resp)
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(readLimit)
@@ -378,6 +387,7 @@ type serverMsg struct {
 			} `json:"parts"`
 		} `json:"modelTurn"`
 		TurnComplete        bool           `json:"turnComplete"`
+		TurnCompleteReason  string         `json:"turnCompleteReason"`
 		Interrupted         bool           `json:"interrupted"`
 		InputTranscription  *transcription `json:"inputTranscription"`
 		OutputTranscription *transcription `json:"outputTranscription"`
@@ -452,6 +462,10 @@ type receiver struct {
 	lastSrc   string // 对话模型：最近一条原文字幕的 ID，给译文当 Ref
 	inTurn    bool   // 模型这一轮已经开始输出
 	goAway    string
+
+	// 这一轮（上一个 turnComplete 之后）见过的东西，决定 turnComplete 时发不发 turn_end、报什么原因。
+	turnOutput      bool // 有模型输出（modelTurn / outputTranscription）
+	turnInterrupted bool // 收到过 interrupted
 }
 
 func newReceiver(c contract.Call, msgs <-chan wsx.Msg, translate bool) *receiver {
@@ -468,14 +482,17 @@ func newReceiver(c contract.Call, msgs <-chan wsx.Msg, translate bool) *receiver
 func (r *receiver) decode(m wsx.Msg) (serverMsg, error) {
 	var sm serverMsg
 	if m.Err != nil {
-		err := wsx.ReadError(vendor, m.Err)
-		if r.goAway != "" {
-			err = fmt.Errorf("%w (server sent goAway, time left %s; session resumption is not implemented)", err, r.goAway)
-		}
-		return sm, err
+		return sm, readError(m.Err, r.goAway)
 	}
 	if err := json.Unmarshal(m.Data, &sm); err != nil {
 		return sm, fmt.Errorf("gemini: bad message: %w", err)
+	}
+	if sm.SetupComplete == nil && sm.ServerContent == nil && sm.UsageMetadata == nil && sm.GoAway == nil {
+		// [SDK] live.py _receive：认不出任何字段的消息当错误体（APIError）。我们只在它确实像错误体
+		// （有 status / message / code）时才当错误，免得把以后新增的消息类型（toolCall 等我们不用的）误判成错误。
+		if _, _, _, _, ok := errorBody(m.Data); ok {
+			return sm, fmt.Errorf("gemini: %w", bodyError(0, m.Data))
+		}
 	}
 	return sm, nil
 }
@@ -583,6 +600,12 @@ func (r *receiver) handle(ctx context.Context, sm serverMsg) (turnDone, captione
 			caps = append(caps, r.src.Break()...)
 		}
 	}
+	if sc.ModelTurn != nil || sc.OutputTranscription != nil {
+		r.turnOutput = true
+	}
+	if sc.Interrupted {
+		r.turnInterrupted = true
+	}
 	if !r.translate && !r.inTurn && (sc.ModelTurn != nil || sc.OutputTranscription != nil) {
 		r.inTurn = true
 		caps = append(caps, r.src.Break()...) // 模型开口了：用户这一句说完了
@@ -609,6 +632,16 @@ func (r *receiver) handle(ctx context.Context, sm serverMsg) (turnDone, captione
 				return false, false, err
 			}
 		}
+	}
+	if sc.TurnComplete {
+		// turnComplete 可以和这一轮最后的 modelTurn 同在一条消息里，所以 turn_end 放在内容之后发。
+		// 没有任何输出、也没被打断、也没给原因的 turnComplete（比如对 audioStreamEnd 的空回应）不算一轮。
+		if r.turnOutput || r.turnInterrupted || sc.TurnCompleteReason != "" {
+			if err := r.call.Out.Put(ctx, turnEnd(r.turnInterrupted, sc.TurnCompleteReason).Frame()); err != nil {
+				return false, false, err
+			}
+		}
+		r.turnOutput, r.turnInterrupted = false, false
 	}
 	return sc.TurnComplete, captioned, nil
 }

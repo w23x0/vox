@@ -78,6 +78,10 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - 兼容接口如实填结束原因：Chat `finish_reason` stop / length / content_filter；Responses `status` completed / incomplete（`incomplete_details.reason` max_output_tokens / content_filter，流式最后一个事件是 `response.incomplete`）；Messages `stop_reason` end_turn / max_tokens / refusal。`/v1/realtime` 收到 turn_end 立即结束 response（completed / incomplete / cancelled turn_detected / failed），没发过 turn_end 的 driver 保留 1 秒兜底。
   - `GET /v1/realtime/translations`（OpenAI 实时翻译）：session.update（目标语种、原文开关）、session.input_audio_buffer.append、session.close → session.closed；输出 session.output_audio.delta / output_transcript.delta / input_transcript.delta；其余事件回 error。鉴权（含子协议）和重采样与 `/v1/realtime` 共用。
   - 真测：官方 openai Python SDK 3.65（chat / responses 的截断与正常结束、Realtime turn_end 后 response.done 1 ms 内到、translations 24k→16k→24k 往返相关 1.0000）、anthropic Python SDK（max_tokens / end_turn）、openai-node 7.71 的 OpenAIRealtimeTranslationWS（它只认 https，测试脚本本进程起 TLS 终结器）和浏览器写法的原生 WebSocket 打 echo 全过；**阿里云欠费账号真测一次 4xx 映射**：chat / chat 流式 / responses 回 403 + code Arrearage，anthropic 回 403 permission_error。dashscope 的结束原因与其余错误码只对照了官方 SDK 源码与测试样例（单测）。脚本 `gateway/compatgw/testdata/turns_sdk.py`、`translations_sdk_node.mjs`。
+- **OpenAI / Gemini 的 turn_end 与上游错误分类**（分支 t3/openai-gemini-turn-end-errors；**仅对照文档 / SDK，未真测**），和 dashscope 一致：
+  - `openai`（`drivers/openai/errors.go`）：Chat Completions 按 finish_reason（stop / length / content_filter；tool_calls 等按 stop 带原值），流式等 [DONE]；`/v1/realtime` 每个 response.done 发一次（completed → stop，cancelled turn_detected / client_cancelled → interrupted，incomplete max_output_tokens / content_filter → length / content_filter，failed → error 且会话继续）；`/v1/realtime/translations` 没有 response / 轮次、也没有「这段说完」的事件，不发正常结束的 turn_end。错误先按 error.code（[官方错误码页](https://developers.openai.com/api/docs/guides/error-codes.md)：credit_balance_exhausted、*_spend_limit_exceeded、insufficient_quota 等账单类虽是 429 但「重试没用」→ 403 类；slow_down → 429；server_is_overloaded → 502），再按 type，最后按 HTTP 状态（openai-python `_make_status_error`）；WebSocket 握手被拒也按状态码 + 错误体归类。Realtime / 翻译的 error 事件：握手阶段致命；之后按 SDK「Most errors are recoverable」不断会话，发 TurnEnd{error}（实时对话有 response 进行中时不发，等它的 response.done），服务端随后关连接才算致命，结束原因是那条 error。
+  - `gemini`（`drivers/gemini/errors.go`）：turnComplete 时发（这一轮有输出 / 被打断 / 带原因才算一轮）：收到过 interrupted → interrupted；否则按 turnCompleteReason（google-genai types.py：NEED_MORE_INPUT → stop，各类 *PROHIBITED* / *SAFETY* / BLOCKLIST / RESPONSE_REJECTED → content_filter，MALFORMED_FUNCTION_CALL → error）。Live 协议没有 finishReason / 长度上限标志，不会报 length。错误按 Google API 错误体的 status（INVALID_ARGUMENT → 400、API_KEY_INVALID → 401、FAILED_PRECONDITION / PERMISSION_DENIED → 403、NOT_FOUND → 404、RESOURCE_EXHAUSTED → 429、INTERNAL / UNAVAILABLE / DEADLINE_EXCEEDED → 502），认不出按 HTTP 状态；会话中断开按关闭原因里的规范状态名，再按 RFC 6455 关闭码（1007 / 1009 → 400，1008 → 403，1013 → 429，1001 / 1011 / 1012 → 502；google-genai 测试里的 1007 样例与此一致）；会话中收到错误体消息也致命。
+  - 验证：样例回放单测（openai-python 3.65 / google-genai 3.7 源码与测试、官方 API 参考与错误码页），出处写在每条旁边，构造的样例单独标注；`wsfake` 新增按指定关闭码断开。
 - **WebRTC 音频**（已合并）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`；`-tags noopus` / `CGO_ENABLED=0` 时退化成桩）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。发布包动态链接 libopus（`release.yml` 已改）。
 ---
 
@@ -107,7 +111,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 ### P2 —— 摆脱单一厂商、扩到主流平台
 8. **更多模型厂商**：阿里云有 60 秒断连、免费额度用完等问题，需要替代。OpenAI、Gemini 两个 driver 已写好（见「已完成」），**仅对照文档 / SDK，未真测**。还差：
-   - 拿到密钥后各真跑一次（实时翻译 + 实时对话），核对 `drivers/openai/{translation,realtime}.go`、`drivers/gemini/live.go` 文件头列的「没把握」各项，重点是 Gemini `usageMetadata` 逐轮还是累计、转写片段是增量还是快照。
+   - 拿到密钥后各真跑一次（实时翻译 + 实时对话），核对 `drivers/openai/{translation,realtime,errors}.go`、`drivers/gemini/{live,errors}.go` 文件头列的「没把握」各项，重点是 Gemini `usageMetadata` 逐轮还是累计、转写片段是增量还是快照、Live 实际用哪些关闭码；OpenAI error 事件之后服务端会不会关连接（决定可恢复 / 致命）。
    - 两家的实时翻译都只给追加的文本片段、不给句子边界，driver 按句末标点 + 1.5 秒静默分句（`drivers/internal/caption`）；效果要在观看平台上看一次。
    - OpenAI 实时翻译上游不报用量（目录按输入音频秒数计价），计费钩子会得到 `ErrNoUsage`；开了原文转写的实时对话，转写模型那份用量也没计。
    - 协议跟进：重录 `drivers/testdata/sdk_capture.py`（openai-python / google-genai 升级后），`go test` 会指出我们和新 SDK 的差异。
@@ -154,6 +158,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 - 阿里云约 60 秒没有语义结果就断开，靠退避重连兜底；长时间运行未验证。
 - 3.5 模型（指定源语言时用）免费额度已用完。
+- OpenAI / Gemini 的结束原因与错误分类全部只对照文档 / SDK：OpenAI 的 error 事件没有官方的「可恢复 / 致命」清单，按「之后服务端关不关连接」判断；Gemini Live 的关闭码官方没写，按 RFC 6455 含义 + 关闭原因里的规范状态名猜（1008 一律当 403，实际可能是模型不存在或额度用尽）；Gemini 的 FAILED_PRECONDITION、OpenAI 的账单类 429 归 403 是我们的判断（官方说重试没用），不是 SDK 的映射；Gemini 翻译模型会不会发 turnComplete 不知道。
 - 上游错误分类只真测到 Arrearage（欠费）一种；其余错误码、dashscope 的 finish_reason = length / content_filter、livetranslate 的 response.done status 都只对照了官方 SDK 源码与测试样例。`incomplete` + `max_output_tokens` / `content_filter` 是按 OpenAI Realtime 同名字段认的，SDK 里没有样例。流式输出到一半出错的路径只有单测（SDK 样例），没实测到。命中 stop 序列时上游只说 stop，Anthropic 格式报 end_turn 而不是 stop_sequence。
 - 欠费账号连阿里云实时翻译：握手、session.update、session.finish 都正常（2026-12-06 实测），不回 Arrearage——欠费是否会在出译文时才报错还不知道。livetranslate 的 error 事件目前一律当致命错误断开会话（官方 SDK 把它当可恢复），待续费后看真实行为再定。
 - 计费钩子的 dashscope 用量字段没真测：续费后跑一次实时翻译，看 `response.done` 的 usage 是否和文档一致（复数 `*_tokens_details`、累计值、输入 text_tokens 是否真不计费）。流式对话中途取消时上游的 usage 还没回来，记为 `ErrNoUsage`（上游可能已计费）。

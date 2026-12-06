@@ -3,10 +3,6 @@ package wsx
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -38,26 +34,6 @@ func Pump(ctx context.Context, conn *websocket.Conn) <-chan Msg {
 		}
 	}()
 	return ch
-}
-
-// ReadError 把读错误整理成可读文本：服务端关闭连接时带上关闭码和原因
-// （Gemini 把配额、参数错误都放在关闭原因里）。
-func ReadError(vendor string, err error) error {
-	var ce websocket.CloseError
-	if errors.As(err, &ce) {
-		return fmt.Errorf("%s: connection closed by server: %d %s", vendor, ce.Code, ce.Reason)
-	}
-	return fmt.Errorf("%s: receive: %w", vendor, err)
-}
-
-// DialError 把握手失败整理成可读错误。resp 的 body 最多可读 1 KiB（coder/websocket 的约定），
-// 厂商会在里面放 JSON 错误说明。请求头里的密钥不会出现在这里。
-func DialError(vendor string, err error, resp *http.Response) error {
-	if resp == nil {
-		return fmt.Errorf("%s: connect: %w", vendor, err)
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	return fmt.Errorf("%s: connect: HTTP %d: %s", vendor, resp.StatusCode, strings.TrimSpace(string(body)))
 }
 
 // HTTPToWS 把 http(s):// 换成 ws(s)://。
