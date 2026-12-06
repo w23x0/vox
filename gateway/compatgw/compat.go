@@ -5,6 +5,7 @@
 //	POST /v1/responses          OpenAI Responses（responses.go）
 //	POST /v1/messages           Anthropic Messages（messages.go）
 //	GET  /v1/models             能做文本调用的 profile，附模型目录里查得到的信息（models.go）
+//	GET  /v1/realtime           OpenAI Realtime WebSocket，映射到 Duplex 会话（realtime.go）
 //
 // 请求里的 model 一律是 Vox 的 profile 名。三种格式共用一条通路（本文件的 serve）：
 // 各自把请求解析成 call（完整对话历史 + 参数），serve 打开会话、一条消息一帧送进去、收模型的文本，
@@ -32,7 +33,7 @@ import (
 )
 
 // Paths 是本入口占用的路径，挂载方据此路由，并让鉴权失败时也用对应格式的错误。
-var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models"}
+var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/realtime"}
 
 // Owns 报告 path 是否属于本入口。
 func Owns(path string) bool {
@@ -54,16 +55,32 @@ const (
 	outBuf = 4096
 )
 
-type server struct{ resolve gateway.Resolver }
+type server struct {
+	resolve gateway.Resolver
+	origins []string // 允许跨源升级 WebSocket 的浏览器来源（/v1/realtime）
+	// Realtime 的 response 边界判断（见 realtime.go），测试里调短。
+	rtIdle, rtFirstWait time.Duration
+}
 
-// New 返回兼容入口的 handler。
-func New(resolve gateway.Resolver) http.Handler {
-	s := &server{resolve: resolve}
+// New 返回兼容入口的 handler。origins 是允许跨源连 /v1/realtime 的浏览器来源（scheme://host[:port]）。
+//
+// coder/websocket 默认只放行同源，这道检查保留，只把白名单加进去：外层 gateway.Guard 虽然已经查过 Origin，
+// 但这里不该假设自己一定挂在 Guard 后面（和 wsgw 同理）。
+func New(resolve gateway.Resolver, origins []string) http.Handler {
+	s := &server{resolve: resolve, rtIdle: rtIdle, rtFirstWait: rtFirstWait}
+	for _, o := range origins {
+		s.origins = append(s.origins, gateway.NormalizeOrigin(o))
+	}
+	return s.mux()
+}
+
+func (s *server) mux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.serve(chatDialect))
 	mux.HandleFunc("POST /v1/responses", s.serve(responsesDialect))
 	mux.HandleFunc("POST /v1/messages", s.serve(messagesDialect))
 	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("GET /v1/realtime", s.realtime)
 	return mux
 }
 

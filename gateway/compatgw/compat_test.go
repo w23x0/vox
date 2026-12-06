@@ -158,7 +158,7 @@ func TestHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	const tok = "tok"
-	h := gateway.Guard(New(gateway.HeaderResolver(eng, "local")), gateway.GuardConfig{Token: tok, Deny: Deny})
+	h := gateway.Guard(New(gateway.HeaderResolver(eng, "local"), nil), gateway.GuardConfig{Token: tok, Deny: Deny})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
@@ -240,7 +240,7 @@ func TestUsageFields(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(New(gateway.HeaderResolver(eng, "local")))
+	srv := httptest.NewServer(New(gateway.HeaderResolver(eng, "local"), nil))
 	defer srv.Close()
 	post := func(path, body string) map[string]any {
 		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))

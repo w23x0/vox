@@ -155,7 +155,8 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 }
 
 // tokenOK 检查请求里的令牌。Anthropic SDK 默认把 API Key 放在 x-api-key 头里，所以也认它。
-// WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 另外接受 ?token=。
+// WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 另外接受 ?token=，
+// /v1/realtime 另外接受 OpenAI 的子协议写法（见 realtimeProtocolToken）。
 func tokenOK(r *http.Request, want []byte) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok && r.Header.Get("X-Api-Key") != "" {
@@ -164,9 +165,28 @@ func tokenOK(r *http.Request, want []byte) bool {
 	if !ok && r.URL.Path == "/v1/ws" {
 		got, ok = r.URL.Query().Get("token"), true
 	}
+	if !ok && r.URL.Path == "/v1/realtime" {
+		got, ok = realtimeProtocolToken(r)
+	}
 	// 常量时间比较：逐字节比较的耗时差异会泄露"前几位猜对了"。
 	// 长度不等时 ConstantTimeCompare 立即返回 0，这只泄露长度，而令牌长度本来就不是秘密。
 	return ok && len(want) > 0 && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(got)), want) == 1
+}
+
+// RealtimeKeyProtocol 是 OpenAI Realtime 在浏览器里传 API Key 的子协议前缀：
+// openai-node 的 OpenAIRealtimeWebSocket 在浏览器里用 new WebSocket(url, ["realtime", "openai-insecure-api-key.<key>"]) 连。
+// 走子协议而不是 URL 参数，令牌不会出现在访问日志和浏览器历史里；服务端只回选 "realtime"，不回显令牌。
+const RealtimeKeyProtocol = "openai-insecure-api-key."
+
+func realtimeProtocolToken(r *http.Request) (string, bool) {
+	for _, h := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, p := range strings.Split(h, ",") {
+			if tok, ok := strings.CutPrefix(strings.TrimSpace(p), RealtimeKeyProtocol); ok {
+				return tok, true
+			}
+		}
+	}
+	return "", false
 }
 
 // NormalizeOrigin 统一大小写、去掉结尾斜杠，便于和白名单精确比较。

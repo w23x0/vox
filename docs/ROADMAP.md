@@ -1,6 +1,6 @@
 # Vox v2 路线图
 
-> 最后更新：2026-12-05。本文件是全局路线的唯一记录；有决定落地或优先级变化时同步更新。
+> 最后更新：2026-12-06。本文件是全局路线的唯一记录；有决定落地或优先级变化时同步更新。
 
 ## 定位
 
@@ -69,7 +69,8 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 开发机：Ubuntu 26.04，KDE Plasma 6 Wayland，PipeWire 1.6；Go 1.27.4 在 `~/.local/go`。
 
-- **计费钩子**（分支 t3/billing-usage-hooks）：`contract.Usage` 的字段和目录计价项一一对应（token 总数 + 缓存/音频/图片/思考细分、音视频秒数、会话秒数、字符、张、次），老 driver 不用改。每次调用结束（正常、出错、取消、没启动就回收）`Hooks.SessionEnd` 的 `Stats` 带累计用量和按目录算好的 `Cost`；算不出时 `Cost.Err` 是 `catalog.ErrNotPriced`（没有上游 / 目录没有 / 没价格 / 有用量的计价项没定价）或 `engine.ErrNoUsage`（driver 没报用量），不记 0。`engine.New(hooks, engine.WithCatalog(c))` 可换目录。dashscope：兼容接口填缓存命中、思考 token；实时翻译按文档取累计用量的音频 token 细分（输入 text_tokens 文档写明不计费，补充表记 Input 0）。兼容接口三种格式的 usage 从新结构取。**只对照了官方 SDK 源码和文档样例**，阿里云欠费没能真测；整条链路用 echo（配置里写死上游和用量）+ 官方 openai / anthropic SDK 真测。
+- **计费钩子**（已合并）：`contract.Usage` 的字段和目录计价项一一对应（token 总数 + 缓存/音频/图片/思考细分、音视频秒数、会话秒数、字符、张、次），老 driver 不用改。每次调用结束（正常、出错、取消、没启动就回收）`Hooks.SessionEnd` 的 `Stats` 带累计用量和按目录算好的 `Cost`；算不出时 `Cost.Err` 是 `catalog.ErrNotPriced`（没有上游 / 目录没有 / 没价格 / 有用量的计价项没定价）或 `engine.ErrNoUsage`（driver 没报用量），不记 0。`engine.New(hooks, engine.WithCatalog(c))` 可换目录。dashscope：兼容接口填缓存命中、思考 token；实时翻译按文档取累计用量的音频 token 细分（输入 text_tokens 文档写明不计费，补充表记 Input 0）。兼容接口三种格式的 usage 从新结构取。**只对照了官方 SDK 源码和文档样例**，阿里云欠费没能真测；整条链路用 echo（配置里写死上游和用量）+ 官方 openai / anthropic SDK 真测。
+- **OpenAI Realtime 兼容接口**（已合并）：`GET /v1/realtime?model=<profile>`，一条 WebSocket = 一个 Duplex 会话，事件对照 openai-python 3.65 的 GA 类型。Vox 会话推迟到第一段音频 / 第一次 response.create 才打开（Params 打开时定死，客户端惯例先发 session.update）；driver 参数走 `?params=`，`voice` / 识别语种映射成 `voice` / `source_language`，instructions 作为 system 消息帧。断句两种模式：server_vad（默认，音频直接流给模型，模型一出声网关就开 response）和 `turn_detection: null`（音频攒在网关，commit 成条目，response.create 才送进模型）。字幕快照转成增量：原文 → `input_audio_transcription.*`，译文 → `output_audio_transcript.*`。工具、图片 / 音频条目、out-of-band response、VAD 调参、G.711、条目删除 / 截断等一律回 error 事件。浏览器传令牌认 OpenAI 的子协议 `openai-insecure-api-key.<令牌>`（服务端只回选 `realtime`）。实测：官方 openai Python SDK（文本、server_vad 音频 24k→16k→24k 往返相关 1.0000、手动 commit 逐字节一致、错误令牌 401、不支持事件 / 参数）和 openai-node 的 OpenAIRealtimeWebSocket（Node 22 原生 WebSocket，即浏览器连法）打 echo 全过；脚本在 `gateway/compatgw/testdata/`。
 - **WebRTC 音频**（已合并）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`；`-tags noopus` / `CGO_ENABLED=0` 时退化成桩）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。发布包动态链接 libopus（`release.yml` 已改）。
 ---
 
@@ -86,9 +87,9 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 3. **KDE 悬浮窗真实画面确认**：沙盒 KWin 不给截图，只能由用户在自己桌面上开一次 App 看一眼（我们不在真实桌面上测试）。
 
 ### P1 —— 杠杆最大：让现有生态直接接入内核
-4. **对外兼容接口（续）**：Chat Completions、Responses、Anthropic Messages 已完成（后两者成功路径待阿里云续费后真测）；接着 OpenAI Realtime 格式的 WebSocket。
+4. **对外兼容接口（续）**：Chat Completions、Responses、Anthropic Messages、OpenAI Realtime 已完成（Responses / Messages 成功路径待阿里云续费后真测；Realtime 只用 echo 和测试 driver 验证过，livetranslate 待续费后真测）。可选的下一步：OpenAI 另有专门的实时翻译接口 `/v1/realtime/translations`（`session.input_audio_buffer.append` / `session.output_transcript.delta`…，连续翻译、没有 response 概念），和 livetranslate 的形状几乎一一对应，比套 Realtime 对话格式更贴切。
 5. ~~本机最小鉴权~~（已完成，见「已完成」）。
-6. ~~模型目录接入~~：`/v1/models` 和计费钩子都已接（分支 t3/billing-usage-hooks，见「已完成」）。
+6. ~~模型目录接入~~：`/v1/models` 和计费钩子都已接（见「已完成」）。
 7. **VRChat OSC**：已完成（见「已完成」），待用户在真 VRChat 里看一次。**OBS 字幕页**暂缓：用户目前没有这个使用场景。
 
 8. **字幕显示体验**（用户确认必须做：不管接什么插件，最后都是给人看的）。优先于渲染器选型。
@@ -145,6 +146,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - 上游返回 4xx 仍映射成 502（如阿里云欠费 Arrearage 是上游 400，客户端看到 502）；兼容接口的 finish_reason / stop_reason / status 一律是「正常结束」（driver 拿不到上游真实原因，被 max_tokens 截断也报 stop / end_turn / completed）；流式输出到一半出错的路径没实测到。
 - 计费钩子的 dashscope 用量字段没真测：续费后跑一次实时翻译，看 `response.done` 的 usage 是否和文档一致（复数 `*_tokens_details`、累计值、输入 text_tokens 是否真不计费）。流式对话中途取消时上游的 usage 还没回来，记为 `ErrNoUsage`（上游可能已计费）。
 - **阿里云账号欠费**（2026-12-06 发现并复核，所有调用回 Arrearage，App 的实时翻译也会受影响，需用户续费），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
+- Realtime 兼容接口的 response 边界靠网关猜：契约里没有「这一轮说完了」的信号，模型安静 1 秒才发 response.done，连续说话的两句可能并进一个 response；以后可加一个 driver 发的「本轮结束」控制帧。客户端断开时会话直接取消（不等模型把剩下的输出说完）。
 - 兼容接口只传文本：`/v1/models` 列出的 input_modalities 是上游模型的能力，带图片的请求目前回 400。
 - Anthropic 格式的 `/v1/models`、`/v1/messages/count_tokens` 没做；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。
 - VRChat 的 2 秒间隔、typing 不计入频率限制都是推断（官方文档没写数字），要在真 VRChat 里验证一次，顺便看 144 个中文字是否在 9 行内。两路都开时句子可能合进同一条消息，没有区分标记。
