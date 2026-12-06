@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { Style } from "../src/caption";
-import { parseRecording, type Recording } from "./recording";
-import Screen, { CANVAS_H, CANVAS_W } from "./Screen";
-import { ROUND, variants, type Variant } from "./variants";
+import { CaptionScreen, parseRecording, withPreset, type Preset, type Recording, type Style } from "../src/caption";
 
-// 字幕观看平台：同一份录制，多个显示策略并排同步回放；每个变体打分、写备注，自动存到本地文件。
+// 字幕观看平台：同一份录制，各个显示预设（captionstyle.Presets）并排同步回放；每个预设打分、写备注，自动存到本地文件。
+// 画面用的是和悬浮窗同一个显示引擎（src/caption），外观取默认样式。
 // 页面由 voxview（app/cmd/voxview）在 127.0.0.1 上提供，录制和音频都只在本机读取。
 
 type Track = { label: string; url: string; on: boolean };
 type Loaded = { name: string; rec: Recording; tracks: Track[] };
 type Rating = { rating: number; note: string };
 type Ratings = { general: string; variants: Record<string, Rating> };
+
+const ROUND = "presets"; // 打分存到 ratings/presets.json（第一轮变体的打分在 round-1.json）
+const CANVAS_W = 1920;
+const CANVAS_H = 1080;
 
 const BACKGROUNDS: Record<string, string> = {
   暗场景: "radial-gradient(ellipse at 30% 20%, #3a4b6b 0%, #141a26 55%, #07090d 100%)",
@@ -29,6 +31,7 @@ const LS_KEY = `vox-viewer-ratings-${ROUND}`;
 
 export default function App() {
   const [style, setStyle] = useState<Style | null>(null);
+  const [presets, setPresets] = useState<Preset[]>([]);
   const [list, setList] = useState<string[]>([]);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [err, setErr] = useState("");
@@ -46,6 +49,7 @@ export default function App() {
   // —— 载入 ——
   useEffect(() => {
     fetch("api/style").then((r) => r.json()).then(setStyle, () => setErr("读不到默认字幕样式（需要通过 voxview 打开）"));
+    fetch("api/presets").then((r) => r.json()).then(setPresets, () => {});
     fetch("api/recordings").then((r) => r.json()).then((l: string[]) => {
       setList(l);
       if (l.length) openRemote(l[0]);
@@ -227,14 +231,16 @@ export default function App() {
       savedAt: new Date().toISOString(),
       recordingsWatched: [...watched.current],
       general: r.general,
-      variants: variants.map((v) => ({ id: v.id, name: v.name, summary: v.summary, dims: v.dims, rating: r.variants[v.id]?.rating ?? 0, note: r.variants[v.id]?.note ?? "" })),
+      variants: presets.map((p) => ({ id: p.id, name: p.name, scene: p.scene, summary: p.summary, rating: r.variants[p.id]?.rating ?? 0, note: r.variants[p.id]?.note ?? "" })),
     }),
-    [],
+    [presets],
   );
+  const exportRef = useRef(exportData);
+  exportRef.current = exportData;
   const first = useRef(true);
   useEffect(() => {
     if (first.current) {
-      first.current = false;
+      first.current = false; // 只在用户改了打分后保存，载入时不写文件
       return;
     }
     try {
@@ -243,7 +249,7 @@ export default function App() {
     setSaveMsg("保存中…");
     const t = setTimeout(async () => {
       try {
-        const res = await fetch(`api/ratings/${ROUND}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(exportData(ratings), null, 2) });
+        const res = await fetch(`api/ratings/${ROUND}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(exportRef.current(ratings), null, 2) });
         const j = await res.json();
         setSaveMsg(res.ok ? `已保存到 ${j.path}` : `保存失败：${j.error ?? res.status}（已存浏览器，可点「导出 JSON」）`);
       } catch {
@@ -251,7 +257,7 @@ export default function App() {
       }
     }, 600);
     return () => clearTimeout(t);
-  }, [ratings, exportData]);
+  }, [ratings]);
 
   const rate1 = (id: string, patch: Partial<Rating>) =>
     setRatings((r) => ({ ...r, variants: { ...r.variants, [id]: { ...{ rating: 0, note: "" }, ...r.variants[id], ...patch } } }));
@@ -263,7 +269,7 @@ export default function App() {
     a.click();
   };
 
-  const shown = focus ? variants.filter((v) => v.id === focus) : variants;
+  const shown = focus ? presets.filter((p) => p.id === focus) : presets;
   const markers = useMemo(
     () => (loaded && duration ? loaded.rec.utts.map((u) => ({ k: u.key, x: (u.first / duration) * 100, speak: u.stream === "speak" })) : []),
     [loaded, duration],
@@ -281,7 +287,7 @@ export default function App() {
       <header className="bar">
         <div className="row">
           <strong>Vox 字幕观看平台</strong>
-          <span className="muted">第一轮 · {variants.length} 个变体</span>
+          <span className="muted">显示预设 · {presets.length} 个</span>
           <select value={loaded?.name ?? ""} onChange={(e) => openRemote(e.target.value)} title="录制">
             {loaded && !list.includes(loaded.name) && <option value={loaded.name}>{loaded.name}</option>}
             {list.map((p) => (
@@ -361,8 +367,8 @@ export default function App() {
 
       {loaded && style && (
         <main className="grid" style={{ gridTemplateColumns: `repeat(${focus ? 1 : cols}, minmax(0, 1fr))` } as CSSProperties}>
-          {shown.map((v) => (
-            <Panel key={v.id} v={v} rec={loaded.rec} style={style} now={now} bg={BACKGROUNDS[bg]} r={ratings.variants[v.id]} onRate={(p) => rate1(v.id, p)} focused={focus === v.id} onFocus={() => setFocus(focus ? null : v.id)} />
+          {shown.map((p) => (
+            <Panel key={p.id} p={p} rec={loaded.rec} base={style} now={now} bg={BACKGROUNDS[bg]} r={ratings.variants[p.id]} onRate={(x) => rate1(p.id, x)} focused={focus === p.id} onFocus={() => setFocus(focus ? null : p.id)} />
           ))}
         </main>
       )}
@@ -381,7 +387,8 @@ export default function App() {
   );
 }
 
-function Panel({ v, rec, style, now, bg, r, onRate, focused, onFocus }: { v: Variant; rec: Recording; style: Style; now: number; bg: string; r?: Rating; onRate: (p: Partial<Rating>) => void; focused: boolean; onFocus: () => void }) {
+function Panel({ p, rec, base, now, bg, r, onRate, focused, onFocus }: { p: Preset; rec: Recording; base: Style; now: number; bg: string; r?: Rating; onRate: (p: Partial<Rating>) => void; focused: boolean; onFocus: () => void }) {
+  const style = useMemo(() => withPreset(base, p), [base, p]);
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
   useEffect(() => {
@@ -394,18 +401,18 @@ function Panel({ v, rec, style, now, bg, r, onRate, focused, onFocus }: { v: Var
   }, []);
   const k = w / CANVAS_W;
   return (
-    <section className="panel" data-variant={v.id}>
+    <section className="panel" data-variant={p.id}>
       <div ref={ref} className="screen" style={{ height: CANVAS_H * k, background: bg }}>
         <div style={{ width: CANVAS_W, height: CANVAS_H, transform: `scale(${k})`, transformOrigin: "0 0", position: "relative" }}>
-          <Screen v={v} rec={rec} style={style} now={now} />
+          <CaptionScreen style={style} rec={rec} now={now} height={CANVAS_H} />
         </div>
       </div>
       <div className="meta">
         <div className="row">
-          <strong>{v.name}</strong>
+          <strong>{p.name}</strong>
           <span className="stars">
             {[1, 2, 3, 4, 5].map((n) => (
-              <button key={n} className={(r?.rating ?? 0) >= n ? "on" : ""} onClick={() => onRate({ rating: r?.rating === n ? 0 : n })} title={`${n} 分`} data-testid={`star-${v.id}-${n}`}>
+              <button key={n} className={(r?.rating ?? 0) >= n ? "on" : ""} onClick={() => onRate({ rating: r?.rating === n ? 0 : n })} title={`${n} 分`} data-testid={`star-${p.id}-${n}`}>
                 ★
               </button>
             ))}
@@ -414,22 +421,13 @@ function Panel({ v, rec, style, now, bg, r, onRate, focused, onFocus }: { v: Var
             {focused ? "回到并排" : "单独放大"}
           </button>
         </div>
-        <p className="summary">{v.summary}</p>
-        <details>
-          <summary>各维度取法</summary>
-          <dl>
-            {Object.entries(DIM_NAMES).map(([key, name]) => (
-              <div key={key}>
-                <dt>{name}</dt>
-                <dd>{v.dims[key as keyof Variant["dims"]]}</dd>
-              </div>
-            ))}
-          </dl>
-        </details>
-        <textarea placeholder="备注：哪里好/不好、想和哪个变体的哪一点组合……" value={r?.note ?? ""} onChange={(e) => onRate({ note: e.target.value })} rows={2} data-testid={`note-${v.id}`} />
+        <p className="summary">
+          <b>适合：</b>
+          {p.scene}
+        </p>
+        <p className="summary">{p.summary}</p>
+        <textarea placeholder="备注：哪里好/不好、适合什么场景、想怎么微调……" value={r?.note ?? ""} onChange={(e) => onRate({ note: e.target.value })} rows={2} data-testid={`note-${p.id}`} />
       </div>
     </section>
   );
 }
-
-const DIM_NAMES = { unit: "单位与布局", pair: "原文译文摆法", reveal: "新字怎么出现", burst: "突发吐字怎么放出", revise: "改口过渡", lift: "上浮", exit: "退场", multi: "多路分区" };

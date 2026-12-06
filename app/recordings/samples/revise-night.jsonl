@@ -1,0 +1,381 @@
+{"vox": "captions", "v": 1, "start": "2026-12-06T01:08:43.878727Z", "streams": [{"id": "listen", "from": "auto", "to": "zh"}, {"id": "speak", "from": "auto", "to": "en"}], "audio": [{"file": "game-night.listen.ogg", "stream": "listen", "kind": "input"}, {"file": "game-night.speak.ogg", "stream": "speak", "kind": "input"}], "note": "离线在 game-night 两条原声上真实跑出来的字幕（不是手写）。识别：SenseVoice-Small int8（sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17）+ Silero VAD，音频按 100 ms 一块喂入，说话期间每 300 ms 把本句已到的音频整段重识别（结果变了才发快照），VAD 静音 0.6 s 断句即 final；翻译：argos-translate 1.9 en→zh / zh→en（CTranslate2，beam 4），原文变化时最多每 400 ms 重翻整句、final 必翻。节奏是模拟实时：t = 音频位置 + 在本机 CPU 上实测的识别/翻译耗时。生成脚本 app/tools/reviserec/reviserec.py。"}
+{"t": 2314, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey.", "final": false}
+{"t": 2343, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "顿", "final": false}
+{"t": 2617, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey can。", "final": false}
+{"t": 2631, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,可以吗?", "final": false}
+{"t": 2919, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey, can you hear me?", "final": false}
+{"t": 2934, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,你能听到我吗?", "final": false}
+{"t": 3222, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey, can you hear me okay?", "final": false}
+{"t": 3238, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,你听得见吗?", "final": false}
+{"t": 4428, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey, can you hear me okay, I just joined this.", "final": false}
+{"t": 4452, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,你听得到吗,我刚加入了这个。", "final": false}
+{"t": 4731, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey, can you hear me, okay, I just joined the server.", "final": false}
+{"t": 4755, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,你能听到我, 好吧,我刚加入了服务器。", "final": false}
+{"t": 5034, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey, can you hear me okay, I just joined the server.", "final": false}
+{"t": 5054, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,你能听到我吗,我刚加入了服务器。", "final": false}
+{"t": 5532, "stream": "listen", "id": "listen-s1", "role": "source", "text": "Hey, can you hear me, okay, I just joined the server.", "final": true}
+{"t": 5560, "stream": "listen", "id": "listen-t1", "role": "target", "ref": "listen-s1", "text": "嘿,你能听到我, 好吧,我刚加入了服务器。", "final": true}
+{"t": 5913, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听个到。", "final": false}
+{"t": 5922, "stream": "speak", "id": "speak-t1", "role": "target", "ref": "speak-s1", "text": "Listen up.", "final": false}
+{"t": 6215, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听得到。", "final": false}
+{"t": 6228, "stream": "speak", "id": "speak-t1", "role": "target", "ref": "speak-s1", "text": "Can you hear me?", "final": false}
+{"t": 6517, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听得到欢迎。", "final": false}
+{"t": 6530, "stream": "speak", "id": "speak-t1", "role": "target", "ref": "speak-s1", "text": "Hear you welcome.", "final": false}
+{"t": 6821, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听得到，欢迎欢迎。", "final": false}
+{"t": 7122, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听得到欢迎欢迎。", "final": false}
+{"t": 7135, "stream": "speak", "id": "speak-t1", "role": "target", "ref": "speak-s1", "text": "Hear, welcome.", "final": false}
+{"t": 7424, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听得到，欢迎欢迎。", "final": false}
+{"t": 7922, "stream": "speak", "id": "speak-s1", "role": "source", "text": "听得到欢迎欢迎。", "final": true}
+{"t": 7934, "stream": "speak", "id": "speak-t1", "role": "target", "ref": "speak-s1", "text": "Hear, welcome.", "final": true}
+{"t": 8513, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the.", "final": false}
+{"t": 8521, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以说。", "final": false}
+{"t": 8814, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan.", "final": false}
+{"t": 8824, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以计划。", "final": false}
+{"t": 9118, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for.", "final": false}
+{"t": 9127, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "计划是这样的", "final": false}
+{"t": 9421, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight.", "final": false}
+{"t": 9430, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划。", "final": false}
+{"t": 10024, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that.", "final": false}
+{"t": 10035, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是这样的", "final": false}
+{"t": 10327, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we.", "final": false}
+{"t": 10340, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划就是我们", "final": false}
+{"t": 10628, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather.", "final": false}
+{"t": 10646, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以,今晚的计划是,我们聚集。", "final": false}
+{"t": 11232, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone.", "final": false}
+{"t": 11250, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们聚集所有人。", "final": false}
+{"t": 11535, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at.", "final": false}
+{"t": 11557, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "因此,今晚的计划是,我们聚集所有人。", "final": false}
+{"t": 11837, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old.", "final": false}
+{"t": 12138, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old light.", "final": false}
+{"t": 12166, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是 我们把大家聚集在老灯光下", "final": false}
+{"t": 12442, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old Lighthouse.", "final": false}
+{"t": 12469, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "因此,今晚的计划是,我们聚集所有人 在旧灯塔。", "final": false}
+{"t": 12743, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the.", "final": false}
+{"t": 12772, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以,今晚的计划是,我们聚集所有人 在老灯塔上。", "final": false}
+{"t": 13046, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old Lighthouse on the east.", "final": false}
+{"t": 13348, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side.", "final": false}
+{"t": 13378, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是 我们把所有人聚集在东边的老灯塔里。", "final": false}
+{"t": 13649, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the.", "final": false}
+{"t": 13952, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map.", "final": false}
+{"t": 13985, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是 我们把所有人聚集在地图东侧的老灯塔里。", "final": false}
+{"t": 14255, "stream": "listen", "id": "listen-s2", "role": "source", "text": "the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map.", "final": false}
+{"t": 14557, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map.", "final": false}
+{"t": 14859, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until.", "final": false}
+{"t": 14899, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "因此,今晚的计划是,我们把所有人聚集在地图东侧的老灯塔里,等待到.", "final": false}
+{"t": 15162, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map wait until storm.", "final": false}
+{"t": 15204, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们把所有人聚集在地图东侧的老灯塔里,等待到暴风雨.", "final": false}
+{"t": 15464, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map wait until the storm.", "final": false}
+{"t": 15507, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们把所有人聚集在地图东侧的老灯塔里,等到暴风雨来临.", "final": false}
+{"t": 15766, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes.", "final": false}
+{"t": 15807, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们把大家聚集在地图东侧的老灯塔,等待风暴过去.", "final": false}
+{"t": 16371, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes.", "final": false}
+{"t": 16409, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们把所有人聚集在地图东侧的老灯塔,等待风暴过去.", "final": false}
+{"t": 16673, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes and then move.", "final": false}
+{"t": 16718, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们把所有人聚集在地图东侧的老灯塔,等待风暴过去,然后移动.", "final": false}
+{"t": 16976, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes and then move together.", "final": false}
+{"t": 17023, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们把所有人聚集在地图东侧的老灯塔里,等待风暴过去,然后一起移动.", "final": false}
+{"t": 17585, "stream": "listen", "id": "listen-s2", "role": "source", "text": "So the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes and then move together toward the.", "final": false}
+{"t": 17640, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "所以今晚的计划是,我们把所有人聚集在地图东侧的老灯塔里, 等到风暴过去,然后一起向着那个方向移动。", "final": false}
+{"t": 17882, "stream": "listen", "id": "listen-s2", "role": "source", "text": "the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes and then move together toward the castle.", "final": false}
+{"t": 17929, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们聚集所有人 在地图东侧的老灯塔, 等待风暴过去,然后一起向城堡移动。", "final": false}
+{"t": 18186, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle.", "final": false}
+{"t": 18235, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们把所有人聚集在地图东侧的老灯塔,等待风暴过去,然后一起向城堡移动.", "final": false}
+{"t": 19088, "stream": "listen", "id": "listen-s2", "role": "source", "text": "the plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last.", "final": false}
+{"t": 19144, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们聚集所有人 在地图东侧的老灯塔, 等待到暴风雨过去, 然后一起向城堡移动 因为最后。", "final": false}
+{"t": 19390, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time,", "final": false}
+{"t": 19445, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们聚集所有人 在地图东侧的老灯塔, 等待到暴风雨过去, 然后一起向城堡移动 因为上次,", "final": false}
+{"t": 19693, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split.", "final": false}
+{"t": 19752, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们把所有人聚集在地图东侧的老灯塔,等待风暴过去,然后一起向城堡移动,因为我们上次分开.", "final": false}
+{"t": 19997, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up,", "final": false}
+{"t": 20052, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的旧灯塔里 等到暴风雨过去 然后一起向城堡移动 因为上次我们分开了", "final": false}
+{"t": 20605, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost,", "final": false}
+{"t": 20669, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是,我们聚集所有人 在地图东侧的老灯塔, 等待到暴风雨过去, 然后一起向城堡移动 因为上次我们分开和输了,", "final": false}
+{"t": 20905, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half,", "final": false}
+{"t": 20968, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集到地图东侧的老灯塔里, 等到风暴过去,然后一起向城堡移动, 因为上次我们分开,损失了一半,", "final": false}
+{"t": 21205, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes and then move together toward the castle because last time we split up and lost half the.", "final": false}
+{"t": 21506, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team.", "final": false}
+{"t": 21574, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的老灯塔里,等到暴风雨过去,然后一起向城堡移动,因为上次我们分头行动,失去了一半的队伍.", "final": false}
+{"t": 21810, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the,", "final": false}
+{"t": 21875, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的老灯塔里, 等到风暴过去,然后一起向城堡移动, 因为上次我们分开,失去了一半的队伍,", "final": false}
+{"t": 22112, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the first,", "final": false}
+{"t": 22182, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的老灯塔里, 等到风暴过去,然后一起向城堡移动, 因为上次我们分开 失去了一半的队伍在第一,", "final": false}
+{"t": 22414, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the first five,", "final": false}
+{"t": 22715, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the first five minutes.", "final": false}
+{"t": 22791, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的旧灯塔,等待风暴过去,然后一起向城堡移动,因为上次我们分头行动,在前五分钟就失去了一半的队伍.", "final": false}
+{"t": 23020, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old Lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the first five minutes.", "final": false}
+{"t": 23094, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的老灯塔,等待风暴过去,然后一起向城堡移动,因为上次我们分头行动,在前五分钟失去了一半的队伍.", "final": false}
+{"t": 23320, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the first five minutes.", "final": false}
+{"t": 23516, "stream": "listen", "id": "listen-s2", "role": "source", "text": "The plan for tonight is that we gather everyone at the old Lighthouse on the east side of the map, wait until the storm passes, and then move together toward the castle because last time we split up and lost half the team in the first five minutes.", "final": true}
+{"t": 23591, "stream": "listen", "id": "listen-t2", "role": "target", "ref": "listen-s2", "text": "今晚的计划是把所有人聚集在地图东侧的老灯塔,等待风暴过去,然后一起向城堡移动,因为上次我们分头行动,在前五分钟失去了一半的队伍.", "final": true}
+{"t": 24812, "stream": "speak", "id": "speak-s2", "role": "source", "text": "なお。", "final": false}
+{"t": 24821, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Zip.", "final": false}
+{"t": 25114, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带。", "final": false}
+{"t": 25129, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Then I'll take it.", "final": false}
+{"t": 25418, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路。", "final": false}
+{"t": 25433, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Then I'll lead the way.", "final": false}
+{"t": 26022, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路，我知。", "final": false}
+{"t": 26041, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Then I'll lead the way, I know.", "final": false}
+{"t": 26324, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路，我知道一条。", "final": false}
+{"t": 26346, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Then I'll lead the way. I know one.", "final": false}
+{"t": 26927, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路，我知道一条去灯塔。", "final": false}
+{"t": 26952, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Then I'll lead the way. I know a lighthouse.", "final": false}
+{"t": 27230, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路，我知道一条去灯塔的。", "final": false}
+{"t": 27533, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路，我知道一条去灯塔的记录。", "final": false}
+{"t": 27559, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "I'll lead the way. I know a lighthouse record.", "final": false}
+{"t": 28132, "stream": "speak", "id": "speak-s2", "role": "source", "text": "那我负责带路，我知道一条去灯塔的记路。", "final": true}
+{"t": 28162, "stream": "speak", "id": "speak-t2", "role": "target", "ref": "speak-s2", "text": "Then I'll lead the way. I know a way to the lighthouse.", "final": true}
+{"t": 29113, "stream": "listen", "id": "listen-s3", "role": "source", "text": "Whiish.", "final": false}
+{"t": 29122, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "呜呼.", "final": false}
+{"t": 29414, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave.", "final": false}
+{"t": 29423, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们该走了。", "final": false}
+{"t": 29719, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave it.", "final": false}
+{"t": 29729, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们应该离开它。", "final": false}
+{"t": 30021, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at7.", "final": false}
+{"t": 30032, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点离开", "final": false}
+{"t": 30624, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at seven, no.", "final": false}
+{"t": 30639, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点就走,不行", "final": false}
+{"t": 30927, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, no8.", "final": false}
+{"t": 30940, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分离开", "final": false}
+{"t": 31229, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at7, no8.", "final": false}
+{"t": 31530, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7. No a, sorry.", "final": false}
+{"t": 31546, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点离开没有,对不起。", "final": false}
+{"t": 31833, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, No8, sorry.", "final": false}
+{"t": 31854, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们应该在7号离开,8号,抱歉。", "final": false}
+{"t": 32140, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7. No8, sorry, not7.", "final": false}
+{"t": 32160, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点离开8号,抱歉,不是7号。", "final": false}
+{"t": 32436, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, No8, sorry, not7.", "final": false}
+{"t": 32738, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at seven, no8, sorry, not seven.", "final": false}
+{"t": 32768, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点,8点,抱歉,不是7点", "final": false}
+{"t": 33041, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, No8, sorry, not78.", "final": false}
+{"t": 33066, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们应该在7号,8号离开,抱歉,不是78号", "final": false}
+{"t": 33344, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, no8, sorry, not78.", "final": false}
+{"t": 33367, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分出发,抱歉,不是78号", "final": false}
+{"t": 33646, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at seven, no8, sorry, not seven,8, eight o'clock.", "final": false}
+{"t": 33947, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, no8, sorry, not7,8,8 o'clock.", "final": false}
+{"t": 33975, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分出发,抱歉,不是7点8分", "final": false}
+{"t": 34251, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at  seven, no8, sorry, not seven,8,8 o'clock because.", "final": false}
+{"t": 34284, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分离开,抱歉,不是7点8分,因为...", "final": false}
+{"t": 34552, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, no8, sorry, not7,8,8 o'clock because Mike.", "final": false}
+{"t": 34583, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分出发,抱歉,不是7点8分,因为迈克", "final": false}
+{"t": 34854, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, No8, sorry, not7,8,8 o'clock because Mike Cam.", "final": false}
+{"t": 35156, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, No8, sorry, not7,8,8 o'clock because Mike can't make it.", "final": false}
+{"t": 35189, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分出发,抱歉,不是7点8分 因为迈克赶不过来", "final": false}
+{"t": 35459, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, No8, sorry, not7,8,8 o'clock because Mike can't make it before.", "final": false}
+{"t": 35494, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分离开,抱歉,不是7点8分 因为迈克之前赶不上", "final": false}
+{"t": 35762, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at 7, no8, sorry, not7,8,8 o'clock, because Mike can't make it before then.", "final": false}
+{"t": 35800, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点8分出发,抱歉,不是7点8分 因为麦克在那之前赶不上了", "final": false}
+{"t": 36360, "stream": "listen", "id": "listen-s3", "role": "source", "text": "We should leave at seven, No8, sorry, not seven, eight, eight o'clock because Mike can't make it before then.", "final": true}
+{"t": 36403, "stream": "listen", "id": "listen-t3", "role": "target", "ref": "listen-s3", "text": "我们7点,8点,对不起,不是7点,8点,8点 因为麦克在那之前赶不上了", "final": true}
+{"t": 39513, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay。", "final": false}
+{"t": 39526, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好吧,我说...", "final": false}
+{"t": 39814, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okayッ okay okay。", "final": false}
+{"t": 39840, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "      ", "final": false}
+{"t": 40118, "stream": "listen", "id": "listen-s4", "role": "source", "text": "ok ok okay.", "final": false}
+{"t": 40131, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "OK,还好。", "final": false}
+{"t": 40421, "stream": "listen", "id": "listen-s4", "role": "source", "text": "ok okay okay, quick quick.", "final": false}
+{"t": 40721, "stream": "listen", "id": "listen-s4", "role": "source", "text": "O, ok, okay, quick quick.", "final": false}
+{"t": 40737, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "哦,好吧,好吧,快点。", "final": false}
+{"t": 41027, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick, quick, there you coming.", "final": false}
+{"t": 41055, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好,好,好,快,快,你来了。", "final": false}
+{"t": 41327, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick, quick. there're coming from the left.", "final": false}
+{"t": 41348, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好吧,好吧,好吧,快点,快点。左边来了", "final": false}
+{"t": 41633, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick, quick, there you coming from the left.", "final": false}
+{"t": 41930, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, there' you coming from the left grab the.", "final": false}
+{"t": 41956, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好,好,好,快点,你从左边过来抓。", "final": false}
+{"t": 42236, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, there you coming from the left, grab the blue crystal.", "final": false}
+{"t": 42268, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好吧,好吧,好吧,快点,你从左边过来,抓住蓝色的水晶。", "final": false}
+{"t": 42535, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick, quick, there you coming from the left, grab the blue crystal.", "final": false}
+{"t": 42573, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好,好,好,快,快,你从左边过来,抓住蓝色的水晶。", "final": false}
+{"t": 42837, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick, quick, there you coming from the left, grab the blue crystal and run to the.", "final": false}
+{"t": 43012, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边做。", "final": false}
+{"t": 43026, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "By doing.", "final": false}
+{"t": 43138, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, there you coming from the left, grab the blue crystal and run to the bridge.", "final": false}
+{"t": 43180, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好,好,好,快,你从左边过来,抓住蓝色的水晶,跑到桥上。", "final": false}
+{"t": 43314, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边做边。", "final": false}
+{"t": 43328, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "Make it a little bit.", "final": false}
+{"t": 43441, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick, quick, there you coming from the left, grab the blue crystal and run to the bridge.", "final": false}
+{"t": 43484, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好,好,好,快,快,你从左边过来,抓住蓝色的水晶,跑到桥上去.", "final": false}
+{"t": 43743, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, there you coming from the left, grab the blue crystal and run to the bridge go go go.", "final": false}
+{"t": 43786, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好吧,好吧,好,快点,你从左边过来,抓住蓝色的水晶,跑到桥上去。", "final": false}
+{"t": 43920, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边左边我来打。", "final": false}
+{"t": 43939, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "I'll play on the left side.", "final": false}
+{"t": 44045, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, there you coming from the left, grab the blue crystal and run to the bridge, go, go, go.", "final": false}
+{"t": 44222, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边左边我来挡住。", "final": false}
+{"t": 44241, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "I'll block the left side.", "final": false}
+{"t": 44347, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, there you coming from the left, grab the blue crystal and run to the bridge, go go go.", "final": false}
+{"t": 44390, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好,好,好,快,你从左边过来,抓住蓝色的水晶,跑到桥上去,去吧。", "final": false}
+{"t": 44525, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边左边我来挡住他们。", "final": false}
+{"t": 44543, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "I'll block them on the left side.", "final": false}
+{"t": 44645, "stream": "listen", "id": "listen-s4", "role": "source", "text": "Okay, okay, okay, quick quick, therere coming from the left, grab the blue crystal and run to the bridge, go, go go.", "final": true}
+{"t": 44689, "stream": "listen", "id": "listen-t4", "role": "target", "ref": "listen-s4", "text": "好了,好了,快点,从左边过来,抓住蓝色的水晶,跑到桥边,走,走。", "final": true}
+{"t": 45127, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边左边我来挡住他们，你们快。", "final": false}
+{"t": 45151, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "I'll block them on the left side. Come on.", "final": false}
+{"t": 45430, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边左边我来挡住他们，你们快跑。", "final": false}
+{"t": 45452, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "I'll block them on the left. Run.", "final": false}
+{"t": 46030, "stream": "speak", "id": "speak-s3", "role": "source", "text": "边左边我来挡住他们，你们快跑。", "final": true}
+{"t": 46052, "stream": "speak", "id": "speak-t3", "role": "target", "ref": "speak-s3", "text": "I'll block them on the left. Run.", "final": true}
+{"t": 48313, "stream": "listen", "id": "listen-s5", "role": "source", "text": "Oh.", "final": false}
+{"t": 48328, "stream": "listen", "id": "listen-t5", "role": "target", "ref": "listen-s5", "text": "瓳", "final": false}
+{"t": 48615, "stream": "listen", "id": "listen-s5", "role": "source", "text": "Alright.", "final": false}
+{"t": 48625, "stream": "listen", "id": "listen-t5", "role": "target", "ref": "listen-s5", "text": "还好。", "final": false}
+{"t": 48918, "stream": "listen", "id": "listen-s5", "role": "source", "text": "All right.", "final": false}
+{"t": 48934, "stream": "listen", "id": "listen-t5", "role": "target", "ref": "listen-s5", "text": "好吧,我们走 All right.", "final": false}
+{"t": 49521, "stream": "listen", "id": "listen-s5", "role": "source", "text": "All right, that was.", "final": false}
+{"t": 49532, "stream": "listen", "id": "listen-t5", "role": "target", "ref": "listen-s5", "text": "好吧,这是。", "final": false}
+{"t": 50126, "stream": "listen", "id": "listen-s5", "role": "source", "text": "All right, that was close.", "final": false}
+{"t": 50140, "stream": "listen", "id": "listen-t5", "role": "target", "ref": "listen-s5", "text": "好吧,这很接近。", "final": false}
+{"t": 51028, "stream": "listen", "id": "listen-s5", "role": "source", "text": "All right, that was close.", "final": true}
+{"t": 51045, "stream": "listen", "id": "listen-t5", "role": "target", "ref": "listen-s5", "text": "好吧,这很接近。", "final": true}
+{"t": 51813, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's.", "final": false}
+{"t": 51821, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "让我们来。", "final": false}
+{"t": 52115, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take.", "final": false}
+{"t": 52125, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "让我们去。", "final": false}
+{"t": 52418, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take a minute.", "final": false}
+{"t": 52428, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "让我们花一分钟。", "final": false}
+{"t": 53323, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take a minute and check.", "final": false}
+{"t": 53337, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "我们先检查一下", "final": false}
+{"t": 53627, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take a minute and check what.", "final": false}
+{"t": 53640, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "等一会再检查一下", "final": false}
+{"t": 53928, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take a minute and check whatever.", "final": false}
+{"t": 53945, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "让我们花一分钟 和检查什么。", "final": false}
+{"t": 54532, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take a minute and check what everyone has.", "final": false}
+{"t": 54548, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "让我们花一分钟 看看每个人都有什么。", "final": false}
+{"t": 55635, "stream": "listen", "id": "listen-s6", "role": "source", "text": "Let's take a minute and check what everyone has.", "final": true}
+{"t": 55651, "stream": "listen", "id": "listen-t6", "role": "target", "ref": "listen-s6", "text": "让我们花一分钟 看看每个人都有什么。", "final": true}
+{"t": 56212, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've.", "final": false}
+{"t": 56220, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我见过。", "final": false}
+{"t": 56514, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three.", "final": false}
+{"t": 56528, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "已得三门.", "final": false}
+{"t": 57120, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potion.", "final": false}
+{"t": 57133, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "吾有三药.", "final": false}
+{"t": 57422, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions.", "final": false}
+{"t": 58027, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two.", "final": false}
+{"t": 58044, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,二剂.", "final": false}
+{"t": 58932, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually.", "final": false}
+{"t": 58953, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,二剂,其实.", "final": false}
+{"t": 59535, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two actually.", "final": false}
+{"t": 59556, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,其实是两剂.", "final": false}
+{"t": 59839, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually just two.", "final": false}
+{"t": 59864, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,两剂,实际上只有两剂.", "final": false}
+{"t": 60142, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two pot.", "final": false}
+{"t": 60165, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三个药,两个,实际上,只有两个药。", "final": false}
+{"t": 60443, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions.", "final": false}
+{"t": 60745, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and.", "final": false}
+{"t": 60771, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,两剂,实际上,只有两剂和.", "final": false}
+{"t": 61047, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map.", "final": false}
+{"t": 61078, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三道药,两道,其实只有两道药和一张地图.", "final": false}
+{"t": 61349, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map of the.", "final": false}
+{"t": 61387, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,二剂,实际上,只有两剂和一张地图.", "final": false}
+{"t": 61652, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map of the north.", "final": false}
+{"t": 61954, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map of the northern.", "final": false}
+{"t": 61985, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三剂,二剂,其实,只有两剂和北方的地图.", "final": false}
+{"t": 62259, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map of the northern cave.", "final": false}
+{"t": 62297, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三道药,两道,其实只有两道药,还有北洞的地图.", "final": false}
+{"t": 62563, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map of the northern caves.", "final": false}
+{"t": 62604, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三道药,两道,实际上,只有两道药,还有北方洞穴的地图.", "final": false}
+{"t": 63158, "stream": "listen", "id": "listen-s7", "role": "source", "text": "I've got three potions, two, actually, just two potions and a map of the northern caves.", "final": true}
+{"t": 63197, "stream": "listen", "id": "listen-t7", "role": "target", "ref": "listen-s7", "text": "我有三道药,两道,实际上,只有两道药,还有北方洞穴的地图.", "final": true}
+{"t": 63713, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边。", "final": false}
+{"t": 63725, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I'm on it.", "final": false}
+{"t": 64015, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一。", "final": false}
+{"t": 64030, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I have one over here.", "final": false}
+{"t": 64319, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓。", "final": false}
+{"t": 64335, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I have a bow over here.", "final": false}
+{"t": 64621, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和。", "final": false}
+{"t": 64921, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和50。", "final": false}
+{"t": 64942, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and a 50.", "final": false}
+{"t": 65226, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0之间。", "final": false}
+{"t": 65248, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow between five and zero.", "final": false}
+{"t": 65527, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0日剑。", "final": false}
+{"t": 65554, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and a 50-year-old sword.", "final": false}
+{"t": 65828, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0日箭，还。", "final": false}
+{"t": 66130, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0日箭，还有一。", "final": false}
+{"t": 66158, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and a five-day arrow and one more.", "final": false}
+{"t": 66435, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0日剑，还有一个。", "final": false}
+{"t": 66467, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and a 50-year-old sword and one more.", "final": false}
+{"t": 66742, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五十日箭，还有一个不。", "final": false}
+{"t": 66776, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and a 50-day arrow and one no.", "final": false}
+{"t": 67036, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0日箭，还有一个不对。", "final": false}
+{"t": 67338, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0支箭，还有一个不对，是。", "final": false}
+{"t": 67368, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and five arrows and one wrong, yes.", "final": false}
+{"t": 67641, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0支箭，还有一个不对，是两个。", "final": false}
+{"t": 67676, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and 50 arrows on my side and one wrong, two.", "final": false}
+{"t": 67946, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五十支箭，还有一个不对，是两个回城。", "final": false}
+{"t": 67989, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and 50 arrows on my side, and there's one wrong, two back to town.", "final": false}
+{"t": 68254, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0之箭，还有一个不对，是两个回程卷。", "final": false}
+{"t": 68547, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0支箭，还有一个不对，是两个回程卷轴。", "final": false}
+{"t": 68597, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and 50 arrows on my side, and there's one wrong, two return scrolls.", "final": false}
+{"t": 68850, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0之箭，还有一个不对，是两个回程卷轴。", "final": false}
+{"t": 68894, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and a 50 arrow, and there's one wrong, two return scrolls.", "final": false}
+{"t": 69154, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0支箭，还有一个不对，是两个回程卷轴。", "final": false}
+{"t": 69248, "stream": "speak", "id": "speak-s4", "role": "source", "text": "我这边有一把弓和五0支箭，还有一个不对，是两个回程卷轴。", "final": true}
+{"t": 69297, "stream": "speak", "id": "speak-t4", "role": "target", "ref": "speak-s4", "text": "I've got a bow and 50 arrows on my side, and there's one wrong, two return scrolls.", "final": true}
+{"t": 69513, "stream": "listen", "id": "listen-s8", "role": "source", "text": "We。", "final": false}
+{"t": 69522, "stream": "listen", "id": "listen-t8", "role": "target", "ref": "listen-s8", "text": "我们", "final": false}
+{"t": 69814, "stream": "listen", "id": "listen-s8", "role": "source", "text": "Wait, what did you?", "final": false}
+{"t": 69828, "stream": "listen", "id": "listen-t8", "role": "target", "ref": "listen-s8", "text": "等等,你说什么?", "final": false}
+{"t": 70118, "stream": "listen", "id": "listen-s8", "role": "source", "text": "Wait, what did you say about that?", "final": false}
+{"t": 70132, "stream": "listen", "id": "listen-t8", "role": "target", "ref": "listen-s8", "text": "等等,你说什么来着?", "final": false}
+{"t": 70420, "stream": "listen", "id": "listen-s8", "role": "source", "text": "Wait, what did you say about the bridge?", "final": false}
+{"t": 70436, "stream": "listen", "id": "listen-t8", "role": "target", "ref": "listen-s8", "text": "等等,你说什么关于桥?", "final": false}
+{"t": 71221, "stream": "listen", "id": "listen-s8", "role": "source", "text": "Wait, what did you say about the bridge?", "final": true}
+{"t": 71240, "stream": "listen", "id": "listen-t8", "role": "target", "ref": "listen-s8", "text": "等等,你说什么关于桥?", "final": true}
+{"t": 71415, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说。", "final": false}
+{"t": 71431, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean.", "final": false}
+{"t": 71715, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说乔。", "final": false}
+{"t": 71730, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean Joe.", "final": false}
+{"t": 72017, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边。", "final": false}
+{"t": 72033, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean the bridge.", "final": false}
+{"t": 72321, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能。", "final": false}
+{"t": 72621, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能有埋。", "final": false}
+{"t": 72642, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean the bridge might be buried.", "final": false}
+{"t": 72926, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能有埋伏。", "final": false}
+{"t": 72949, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean, there might be an ambush on the bridge.", "final": false}
+{"t": 73527, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能有埋伏，最好。", "final": false}
+{"t": 73556, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean, there might be an ambush on the bridge, best of all.", "final": false}
+{"t": 73830, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能有埋伏，最好让路。", "final": false}
+{"t": 73864, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean, there might be an ambush on the bridge. Better get out of the way.", "final": false}
+{"t": 74134, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能有埋伏，最好绕路走。", "final": false}
+{"t": 74170, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean, there might be an ambush on the bridge. It's better to go around.", "final": false}
+{"t": 74933, "stream": "speak", "id": "speak-s5", "role": "source", "text": "我是说桥那边可能有埋伏，最好绕路走。", "final": true}
+{"t": 74970, "stream": "speak", "id": "speak-t5", "role": "target", "ref": "speak-s5", "text": "I mean, there might be an ambush on the bridge. It's better to go around.", "final": true}
+{"t": 75212, "stream": "listen", "id": "listen-s9", "role": "source", "text": "Oh.", "final": false}
+{"t": 75227, "stream": "listen", "id": "listen-t9", "role": "target", "ref": "listen-s9", "text": "瓳", "final": false}
+{"t": 75514, "stream": "listen", "id": "listen-s9", "role": "source", "text": "Oh, Iス。", "final": false}
+{"t": 75526, "stream": "listen", "id": "listen-t9", "role": "target", "ref": "listen-s9", "text": "瓳и摆", "final": false}
+{"t": 75817, "stream": "listen", "id": "listen-s9", "role": "source", "text": "Oh, I see.", "final": false}
+{"t": 75833, "stream": "listen", "id": "listen-t9", "role": "target", "ref": "listen-s9", "text": "哦 原来如此 Oh, I see.", "final": false}
+{"t": 76421, "stream": "listen", "id": "listen-s9", "role": "source", "text": "Oh, I see。", "final": false}
+{"t": 76434, "stream": "listen", "id": "listen-t9", "role": "target", "ref": "listen-s9", "text": "原来如此啊", "final": false}
+{"t": 76720, "stream": "listen", "id": "listen-s9", "role": "source", "text": "Oh I see。", "final": true}
+{"t": 76734, "stream": "listen", "id": "listen-t9", "role": "target", "ref": "listen-s9", "text": "原来如此", "final": true}
+{"t": 77113, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's.", "final": false}
+{"t": 77124, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那就让我们来。", "final": false}
+{"t": 77414, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through.", "final": false}
+{"t": 77423, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那就让我们通过。", "final": false}
+{"t": 77717, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the.", "final": false}
+{"t": 77728, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那让我们通过一下。", "final": false}
+{"t": 78020, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the cave.", "final": false}
+{"t": 78322, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves.", "final": false}
+{"t": 78339, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "后过洞山.", "final": false}
+{"t": 78624, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead.", "final": false}
+{"t": 78638, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那我们就穿过洞穴吧", "final": false}
+{"t": 79529, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead's longer.", "final": false}
+{"t": 79549, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴 而不是更长的时间。", "final": false}
+{"t": 80134, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at no.", "final": false}
+{"t": 80158, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴, 它更长,但否。", "final": false}
+{"t": 80437, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody.", "final": false}
+{"t": 80464, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴,它更长, 但至少没有人。", "final": false}
+{"t": 80740, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be.", "final": false}
+{"t": 80767, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "然后让我们穿过洞穴,它会更长, 但至少没有人会。", "final": false}
+{"t": 81041, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be waiting.", "final": false}
+{"t": 81342, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be waiting for.", "final": false}
+{"t": 81372, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "然后让我们穿过洞穴, 它的更长, 但至少没有人会等待。", "final": false}
+{"t": 81646, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be waiting for us.", "final": false}
+{"t": 81677, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴, 它的更长, 但至少没有人会等待我们。", "final": false}
+{"t": 81950, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be waiting for us there.", "final": false}
+{"t": 81983, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴, 它的时间更长, 但至少没有人会等待我们在那里。", "final": false}
+{"t": 83156, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be waiting for us there, probably.", "final": false}
+{"t": 83192, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴, 它的更长, 但至少没有人会等待我们在那里,可能。", "final": false}
+{"t": 83958, "stream": "listen", "id": "listen-s10", "role": "source", "text": "Then let's go through the caves instead, it's longer, but at least nobody will be waiting for us there, probably.", "final": true}
+{"t": 83995, "stream": "listen", "id": "listen-t10", "role": "target", "ref": "listen-s10", "text": "那么让我们穿过洞穴, 它的更长, 但至少没有人会等待我们在那里,可能。", "final": true}
