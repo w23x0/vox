@@ -17,6 +17,7 @@ import (
 	"github.com/w23x0/Vox/app/pipeline"
 	nodedrv "github.com/w23x0/Vox/drivers/node" // 也注册了 node driver：借来的机器靠它当上游
 	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/node"
 )
 
 // 推给前端的事件。RegisterEvent 让绑定生成器给前端生成带类型的事件定义。
@@ -49,6 +50,9 @@ type VoxService struct {
 	running map[pipeline.Kind]*pipeline.Pipeline
 
 	api apiState // App 开的内核接口（api.go）
+
+	caps    *node.Captions // 字幕流和听的人（listeners.go），启动时定下；开不起来时为 nil
+	capsErr string
 
 	ov  overlayState // 悬浮字幕窗（overlay.go）
 	hk  hotkeyState  // 全局热键（hotkeys.go）
@@ -90,7 +94,8 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	if err := s.rebuild(); err != nil {
 		return err
 	}
-	s.startAPI() // 开不起来只在「接口」页提示，不影响翻译
+	s.loadCaptions() // 在接口之前：接口也挂字幕流（/v1/captions）
+	s.startAPI()     // 开不起来只在「接口」页提示，不影响翻译
 	return nil
 }
 
@@ -98,6 +103,7 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 func (s *VoxService) ServiceShutdown() error {
 	defer s.closeVRChat() // 关掉亮着的 typing 指示
 	defer s.closeHotkeys()
+	defer s.closeCaptions() // 在接口关掉之后：defer 倒序
 	defer s.closeAPI()
 	if s.rec != nil {
 		defer func() {
@@ -330,6 +336,14 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 	}
 	if err := s.sys.Status(); err != nil {
 		return errNoAudio(err)
+	}
+	cfg.Delivery = nil
+	if cfg.Deliver {
+		d, err := s.delivery()
+		if err != nil {
+			return err
+		}
+		cfg.Delivery = d
 	}
 	p, err := pipeline.Start(s.sys, s.tenant, cfg, pipeline.Callbacks{
 		Status: func(st pipeline.Status) { s.app.Event.Emit(eventStatus, st) },

@@ -77,21 +77,43 @@ JSON 形式（文本 / 控制帧走它）：
 | `GET /v1/profiles` | 当前租户的 profile：`[{name, driver, spec?}]`，`spec` 里有 `modes`、`audio_in` / `audio_out`（`{codec, rate, channels}`）、`upstream` |
 | `POST /v1/profiles/{name}/probe` | 量本机到 `name` 背后每台机器的往返（路线就量它所有经别的机器的候选），记进选路统计；回 `[{profile, node, rtt?, error?}]`（`rtt` 纳秒）。全在本机调的回 422。路线候选的统计（`GET /v1/profiles` 里 `route.candidates`）另有 `model`（调模型那台出第一个字，纳秒）和 `rtt`。 |
 | `GET /v1/sessions` | 进行中的会话 |
+| `GET /v1/sessions/{id}` | 一个会话的信息：`via`（路线选中的候选）、`node`（调模型的机器）、`security`；带代送的还有 `legs`（`{up, model, down:{听的人: 纳秒}}`，三段单程） |
 | `DELETE /v1/sessions/{id}` | 取消一个会话 |
-| `POST /v1/unary` | 请求 `{"profile","input","params"?,"thread"?}`；响应 `{"session","text","frames":[…]}`。超时 2 分钟。 |
+| `POST /v1/unary` | 请求 `{"profile","input","params"?,"thread"?,"deliver"?}`；响应 `{"session","text","frames":[…],"info":{…}}`（`info` 同上）。超时 2 分钟。 |
 | `POST /v1/stream` | 同上，响应是 SSE：每帧一个 `event: frame`（data 是 JSON 帧），最后 `event: done`（data 是 `{}` 或 `{"error":…}`）。响应头 `X-Vox-Session`。 |
 
-`input` 作为一个纯文本帧送进去；`params` 原样交给 driver。错误回 `{"error":"…"}`，状态码同[兼容接口的错误表](compat.md#错误)。
+`input` 作为一个纯文本帧送进去；`params` 原样交给 driver；`deliver` 见下面「把字直接送给听的人」。错误回 `{"error":"…"}`，状态码同[兼容接口的错误表](compat.md#错误)。
 
 ```sh
 curl -s localhost:8080/v1/unary -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"echo","input":"hi"}'
 curl -sN localhost:8080/v1/stream -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"echo","input":"hi"}'
 ```
 
+### 把字直接送给听的人（`/v1/captions`）
+
+「B 直接看 A 的字」（SCENARIOS 第 9 节）：本机持有字幕流，选中的中继调完模型把字直接写进流，听的人在中继上看，字不绕回本机。中继要对方用 `vox -node -relay` 开着、本机经它直连调模型（`node` driver 的 `url`）。
+
+| 路由 | 说明 |
+|---|---|
+| `GET /v1/captions` | 本机的字幕流：`[{id, addr, sealed, listeners:[{machine, name, not_after, added}], members}]` |
+| `POST /v1/captions` | 建一条：`{"id"?, "plain"?}`（缺省随机 ID、加密），回 201 |
+| `GET` / `DELETE /v1/captions/{id}` | 看 / 删一条（删了听的人全断） |
+| `POST /v1/captions/{id}/listeners` | 加听的人：`{"machine", "name"?, "profile"?, "ttl"?}`。`machine` 是对方的 `vox id`；`profile` 是你要用的模型或路线，邀请里列它背后能代送的中继（缺省列全部）；`ttl` 是 Go 时长（缺省 720h）。回 `{listener, invite, relays}`，没有能代送的中继回 422。再加一次同一个人只改名字，凭证不换 |
+| `DELETE /v1/captions/{id}/listeners/{machine}` | 撤销：踢掉他，加密流换一把密钥，回 204 |
+
+开会话时带上流 ID：`/v1/unary`、`/v1/stream` 请求体里 `"deliver":"<id>"`，`/v1/ws` 加 `&deliver=<id>`。路线只在能代送的候选里选（按 A → 中继 + 出第一个字 + 中继 → 听的人的平均），选了谁、三段多长看 `GET /v1/sessions/{id}`。流不存在 404，路线里没有能代送的候选 422。
+
+```sh
+id=$(curl -s localhost:8080/v1/captions -H "Authorization: Bearer $VOX_TOKEN" -d '{}' | jq -r .id)
+curl -s localhost:8080/v1/captions/$id/listeners -H "Authorization: Bearer $VOX_TOKEN" -d "{\"machine\":\"<B 的 vox id>\",\"profile\":\"r\"}" | jq -r .invite
+# 把邀请发给 B，B 运行：vox listen -invite <邀请>
+# A 开会话：ws://127.0.0.1:8080/v1/ws?profile=r&deliver=$id
+```
+
 ## WebSocket（`wsgw`）
 
 ```
-GET /v1/ws?profile=<名字>[&mode=duplex|stream|unary][&params=<URL 编码的 JSON>][&thread=<句柄>]   打开并拥有一个会话（mode 缺省 duplex）
+GET /v1/ws?profile=<名字>[&mode=duplex|stream|unary][&params=<URL 编码的 JSON>][&thread=<句柄>][&deliver=<字幕流 ID>]   打开并拥有一个会话（mode 缺省 duplex）
 GET /v1/ws?attach=<会话 ID>                                                                         只读旁听一个已有会话
 ```
 

@@ -41,6 +41,10 @@ type Config struct {
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
+	// Deliver 是「把字直接送给听的人」：由内核挑一台中继调模型，那台把字写进 Delivery 那条字幕流，
+	// 听的人在中继上看字（SCENARIOS 第 9 节）。Delivery 由 App 后端按 Deliver 填，前端碰不到。
+	Deliver  bool               `json:"deliver"`
+	Delivery *contract.Delivery `json:"-"`
 }
 
 // 状态值。
@@ -70,12 +74,33 @@ type Route struct {
 	Path     string            `json:"path"`
 	Vendor   string            `json:"vendor"` // 厂商显示名
 	Model    string            `json:"model"`  // 模型显示名
+	// Legs 是送给听的人时这条线路三段的实测（engine.Legs），不送或还没量到时为空。
+	Legs *Legs `json:"legs,omitempty"`
+}
+
+// Legs 是「开口 → 听的人看到第一个字」拆成的三段，单位毫秒，单程（往返折半）。
+type Legs struct {
+	Up        int `json:"up"`        // 本机 → 调模型的那台
+	Model     int `json:"model"`     // 那台出第一个字
+	Down      int `json:"down"`      // 那台 → 听的人（取平均；没量到为 0）
+	Worst     int `json:"worst"`     // 到最慢的那个听的人的总时间
+	Total     int `json:"total"`     // 总时间，听的人取平均（内核按它选中继）
+	Listeners int `json:"listeners"` // 量到的听的人数
+}
+
+func legsOf(l *engine.Legs) *Legs {
+	if l == nil {
+		return nil
+	}
+	ms := func(d time.Duration) int { return int(d.Round(time.Millisecond) / time.Millisecond) }
+	total := l.Total()
+	return &Legs{Up: ms(l.Up), Model: ms(l.Model), Down: ms(total - l.Up - l.Model), Worst: ms(l.Worst()), Total: ms(total), Listeners: len(l.Down)}
 }
 
 // routeOf 把内核的会话信息翻成给人看的路线。m 是选中的模型，提供厂商和模型的显示名。
 // name 把机器身份换成用户在名单里起的名字（可为 nil；返回空 = 没起过名字，界面显示身份的前几位）。
 func routeOf(info engine.SessionInfo, m Model, name func(string) string) *Route {
-	r := &Route{Machine: "本机", Node: info.Node, Security: info.Security, Vendor: m.VendorName, Model: m.Title}
+	r := &Route{Machine: "本机", Node: info.Node, Security: info.Security, Vendor: m.VendorName, Model: m.Title, Legs: legsOf(info.Legs)}
 	if info.Node != "" {
 		r.Machine = ""
 		if name != nil {
@@ -343,8 +368,11 @@ func errText(err error) string {
 
 // session 跑一个内核会话直到它结束；返回期间是否进入过就绪状态，以及结束原因。
 func (p *Pipeline) session(ctx context.Context, profile string, params json.RawMessage) (ready bool, err error) {
-	sess, err := p.t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params})
+	sess, err := p.t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params, Deliver: p.cfg.Delivery})
 	if err != nil {
+		if p.cfg.Delivery != nil && (errors.Is(err, engine.ErrNoRoute) || errors.Is(err, contract.ErrNoDelivery)) {
+			return false, fmt.Errorf("开了「送给听的人」，但这个模型没有能当中继的机器（要借一台开着中继、也有这个模型的机器，对方运行 vox -node -relay）：%w", err)
+		}
 		return false, err
 	}
 	defer sess.Cancel()

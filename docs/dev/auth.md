@@ -90,4 +90,6 @@ vox ping -token vt1.… ws://中继:8080/v1/node                                
 vox listen -token <订阅凭证> -relay ws://中继1:8080/v1/node,probe1 -relay ws://中继2:8080/v1/node,probe2
 ```
 
-`probeN` 是上面那张「只量延迟」的凭证（调用方从自己调那台的凭证往下分）。`vox listen` 定期拿它量到各候选中继的往返，那台记下来，调用方再量那台时一并拿到，按整段延迟选中继；收到的帧一行一个 JSON 打到标准输出。带代送开会话这一期只有 Go 接口（`engine.OpenOptions.Deliver` + `node.Delivery`），没有 HTTP / WS 入口。
+`probeN` 是上面那张「只量延迟」的凭证（调用方从自己调那台的凭证往下分）。`vox listen` 定期拿它量到各候选中继的往返，那台记下来，调用方再量那台时一并拿到，按整段延迟选中继；收到的帧一行一个 JSON 打到标准输出。
+
+平常不用手拼这些：调用方在本机 `POST /v1/captions/{id}/listeners`（或 App「听的人」页）按对方的 `vox id` 加人，拿到一条 `vi1.` 开头的邀请，里面就是绑定对方的订阅凭证和每台候选中继一张「只能量」凭证，对方 `vox listen -invite <邀请>` 即可。开会话带 `deliver` 见 [protocol.md](protocol.md#把字直接送给听的人v1captions)。邀请是凭证，按凭证保管；移出名单 = 撤销订阅凭证 + 加密流换钥。

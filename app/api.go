@@ -223,8 +223,9 @@ func (a *apiState) closeLocked() {
 
 // apiHandler 组装本机接口：和 cmd/vox 同一套（gateway/entry）。
 // 所有请求都落在 App 的租户 "local" 上：换密钥会重建这个租户，按 ID 每次现查，所以总是用最新的。
+// 字幕流也挂上（/v1/captions、deliver=app）：外部程序开的会话也能把字送给 App 里加的听的人。
 func apiHandler(s *VoxService, token string) (http.Handler, error) {
-	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token})
+	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token, Captions: s.caps})
 }
 
 func (s *VoxService) closeAPI() {
