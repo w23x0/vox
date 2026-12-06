@@ -12,7 +12,8 @@
     venv/bin/python -I gateway/compatgw/testdata/realtime_sdk.py http://127.0.0.1:18080/v1 "$(cat token)"
 
 echo 把输入原样送回：文本条目回成文本增量，音频回成音频增量；echo16k 声明 16 kHz，
-音频往返要经过网关两次重采样（24k→16k→24k）。response 在模型安静约 1 秒后结束。
+音频往返要经过网关两次重采样（24k→16k→24k）。echo 回完一句文本就发 turn_end，response 立即结束；
+音频没有断句信息，response 在模型安静约 1 秒后结束（网关的兜底）。
 """
 
 import asyncio

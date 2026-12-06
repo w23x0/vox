@@ -55,8 +55,8 @@ func (m *chatModel) Run(ctx context.Context, c contract.Call) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("dashscope: HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("dashscope: %w", httpError(resp.StatusCode, body))
 	}
 	if c.Mode == contract.ServerStream {
 		return readSSE(ctx, resp.Body, c)
@@ -200,23 +200,46 @@ func readUnary(ctx context.Context, r io.Reader, c contract.Call) error {
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *usage `json:"usage"`
+		Usage *usage          `json:"usage"`
+		Error json.RawMessage `json:"error"`
+		Code  string          `json:"code"`
 	}
-	if err := json.NewDecoder(r).Decode(&resp); err != nil {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("dashscope: read: %w", err)
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("dashscope: decode: %w", err)
 	}
 	if len(resp.Choices) == 0 {
+		if code, msg, ok := errorBody(body); ok && (resp.Error != nil || resp.Code != "") {
+			return fmt.Errorf("dashscope: %w", classify(0, code, msg)) // HTTP 200 里装着错误
+		}
 		return errors.New("dashscope: no choices in response")
 	}
 	resp.Usage.report(c)
-	return c.Out.Put(ctx, contract.Text(resp.Choices[0].Message.Content))
+	ch := resp.Choices[0]
+	if err := c.Out.Put(ctx, contract.Text(ch.Message.Content)); err != nil {
+		return err
+	}
+	return c.Out.Put(ctx, finishReason(ch.FinishReason).Frame())
 }
 
 // readSSE 逐行解析 "data: {...}"，每个非空 delta 变成一个文本帧，直到 [DONE]。
+//
+// finish_reason 在最后一个带内容的块里，usage 在其后 choices 为空的块里（stream_options.include_usage），
+// 所以 turn_end 等到 [DONE] 才发。
+//
+// 流里也可能来错误块（SDK 的 _sse_error_body 认 {"error":{…}} 和顶层 {"code",…} 两种）。
+// 已经吐过字之后被内容审核拦下，按 OpenAI 的惯例算「这一轮被过滤、到此为止」（content_filter），
+// 而不是把已经给出的内容作废；其余错误照常返回。
 func readSSE(ctx context.Context, r io.Reader, c contract.Call) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	var finish string
+	started := false
 	for sc.Scan() {
 		data, ok := strings.CutPrefix(sc.Text(), "data:")
 		if !ok {
@@ -224,24 +247,39 @@ func readSSE(ctx context.Context, r io.Reader, c contract.Call) error {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return nil
+			return c.Out.Put(ctx, finishReason(finish).Frame())
 		}
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
 					Content string `json:"content"`
 				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage *usage `json:"usage"`
+			Usage *usage          `json:"usage"`
+			Error json.RawMessage `json:"error"`
+			Code  string          `json:"code"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("dashscope: bad SSE chunk: %w", err)
 		}
+		if (chunk.Error != nil && string(chunk.Error) != "null") || chunk.Code != "" {
+			code, msg, _ := errorBody([]byte(data))
+			ue := classify(0, code, msg)
+			if started && ue.Class == contract.UpstreamContentFilter {
+				return c.Out.Put(ctx, contract.TurnEnd{Reason: contract.TurnContentFilter, Code: code, Message: msg}.Frame())
+			}
+			return fmt.Errorf("dashscope: %w", ue)
+		}
 		chunk.Usage.report(c)
 		for _, ch := range chunk.Choices {
+			if ch.FinishReason != nil && *ch.FinishReason != "" {
+				finish = *ch.FinishReason
+			}
 			if ch.Delta.Content == "" {
 				continue
 			}
+			started = true
 			if err := c.Out.Put(ctx, contract.Text(ch.Delta.Content)); err != nil {
 				return err
 			}

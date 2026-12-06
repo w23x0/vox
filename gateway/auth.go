@@ -156,7 +156,7 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 
 // tokenOK 检查请求里的令牌。Anthropic SDK 默认把 API Key 放在 x-api-key 头里，所以也认它。
 // WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 另外接受 ?token=，
-// /v1/realtime 另外接受 OpenAI 的子协议写法（见 realtimeProtocolToken）。
+// /v1/realtime 和 /v1/realtime/translations 另外接受 OpenAI 的子协议写法（见 realtimeProtocolToken）。
 func tokenOK(r *http.Request, want []byte) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok && r.Header.Get("X-Api-Key") != "" {
@@ -165,7 +165,7 @@ func tokenOK(r *http.Request, want []byte) bool {
 	if !ok && r.URL.Path == "/v1/ws" {
 		got, ok = r.URL.Query().Get("token"), true
 	}
-	if !ok && r.URL.Path == "/v1/realtime" {
+	if !ok && (r.URL.Path == "/v1/realtime" || r.URL.Path == "/v1/realtime/translations") {
 		got, ok = realtimeProtocolToken(r)
 	}
 	// 常量时间比较：逐字节比较的耗时差异会泄露"前几位猜对了"。

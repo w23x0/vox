@@ -16,7 +16,8 @@ import (
 // 其余一律 400。
 //
 // 令牌既认 Authorization: Bearer 也认 x-api-key（Anthropic SDK 的默认写法），见 gateway.Guard。
-// stop_reason 一律是 end_turn：driver 拿不到上游的真实结束原因（和 Chat Completions 的 finish_reason 同一个问题）。
+// stop_reason 按 driver 的结束原因：stop → end_turn，length → max_tokens，content_filter → refusal
+// （Anthropic 用 refusal 表示「输出被安全机制拦下」）。命中 stop 序列也报 end_turn：上游只说 stop，分不出是哪一种。
 
 var messagesDialect = dialect{parse: parseMessages, fail: writeAnthropicError}
 
@@ -110,10 +111,21 @@ func messagesUsage(u *contract.Usage) map[string]int64 {
 	}
 }
 
-func (r *messagesReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage) {
+func stopReason(t contract.TurnEnd) string {
+	switch t.Reason {
+	case contract.TurnLength:
+		return "max_tokens"
+	case contract.TurnContentFilter:
+		return "refusal"
+	default:
+		return "end_turn"
+	}
+}
+
+func (r *messagesReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage, end contract.TurnEnd) {
 	r.m = m
 	content := []any{map[string]string{"type": "text", "text": text}}
-	writeJSON(w, http.StatusOK, r.message(content, "end_turn", messagesUsage(u)))
+	writeJSON(w, http.StatusOK, r.message(content, stopReason(end), messagesUsage(u)))
 }
 
 // 流式：事件名和 data 里的 type 相同。用量只在结束时才知道（上游最后才给），
@@ -132,11 +144,11 @@ func (r *messagesReply) delta(e *events, text string) {
 	})
 }
 
-func (r *messagesReply) end(e *events, u *contract.Usage) {
+func (r *messagesReply) end(e *events, u *contract.Usage, end contract.TurnEnd) {
 	e.send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
 	e.send("message_delta", map[string]any{
 		"type":  "message_delta",
-		"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
+		"delta": map[string]any{"stop_reason": stopReason(end), "stop_sequence": nil},
 		"usage": messagesUsage(u),
 	})
 	e.send("message_stop", map[string]string{"type": "message_stop"})

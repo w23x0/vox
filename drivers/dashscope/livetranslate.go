@@ -21,6 +21,8 @@ package dashscope
 // 生命周期：连上 → session.created → 发 session.update → session.updated（发 CtlReady）
 // → 持续 input_audio_buffer.append；服务端自己断句并推送结果，不需要 commit / response.create。
 // 输入结束发 session.finish，读到 session.finished 才算正常结束（之前的译文都会送达）。
+// 每个断句片段的译文以 response.done 收尾，driver 据此发 contract.CtlTurnEnd（原因见 errors.go 的 responseTurnEnd）。
+// 上游错误（握手失败、error 事件、网关层错误）按 errors.go 归类成 contract.UpstreamError。
 
 import (
 	"cmp"
@@ -210,8 +212,9 @@ type liveEvent struct {
 		ID string `json:"id"`
 	} `json:"item"`
 	Response struct {
-		Status string     `json:"status"`
-		Usage  *liveUsage `json:"usage"`
+		Status        string             `json:"status"`
+		StatusDetails *liveStatusDetails `json:"status_details"`
+		Usage         *liveUsage         `json:"usage"`
 	} `json:"response"`
 	Error *struct {
 		Type    string `json:"type"`
@@ -298,13 +301,18 @@ func (r *liveReceiver) next(ctx context.Context) (liveEvent, error) {
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return ev, fmt.Errorf("dashscope: bad event: %w", err)
 	}
+	return ev, ev.err()
+}
+
+// err 返回事件里报的上游错误（标准 error 事件或网关层的顶层 code），没有则为 nil。
+func (ev liveEvent) err() error {
 	if ev.Type == "error" && ev.Error != nil {
-		return ev, fmt.Errorf("dashscope: %s: %s (%s)", ev.Error.Code, ev.Error.Message, ev.Error.Type)
+		return fmt.Errorf("dashscope: %w", classify(0, cmp.Or(ev.Error.Code, ev.Error.Type), ev.Error.Message))
 	}
 	if ev.Type == "" && ev.Code != "" {
-		return ev, fmt.Errorf("dashscope: %s: %s", ev.Code, ev.Message)
+		return fmt.Errorf("dashscope: %w", classify(0, ev.Code, ev.Message))
 	}
-	return ev, nil
+	return nil
 }
 
 // handshake 等 session.created，发配置，再等 session.updated。
@@ -389,11 +397,13 @@ func (r *liveReceiver) handle(ctx context.Context, ev liveEvent) error {
 		return err
 
 	case "response.done":
+		// 一个断句片段的译文说完了：先报用量，再发 turn_end（原因按 response.status，见 responseTurnEnd）。
 		if u := ev.Response.Usage; u != nil {
 			cur := u.toContract()
 			r.call.Report(usageDelta(cur, r.used))
 			r.used = cur
 		}
+		return out.Put(ctx, responseTurnEnd(ev.Response.Status, ev.Response.StatusDetails).Frame())
 
 	case "session.finished":
 		return errFinished
@@ -420,5 +430,5 @@ func dialError(err error, resp *http.Response) error {
 		return fmt.Errorf("dashscope: connect: %w", err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	return fmt.Errorf("dashscope: connect: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	return fmt.Errorf("dashscope: connect: %w", httpError(resp.StatusCode, body))
 }

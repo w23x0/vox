@@ -127,8 +127,28 @@ func DecodeBinary(b []byte) (contract.Frame, error) {
 	}, nil
 }
 
+var upstreamStatus = map[contract.ErrorClass]int{
+	contract.UpstreamFailure:       http.StatusBadGateway,
+	contract.UpstreamBadRequest:    http.StatusBadRequest,
+	contract.UpstreamAuth:          http.StatusUnauthorized,
+	contract.UpstreamPermission:    http.StatusForbidden,
+	contract.UpstreamNotFound:      http.StatusNotFound,
+	contract.UpstreamContentFilter: http.StatusBadRequest,
+	contract.UpstreamRateLimit:     http.StatusTooManyRequests,
+}
+
 // HTTPStatus 把引擎/会话错误映射为 HTTP 状态码。
+//
+// 上游错误（contract.UpstreamError）按 driver 归好的类映射：参数错 / 内容审核 400、鉴权 401、
+// 无权或欠费 403、上游没有该模型 404、限流 429，上游自身故障 502。
 func HTTPStatus(err error) int {
+	var ue *contract.UpstreamError
+	if errors.As(err, &ue) {
+		if s, ok := upstreamStatus[ue.Class]; ok {
+			return s
+		}
+		return http.StatusBadGateway
+	}
 	switch {
 	case errors.Is(err, engine.ErrUnknownTenant):
 		return http.StatusUnauthorized
