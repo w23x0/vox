@@ -33,20 +33,27 @@ type OpenOptions struct {
 	// Lent：这次是替别的机器调（节点入口填）。只用本机自己的模型，不再经任何机器转：
 	// 路由只由发起的那台选，见 Tenant.Lendable。
 	Lent bool
+	// Deliver 是这次调用的字还要推给的收字方（「A 说的话到 B 看到的字」）。带了它，选路按整段延迟
+	// （发起方 → 调的那台 → 出第一个字 → 收字方）在本机、中继、收字方自己之间挑；挑中本机时会话自己推，
+	// 挑中别的机器时把委托交给它、由它推。字照样回给本机的订阅者。
+	Deliver []contract.Receiver
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。
 //
 // 先 Subscribe 再 Start，是为了保证订阅者不会错过模型的第一帧输出。
 type Session struct {
-	t      *Tenant
-	info   SessionInfo
-	model  contract.Model
-	spec   *contract.Spec
-	prep   contract.Prepared // 准备好的模型（远端节点的会话等）；会话结束时关闭
-	stat   string            // 记延迟统计用的 profile 名（路线时是候选）
-	param  json.RawMessage
-	thread string
+	t       *Tenant
+	info    SessionInfo
+	model   contract.Model
+	spec    *contract.Spec
+	prep    contract.Prepared   // 准备好的模型（远端节点的会话等）；会话结束时关闭
+	stat    string              // 记延迟统计用的 profile 名（路线时是候选）
+	push    []contract.Receiver // 本机调时由会话自己推字的收字方（见 OpenOptions.Deliver）
+	pushMu  sync.Mutex
+	pushErr map[string]error // 每个收字方推字的结果（nil = 还在推或推完了没出错）
+	param   json.RawMessage
+	thread  string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -112,6 +119,20 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 		}
 	}
 	route := t.routeOf(bm.model, prep)
+	var push []contract.Receiver
+	if len(o.Deliver) > 0 && route.Node == "" {
+		push = o.Deliver // 本机调：本机推；别的机器调时委托已在准备时交给它
+	}
+	var legs *Legs
+	if len(o.Deliver) > 0 {
+		var first string
+		if sp := specOf(bm.model); sp != nil {
+			first = sp.Node
+		}
+		if l, ok := t.legsFor(Candidate{Profile: used, Node: first, CandidateStats: t.stats.get(used)}, o.Deliver); ok {
+			legs = &l
+		}
+	}
 	var via, upstream string
 	if used != o.Profile {
 		via = used
@@ -135,12 +156,14 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 		spec:   spec,
 		prep:   prep,
 		stat:   used,
+		push:   push,
 		param:  o.Params,
 		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
 			Caller: o.Caller, Via: via, Node: route.Node, Security: route.Security,
+			Deliver: receiverIDs(o.Deliver), Legs: legs,
 		},
 		ctx: sctx,
 		cancel: func() {
@@ -257,6 +280,7 @@ func (s *Session) Start() {
 	}
 	in := make(chan contract.Frame)
 	go s.pump(in)
+	s.startPush()
 	go func() {
 		err := s.model.Run(s.ctx, contract.Call{
 			Mode:   s.info.Mode,

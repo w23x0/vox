@@ -96,8 +96,8 @@ func TestLegsMeasured(t *testing.T) {
 	}
 }
 
-// 听的人那一段：A 把调 B 的凭证往下分一张「只能量、绑定 C」的给 C；C 能 ping B，但调不了模型；
-// 别的机器拿着这张也用不了。
+// 往下分给别的机器的凭证：A 把调 B 的凭证分成「只能量」、绑定 C 的一张，再签来源证明（同 vnode.Delegate 的做法）。
+// C 能 ping B（带 A 签的来源证明时 B 按 A 放行，不带时按 C 本人放行），但调不了模型；来源证明对不上、换一台机器拿着都不行。
 func TestDelegatedProbe(t *testing.T) {
 	w := newWorld(t, `{}`)
 	c, _ := ident(t, t.TempDir(), "c")
@@ -105,6 +105,7 @@ func TestDelegatedProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d := contract.Delegation{Via: vnode.ViaProof(w.a, probe, c.PublicKey())}
 	dial := func() stream.Conn {
 		conn, err := streamws.Dial(context.Background(), w.nodeURL)
 		if err != nil {
@@ -113,9 +114,15 @@ func TestDelegatedProbe(t *testing.T) {
 		return conn
 	}
 	ctx := context.Background()
-	r, err := vnode.Ping(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, 4)
+	r, _, err := vnode.PingWith(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, 4, vnode.Request{Via: d.Via})
 	if err != nil || len(r.RTTs) != 4 || r.Min() <= 0 || r.Median() < r.Min() {
 		t.Fatalf("ping: %+v %v", r, err)
+	}
+	if _, err := vnode.Ping(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, 1); err != nil {
+		t.Fatalf("ping without via proof: %v", err)
+	}
+	if _, _, err := vnode.PingWith(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, 1, vnode.Request{Via: []byte("bogus")}); !errors.Is(err, stream.ErrHolder) {
+		t.Fatalf("ping with bad via proof: %v", err)
 	}
 	if _, err := vnode.Open(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, vnode.Request{Op: vnode.OpCall, Profile: "echo", Mode: contract.Unary}); !errors.Is(err, stream.ErrForbidden) {
 		t.Fatalf("call with probe token: %v", err)
@@ -127,7 +134,7 @@ func TestDelegatedProbe(t *testing.T) {
 	if _, err := vnode.Ping(ctx, dial(), vnode.DialOptions{Identity: w.a, Token: w.issue(t, w.s, stream.RightSignal, w.a.PublicKey(), nil).String()}, 1); !errors.Is(err, stream.ErrWrongStream) {
 		t.Fatalf("other node's token: %v", err)
 	}
-	if _, err := vnode.Ping(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, vnode.MaxPingRounds+1); err == nil {
+	if _, _, err := vnode.PingWith(ctx, dial(), vnode.DialOptions{Identity: c, Token: probe.String()}, vnode.MaxPingRounds+1, vnode.Request{Via: d.Via}); err == nil {
 		t.Fatal("too many rounds accepted")
 	}
 }

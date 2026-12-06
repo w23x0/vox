@@ -260,8 +260,16 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 	if len(cands) == 0 {
 		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: no candidate meets security %s (calls from other machines only use this machine's own models)", ErrNoRoute, name, rc.MinSecurity)
 	}
+	var order []Candidate
+	if len(o.Deliver) > 0 {
+		// 带收字方：按整段延迟排（见 deliver.go）。顺手在后台补量，下一次按实测选。
+		t.probeDeliver(name, rc.Candidates, o.Deliver)
+		order = t.deliverOrder(cands, o.Deliver)
+	} else {
+		order = t.e.selector.Order(name, cands)
+	}
 	var errs []error
-	for _, c := range t.e.selector.Order(name, cands) {
+	for _, c := range order {
 		bm := t.models[c.Profile]
 		if !slices.Contains(rc.Candidates, c.Profile) {
 			continue // Selector 不能塞进路线以外的 profile
@@ -292,14 +300,26 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 }
 
 func (t *Tenant) prepare(ctx context.Context, name string, bm boundModel, o OpenOptions) (contract.Prepared, time.Duration, error) {
+	po := contract.PrepareOptions{Mode: o.Mode, Params: o.Params, Thread: o.Thread}
+	if sp := specOf(bm.model); sp != nil && sp.Node != "" && len(o.Deliver) > 0 {
+		// 经别的机器调：字由那台推，把每个收字方的委托交给它。
+		ds, err := delegations(o.Deliver, sp.Node)
+		if err != nil {
+			return nil, 0, err
+		}
+		po.Deliver = ds
+	}
 	pr, ok := bm.model.(contract.Preparer)
 	if !ok {
+		if po.Deliver != nil {
+			return nil, 0, fmt.Errorf("engine: %s cannot deliver text to receivers", name)
+		}
 		return nil, 0, nil
 	}
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, PrepareTimeout)
 	defer cancel()
-	p, err := pr.Prepare(pctx, contract.PrepareOptions{Mode: o.Mode, Params: o.Params, Thread: o.Thread})
+	p, err := pr.Prepare(pctx, po)
 	if err != nil {
 		t.stats.fail(name, time.Now())
 		return nil, 0, err

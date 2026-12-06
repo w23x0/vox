@@ -68,6 +68,8 @@ type PrepareOptions struct {
 	Mode   Mode
 	Params json.RawMessage
 	Thread string
+	// Deliver 是要远端把这次调用的字直接推过去的收字方（见 Delegation）。不认的远端必须报错，不能悄悄只回给发起方。
+	Deliver []Delegation
 }
 
 // Preparer 是 Model 的可选接口：在读调用方的任何输入之前，先把上游准备好（连上远端节点、
@@ -99,4 +101,52 @@ type Timed interface {
 // 只有经别的机器调的模型（node driver）实现；本机直连厂商的那一段不归内核量。
 type Pinger interface {
 	Ping(ctx context.Context) (rtt time.Duration, err error)
+}
+
+// Delegation 是「A 说的话到 B 看到的字」里，发起方 A 交给真正调模型那台（X）的一个收字方 B：
+// X 拿着它自己连 B，把这次调用出的字直接推过去，不绕回 A。
+//
+// Token 是 A 从 B 签给 A 的送字凭证（RightDeliver）往下分出来的：只能送字、短期、绑定 X；
+// Via 是 A 用自己的机器身份签的来源证明（允许 X 替 A 送），B 据此确认字是 A 的、A 确实托付了 X。
+// X 就是 B 自己时（A 把声音交给 B、B 在本机调）不用连网，B 照样验这两样再显示。
+type Delegation struct {
+	Node  string `json:"node"`          // 收字方 B 的机器 ID
+	URL   string `json:"url,omitempty"` // B 的节点入口（直连地址）；X 是 B 自己时可以为空
+	Token string `json:"token"`
+	Via   []byte `json:"via"`
+}
+
+// Receiver 是一个收字方（B），由发起方 A 这边的配置提供（桌面 App 的借用名单、命令行参数）。
+// 内核按整段延迟挑由谁来调（A 自己、中继、或 B 自己），再由那台把字推给 B：
+//   - A 自己调时用 Open 直接推；
+//   - 交给别的机器（中继 R、或 B 自己）调时，用 Delegate 生成一份委托交给它。
+type Receiver interface {
+	// Node 是 B 的机器 ID。
+	Node() string
+	// Open 从本机开一条到 B 的送字连接。
+	Open(ctx context.Context) (Pusher, error)
+	// Ping 量本机到 B 的往返时间（A 自己调时最后一段的网络）。
+	Ping(ctx context.Context) (time.Duration, error)
+	// Delegate 生成交给机器 x（机器 ID）的委托，x 替本机把字推给 B。
+	Delegate(x string) (Delegation, error)
+}
+
+// Pusher 是一条到收字方的送字连接。
+type Pusher interface {
+	// Push 送一帧（文本、控制帧）。不可并发调用。
+	Push(ctx context.Context, f Frame) error
+	// Close 告诉对方送完了并等对方确认；返回对方报的错误（如被移出名单）。
+	Close() error
+}
+
+// DeliverProber 是 Model 的可选接口（node driver）：量本机到模型所在那台的往返，同时请那台量它到每个收字方的往返
+// （ds 是交给那台的委托）。发起方据此算「交给那台调」时整段多久。down 的键是收字方机器 ID，量不到的不列。
+type DeliverProber interface {
+	ProbeDeliver(ctx context.Context, ds []Delegation) (rtt time.Duration, down map[string]time.Duration, err error)
+}
+
+// LatencyHint 是 Model 的可选接口：模型所在那台自己报的「出第一个字」（它调这个模型时量的），
+// 本机还没经它调过时拿来估整段延迟。没有时 ok 为 false。
+type LatencyHint interface {
+	FirstTextHint() (d time.Duration, ok bool)
 }

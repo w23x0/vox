@@ -26,6 +26,10 @@ type SessionInfo struct {
 	// Node 是实际调模型的机器 ID；空 = 本机。Security 是整条路线的安全等级。
 	Node     string            `json:"node,omitempty"`
 	Security contract.Security `json:"security"`
+	// Deliver 是这次的字还推给哪些收字方（机器 ID），见 OpenOptions.Deliver。
+	Deliver []string `json:"deliver,omitempty"`
+	// Legs 是选中这条路时估的整段延迟（带收字方时才有，数据不全时为空）。
+	Legs *Legs `json:"legs,omitempty"`
 }
 
 // Stats 是会话结束时的统计。

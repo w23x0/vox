@@ -86,6 +86,7 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 		V: ProtoVersion, Op: req.Op, Token: o.Token, Pub: o.Identity.PublicKey(),
 		Proof:   stream.HolderProof(o.Identity, addr, transcript(roleCaller, challenge, nonce, binding)),
 		Profile: req.Profile, Params: req.Params, Thread: req.Thread, Nonce: nonce, Target: req.Target,
+		Deliver: req.Deliver, Via: req.Via,
 	}
 	if req.Op == OpCall {
 		h.Mode = req.Mode.String()
@@ -253,14 +254,26 @@ func (r PingResult) Median() time.Duration {
 // Ping 在 conn 上握手（op ping，凭证要 RightProbe），量 rounds 次往返，然后断开。
 // 握手那一来一回不算：它包含对方验凭证、签名的时间。对方是不认 ping 的旧版本时回 ErrBadRequest。
 func Ping(ctx context.Context, conn stream.Conn, o DialOptions, rounds int) (PingResult, error) {
+	r, _, err := PingWith(ctx, conn, o, rounds, Request{})
+	return r, err
+}
+
+// PingWith 同 Ping，请求里可以多带两样：Deliver（请对方先量它到这些收字方的往返，结果在返回的 Welcome.Down）、
+// Via（出示的是别人往下分给本机的送字凭证时的来源证明）。
+func PingWith(ctx context.Context, conn stream.Conn, o DialOptions, rounds int, extra Request) (PingResult, Welcome, error) {
 	if rounds <= 0 || rounds > MaxPingRounds {
 		conn.Close()
-		return PingResult{}, fmt.Errorf("node: ping 次数要在 1 到 %d 之间", MaxPingRounds)
+		return PingResult{}, Welcome{}, fmt.Errorf("node: ping 次数要在 1 到 %d 之间", MaxPingRounds)
 	}
-	c, err := Open(ctx, conn, o, Request{Op: OpPing})
+	c, err := Open(ctx, conn, o, Request{Op: OpPing, Deliver: extra.Deliver, Via: extra.Via})
 	if err != nil {
-		return PingResult{}, err
+		return PingResult{}, Welcome{}, err
 	}
+	res, err := pingRounds(ctx, c, rounds)
+	return res, c.Welcome, err
+}
+
+func pingRounds(ctx context.Context, c *ClientCall, rounds int) (PingResult, error) {
 	defer c.conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()

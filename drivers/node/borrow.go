@@ -129,7 +129,7 @@ func Merge(local map[string]engine.Profile, machines []Machine) (map[string]engi
 			if p.Name == "" || strings.Contains(p.Name, "@") {
 				continue // 对方的内部候选名（不该出现在列表里），不再往下套
 			}
-			cfg, err := json.Marshal(config{URL: m.URL, Token: m.Token, Profile: p.Name, Spec: p.Spec, Identity: m.Identity})
+			cfg, err := json.Marshal(config{URL: m.URL, Token: m.Token, Profile: p.Name, Spec: p.Spec, Latency: p.Latency, Identity: m.Identity})
 			if err != nil {
 				return nil, nil, err
 			}

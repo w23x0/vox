@@ -24,8 +24,10 @@ import (
 //	                                                    签一张「调本机模型」的凭证，打印出来交给对方
 //	vox token issue -rights signal -holder <ID> -ttl 720h
 //	                                                    常开节点上：签一张「经本机牵线」的凭证
+//	vox token issue -rights deliver -holder <ID> -ttl 720h
+//	                                                    签一张「可以给本机送字」的凭证（对方说的话翻好推给本机）
 //	vox token delegate -rights probe -holder <ID> -ttl 1h <凭证>
-//	                                                    从手里的凭证往下分一张（只能更小），比如「只能量延迟」的给听的人
+//	                                                    从手里的凭证往下分一张（只能更小），比如「只能量延迟」的
 //	vox token revoke <凭证>                             撤销一张本机签出的凭证（写进撤销名单，节点不用重启）
 //	vox token show <凭证>                               看凭证内容（不验证签名）
 //	vox ping -token <凭证> [-n 5] <ws://…/v1/node>     量本机到那个节点的往返（凭证要能调、能牵线或 probe）
@@ -39,6 +41,8 @@ func subcommand(args []string) (handled bool, err error) {
 		return true, cmdID(args[1:])
 	case "ping":
 		return true, cmdPing(args[1:])
+	case "say":
+		return true, cmdSay(args[1:])
 	case "token":
 		if len(args) < 2 {
 			return true, errors.New("用法：vox token issue|delegate|revoke|show …")
@@ -96,7 +100,7 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线）、probe（只能量延迟），可用逗号同时给")
+	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线）、probe（只能量延迟）、deliver（给本机送字），可用逗号同时给")
 	holder := fs.String("holder", "", "持有者的机器 ID（对方 vox id 打印的）；凭证只有那台机器能用。不给 = 谁拿到谁能用（不推荐）")
 	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 不限（只对 call 有意义）")
 	ttl := fs.Duration("ttl", 30*24*time.Hour, "有效期")
@@ -194,19 +198,20 @@ func parseRights(s string) (stream.Rights, error) {
 			out |= stream.RightSignal
 		case "probe":
 			out |= stream.RightProbe
+		case "deliver":
+			out |= stream.RightDeliver
 		default:
-			return 0, fmt.Errorf("未知权限 %q（call / signal / probe）", r)
+			return 0, fmt.Errorf("未知权限 %q（call / signal / probe / deliver）", r)
 		}
 	}
 	return out, nil
 }
 
 // cmdDelegate 从手里的凭证往下分一张。不需要本机身份：分凭证靠的是凭证里自带的末层私钥（见 stream.Token.Attenuate）。
-// 典型用法是 A 把自己调中继的凭证分一张「只能量延迟、绑定听的人那台机器、一小时过期」的给听的人，
-// 听的人用它 vox ping 那个中继，量出「中继 → 听的人」这一段，又调不了 A 的模型。
+// 典型用法是把手里的凭证分一张「只能量延迟、绑定另一台机器、一小时过期」的给它，让它量得到又调不了模型。
 func cmdDelegate(args []string) error {
 	fs := flag.NewFlagSet("vox token delegate", flag.ContinueOnError)
-	rights := fs.String("rights", "probe", "分出去的权限（只能是手里凭证的子集）：call、signal、probe")
+	rights := fs.String("rights", "probe", "分出去的权限（只能是手里凭证的子集）：call、signal、probe、deliver")
 	holder := fs.String("holder", "", "持有者的机器 ID；不给 = 谁拿到谁能用（不推荐）")
 	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 沿用手里的")
 	ttl := fs.Duration("ttl", time.Hour, "有效期（不会晚于手里的凭证）")

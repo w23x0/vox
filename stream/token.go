@@ -30,16 +30,20 @@ const (
 	RightSignal
 	// RightProbe：只量到这个节点的往返延迟（地址用 NodeAddr），不能调模型、不能牵线。
 	// 能调或能牵线的凭证自然也能量（见 implied）；单独给它，是为了让持有者往下分一张
-	// 「只能量」的给别的机器（听的人量自己到候选中继的延迟），不把调模型的权限一起交出去。
+	// 「只能量」的给别的机器（比如中继量自己到收字方的往返），不把调模型的权限一起交出去。
 	RightProbe
+	// RightDeliver：往这个节点送字（地址用 NodeAddr）：「A 说的话到 B 看到的字」里，B 签给 A，
+	// A 的模型出的字推给 B。A 可以往下分一张绑定中继的给中继，由中继直接推给 B（见 node 包的 deliver）。
+	// 和调模型分开：允许你给我送字不等于允许你用我的模型，反过来也一样。
+	RightDeliver
 
-	rightsAll = RightSubscribe | RightPublish | RightCall | RightSignal | RightProbe
+	rightsAll = RightSubscribe | RightPublish | RightCall | RightSignal | RightProbe | RightDeliver
 )
 
-// implied 补上一项权限隐含的权限：能调、能牵线就能量延迟。按层算有效权限时每层先补再取交集，
+// implied 补上一项权限隐含的权限：能调、能牵线、能送字就能量延迟（送字的那台要量自己到收字方的往返）。按层算有效权限时每层先补再取交集，
 // 所以从 call 往下分出 probe 不算放宽。
 func implied(r Rights) Rights {
-	if r&(RightCall|RightSignal) != 0 {
+	if r&(RightCall|RightSignal|RightDeliver) != 0 {
 		r |= RightProbe
 	}
 	return r
@@ -61,6 +65,9 @@ func (r Rights) String() string {
 	}
 	if r&RightProbe != 0 {
 		s = append(s, "probe")
+	}
+	if r&RightDeliver != 0 {
+		s = append(s, "deliver")
 	}
 	if len(s) == 0 {
 		return "none"
@@ -248,6 +255,9 @@ func (t *Token) IDs() []TokenID {
 	}
 	return ids
 }
+
+// Rights 返回这张凭证（按每层取交集后）实际有的权限。只是给持有方看自己能做什么；验证仍以 Verify 为准。
+func (t *Token) Rights() Rights { return t.effective().rights }
 
 // NotAfter 返回整条链叠加后的过期时间。不验证签名，只给撤销名单决定记多久用。
 func (t *Token) NotAfter() time.Time { return time.Unix(t.effective().notAfter, 0) }
@@ -501,6 +511,7 @@ type effective struct {
 	notAfter  int64
 	holder    ed25519.PublicKey
 	scope     []string // nil 表示不限
+	origin    ed25519.PublicKey
 }
 
 func (t *Token) effective() effective {
@@ -520,6 +531,9 @@ func (t *Token) effective() effective {
 		}
 		if b.holder != nil {
 			e.holder = b.holder
+			if e.origin == nil {
+				e.origin = b.holder
+			}
 		}
 		switch {
 		case b.scope == nil:
@@ -556,6 +570,9 @@ type Grant struct {
 	NotAfter  time.Time
 	// Holder 非空时，出示方还必须通过 CheckHolder。
 	Holder ed25519.PublicKey
+	// Origin 是链上第一次绑定的持有者：所有者签给的那台机器（之后往下分改绑了也不变）。
+	// 送字时它就是「谁说的话」：中继拿着改绑给自己的凭证来送，收字方据此知道字是谁的。
+	Origin ed25519.PublicKey
 	IDs    []TokenID
 	kinds  uint32
 	scope  []string
@@ -654,7 +671,7 @@ func (t *Token) Verify(addr Addr, need Rights, o VerifyOptions) (*Grant, error) 
 	if need&^e.rights != 0 {
 		return nil, fmt.Errorf("%w：需要 %s，凭证只有 %s", ErrForbidden, need, e.rights)
 	}
-	g := &Grant{Addr: addr, Rights: e.rights, NotAfter: time.Unix(e.notAfter, 0), Holder: e.holder, IDs: t.IDs(), kinds: e.kinds, scope: e.scope}
+	g := &Grant{Addr: addr, Rights: e.rights, NotAfter: time.Unix(e.notAfter, 0), Holder: e.holder, Origin: e.origin, IDs: t.IDs(), kinds: e.kinds, scope: e.scope}
 	if e.notBefore != 0 {
 		g.NotBefore = time.Unix(e.notBefore, 0)
 	}

@@ -11,26 +11,25 @@ import (
 	"github.com/w23x0/Vox/contract"
 )
 
-// 「B 直接看 A 的字」按整段延迟挑由哪台调模型（见 docs/ROADMAP.md 同名一节、SCENARIOS 第 9 节）。
-// 这里只管「测」：把一条线路拆成三段，各自量——
+// 带收字方时按整段延迟挑由哪台调模型（见 docs/ROADMAP.md「A 说的话到 B 看到的字（讨论中）」、deliver.go）。
+// 一条线路拆成三段，各自量：
 //
-//	Up    A → 调模型的那台      ：A ping 那台（Tenant.Probe），往返折半
-//	Model 那台出第一个字        ：那台自己量的（会话里 contract.Timed 回报，或 list/describe 里报的）
-//	Down  那台 → 每个听的人      ：听的人自己 ping 那台（node.Ping，凭 A 往下分的「只能量」凭证），往返折半
+//	Up    A → 调模型的那台 X    ：A ping X（Tenant.Probe / 带收字方开会话时后台量），往返折半；本机调为 0
+//	Model X 出第一个字          ：X 自己量的（会话里 contract.Timed 回报，或 list/describe 里报的）
+//	Down  X → 每个收字方         ：本机调时 A ping 收字方；别的机器调时 X 自己量（ping 带委托，X 量完在 welcome 里报）
 //
-// 三段分开量而不是拿整体延迟去减，是因为听的人那一段 A 根本感受不到：字不经过 A。
-// 怎么报给 A、按它怎么选，是后面的「送」「选」。单程按往返折半算：两个方向的路一般对称，
+// 三段分开量而不是拿整体延迟去减，是因为最后一段 A 感受不到：字不经过 A。单程按往返折半算：两个方向的路一般对称，
 // 不对称的部分我们也没有可靠的办法单独量（要对时）。
 
 // Legs 是一条线路的三段（单程）。
 type Legs struct {
 	Up    time.Duration `json:"up"`    // 发起方 → 调模型的那台；本机调为 0
 	Model time.Duration `json:"model"` // 那台收到第一帧输入 → 出第一个字
-	// Down 是那台 → 每个听的人，键是听的人的机器 ID。没有听的人（只有一端的情况）为空。
+	// Down 是那台 → 每个收字方，键是收字方的机器 ID。没有收字方（只有一端的情况）为空；那台就是收字方时为 0。
 	Down map[string]time.Duration `json:"down,omitempty"`
 }
 
-// Total 是从发起方开口到最慢的那个听的人看到第一个字。
+// Total 是从发起方开口到最慢的那个收字方看到第一个字。
 func (l Legs) Total() time.Duration {
 	var down time.Duration
 	for _, d := range l.Down {
@@ -39,7 +38,7 @@ func (l Legs) Total() time.Duration {
 	return l.Up + l.Model + down
 }
 
-// LegsOf 用一个候选的统计和听的人报来的往返时间（到这个候选的调模型那台）拼出三段。
+// LegsOf 用一个候选的统计和那台到每个收字方的往返时间拼出三段。
 // 还缺数据（那台没出过字、或经别的机器调却没 ping 过）时 ok 为 false：缺的段不能当 0 算。
 func LegsOf(c Candidate, downRTT map[string]time.Duration) (Legs, bool) {
 	if c.ModelSamples == 0 {

@@ -75,7 +75,7 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 
 `url` 是「接口」页列出的地址之一，`token` 是复制来的凭证，`profile` 是 App「模型」页里的模型名。直连是明文 WebSocket，没有通道绑定，跨不可信网络时防不了中间人。
 
-**只量延迟的凭证**：凭证有一项 `probe` 权限，只能量到那个节点的往返，不能调模型。能调或能牵线的凭证都隐含它，所以手里有调用凭证的一方可以往下分一张给别的机器量延迟（比如听的人量自己到候选中继），不用回去找节点主人：
+**只量延迟的凭证**：凭证有一项 `probe` 权限，只能量到那个节点的往返，不能调模型。能调或能牵线的凭证都隐含它，所以手里有调用凭证的一方可以往下分一张给别的机器量延迟，不用回去找节点主人：
 
 ```sh
 vox token delegate -rights probe -holder <对方 vox id> -ttl 1h "$(cat call-token)"   # 分一张，打印出来交给对方
@@ -83,3 +83,20 @@ vox ping -token vt1.… ws://中继:8080/v1/node                                
 ```
 
 分出来的凭证只会更小（权限、范围、有效期都不能放宽），绑定的那台之外谁拿到都用不了；撤销上一层，分出去的跟着失效。
+
+**送字的凭证**（「A 说的话到 B 看到的字」，模型还在讨论中，见 ROADMAP）：凭证有一项 `deliver` 权限，B 签给 A，A 的模型出的字就能推给 B。和调模型分开：允许你给我送字不等于允许你用我的模型。字由谁调模型就由谁推：
+
+- A 本机调：A 直接连 B 推。
+- A 借来的中继 R 调：A 把 B 的凭证往下分成「只能送字、绑定 R、12 小时」的一张，加上 A 签的来源证明（证明是 A 托付的，不是谁捡到凭证自己改绑的）交给 R，R 直连 B 推。B 看到的是「A 的字，经 R 送来」，名单按 A 判断。这一期 R 只用直连地址找 B。
+- B 自己调：A 把声音交给 B（B 也借给了 A），字不走网，直接进 B 的收件。
+
+由谁调按整段延迟选（A 到调的那台 + 那台出第一个字 + 那台到 B），见 `engine/deliver.go`。命令行联调：
+
+```sh
+vox token issue -rights call,deliver -holder <A 的 vox id>     # B 上签，交给 A
+vox -addr 0.0.0.0:8787 -node -inbox                              # B：收到的字打到标准输出
+vox say -config a.json -profile r -deliver to.json "你好"          # A：to.json = [{"url":"ws://B:8787/v1/node","token":"vt1.…"}]
+```
+
+桌面 App 里是名单上每台机器的「可以给我送字」开关；App 签的凭证带着 `deliver`，开关管放不放行，关掉立即断开。
+

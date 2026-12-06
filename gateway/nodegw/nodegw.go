@@ -49,6 +49,9 @@ type Server struct {
 	// Admit 在握手通过、开会话之前调用，可以做限流、按调用方限并发、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的调用会再调一次。
 	Admit func(node.Caller, node.Request) error
+	// Inbox 收别的机器推给本机的字（「A 说的话到 B 看到的字」里本机是 B）。nil 表示本机不收字，推字一律拒绝。
+	// 放行照样走 Admit：Caller.Origin 是字是谁的，Request.Op 是 node.OpDeliver。
+	Inbox Inbox
 
 	mu    sync.Mutex
 	calls map[*activeCall]struct{}
@@ -147,15 +150,21 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	req, caller := sc.Request(), sc.Caller()
-	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList && req.Op != node.OpPing {
+	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList && req.Op != node.OpPing && req.Op != node.OpDeliver {
 		// 牵线归常开节点（node.Rendezvous），调用入口不接。
 		sc.Reject(fmt.Errorf("%w：这里只接调用，不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
 	}
-	ten, err := s.tenant()
-	if err != nil {
-		sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
-		return err
+	if req.Op == node.OpDeliver && s.Inbox == nil {
+		sc.Reject(fmt.Errorf("%w：本机不收别的机器推来的字", node.ErrDenied))
+		return node.ErrDenied
+	}
+	var ten *engine.Tenant
+	if req.Op != node.OpDeliver {
+		if ten, err = s.tenant(); err != nil {
+			sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
+			return err
+		}
 	}
 
 	// 凭证到期就断开：会话 ctx 的期限跟着凭证走（长连接的实时翻译不会因为开始时有效就一直用下去）。
@@ -174,11 +183,16 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}
 	if req.Op == node.OpPing {
 		// 量往返不碰租户里的任何东西，Welcome 之后只回 pong。凭证和 Admit 照样过了上面那关。
-		if err := sc.Welcome(cctx, node.Welcome{}); err != nil {
+		// 带了收字方时先量本机到它们的往返，放在 welcome 里（发起方按整段延迟选由谁调）。
+		w := node.Welcome{Down: s.measureDown(cctx, caller, req.Deliver)}
+		if err := sc.Welcome(cctx, w); err != nil {
 			sc.Close()
 			return err
 		}
 		return sc.ServePing(cctx)
+	}
+	if req.Op == node.OpDeliver {
+		return s.serveDeliver(cctx, ctx, sc, caller)
 	}
 	if req.Op == node.OpDescribe {
 		return s.describe(cctx, sc, ten, req)
@@ -186,8 +200,14 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	if req.Op == node.OpList {
 		return s.list(cctx, sc, ten, caller)
 	}
+	recv, err := s.receivers(caller, req.Deliver)
+	if err != nil {
+		sc.Reject(err)
+		return err
+	}
 	sess, err := ten.Open(cctx, engine.OpenOptions{
 		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID, Lent: true,
+		Deliver: recv,
 	})
 	if err != nil {
 		sc.Reject(wireErr(err))
@@ -196,7 +216,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	audio := sess.Subscribe(queue.Realtime, audioBuf, contract.KindAudio)
 	other := sess.Subscribe(queue.Reliable, otherBuf, contract.KindText, contract.KindImage, contract.KindControl)
 	info := sess.Info()
-	w := node.Welcome{Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security}}
+	w := node.Welcome{Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security}, Delivering: len(recv) > 0}
 	if spec, ok := sess.Spec(); ok {
 		w.Spec = &spec
 	}

@@ -23,10 +23,17 @@
 //
 // op 为 "ping" 时只量往返：welcome 之后调用方发 ping（带不超过 64 字节的任意内容），服务端原样回 pong，
 // 调用方发 end 结束。凭证要的权限是 RightProbe（能调或能牵线的凭证都隐含它），所以调用方可以往下分一张
-// 「只能量」的凭证给别的机器（听的人量自己到候选中继的延迟）。
+// 「只能量」的凭证给别的机器（比如替 A 推字的中继量自己到收字方的往返）。
 //
 //	调用方 → 服务端  ping       任意内容（≤ 64 字节）
 //	服务端 → 调用方  pong       原样返回
+//
+// op 为 "deliver" 时是「A 说的话到 B 看到的字」里推字：调模型的那台（A 自己，或 A 托付的中继）连收字方 B，
+// welcome 之后只送 frame（文本、控制帧）和 end，B 收完回 done。凭证要 RightDeliver，地址是 B 的节点，
+// 并且必须绑过持有者：根层绑定的那台就是「谁说的话」（stream.Grant.Origin）。出示方不是它时（中继），
+// hello 里要带它签的来源证明 via（见 ViaProof），B 据此确认是它托付的。call 和 ping 的 hello 可以带 deliver：
+// 要调模型的那台把这次的字推给哪些收字方（contract.Delegation）；ping 时被量的那台先量自己到这些收字方的往返，
+// 放在 welcome 的 down 里回来，发起方据此按整段延迟选由谁调。
 //
 // op 为 "describe" 时只回 welcome（带能力声明），不开会话。
 // op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
@@ -79,6 +86,7 @@ const (
 	OpRegister = "register"
 	OpConnect  = "connect"
 	OpPing     = "ping"
+	OpDeliver  = "deliver"
 )
 
 const challengeSize = 32
@@ -92,6 +100,10 @@ type Request struct {
 	Thread  string          `json:"thread,omitempty"`
 	// Target 是 connect 要连的节点（机器 ID）。
 	Target string `json:"target,omitempty"`
+	// Deliver：call / ping 时，调模型的那台要把字推给的收字方。
+	Deliver []contract.Delegation `json:"deliver,omitempty"`
+	// Via：deliver 时，出示方不是凭证的来源机器（中继替人送）要带的来源证明。
+	Via []byte `json:"-"`
 }
 
 type helloMsg struct {
@@ -108,6 +120,9 @@ type helloMsg struct {
 	Target  string          `json:"target,omitempty"`
 	// Timing：调用方想要服务端报「第一个字」的时间（msgTiming）。老服务端不认这个字段，照常工作。
 	Timing bool `json:"timing,omitempty"`
+	// Deliver、Via 见 Request。老服务端不认 deliver，会悄悄只回给调用方，所以调用方要看 welcome 里的 delivering。
+	Deliver []contract.Delegation `json:"deliver,omitempty"`
+	Via     []byte                `json:"via,omitempty"`
 }
 
 // Timing 是服务端（真正调模型的那台）自己量到的一次调用的时间。
@@ -135,6 +150,10 @@ type Welcome struct {
 	Profiles []Profile `json:"profiles,omitempty"`
 	// Latency 只在 describe 时有，且这台调过这个 profile 才有。
 	Latency *Latency `json:"latency,omitempty"`
+	// Delivering：call 带了 deliver 时，服务端接下了推字（老版本不认 deliver，这里为 false，调用方据此报错）。
+	Delivering bool `json:"delivering,omitempty"`
+	// Down 只在 ping 带了 deliver 时有：服务端量到的自己到每个收字方（机器 ID）的往返，微秒；量不到的不列。
+	Down map[string]int64 `json:"down,omitempty"`
 }
 
 // Profile 是 list 回的一个 profile。

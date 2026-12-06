@@ -30,6 +30,9 @@ type hopModel struct {
 
 var hopPrepared, hopClosed atomic.Int32
 
+// hopDeliver 记最近一次准备时收到几个委托（PrepareOptions.Deliver）。
+var hopDeliver atomic.Int32
+
 func (hop) Open(raw json.RawMessage) (contract.Model, error) {
 	m := &hopModel{prepared: &hopPrepared, closed: &hopClosed}
 	if len(raw) > 0 {
@@ -57,7 +60,8 @@ func (m *hopModel) Run(ctx context.Context, c contract.Call) error {
 	return nil
 }
 
-func (m *hopModel) Prepare(ctx context.Context, _ contract.PrepareOptions) (contract.Prepared, error) {
+func (m *hopModel) Prepare(ctx context.Context, o contract.PrepareOptions) (contract.Prepared, error) {
+	hopDeliver.Store(int32(len(o.Deliver)))
 	if m.cfg.Fail {
 		return nil, errors.New("hop: unreachable")
 	}
@@ -336,7 +340,7 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 	}
 }
 
-// 三段拼法：本机调没有上行；缺「出第一个字」或经别的机器却没量过往返时不拼；最慢的听的人决定总时长。
+// 三段拼法：本机调没有上行；缺「出第一个字」或经别的机器却没量过往返时不拼；最慢的收字方决定总时长。
 func TestLegsOf(t *testing.T) {
 	ms := time.Millisecond
 	if _, ok := LegsOf(Candidate{}, nil); ok {

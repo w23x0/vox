@@ -55,6 +55,8 @@ type config struct {
 	Identity    string         `json:"identity,omitempty"`
 	ICEServers  []string       `json:"ice_servers,omitempty"`
 	Spec        *contract.Spec `json:"spec,omitempty"`
+	// Latency 是对方上次报的「出第一个字」（List / describe 问来的）。带收字方选路时，没调过之前用它估那台出字的一段。
+	Latency *vnode.Latency `json:"latency,omitempty"`
 }
 
 // testRTCSettings 给测试注入 WebRTC 网络设置（只用回环地址）。
@@ -114,6 +116,7 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	}
 	m.spec = contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex}, Node: m.target}
 	m.learn(c.Spec) // 先用上次问到的，后台再问一次最新的
+	m.hint = c.Latency
 	go m.refresh()
 	return m, nil
 }
@@ -125,7 +128,8 @@ type model struct {
 	rtc    streamrtc.Config
 
 	mu   sync.Mutex
-	spec contract.Spec // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
+	spec contract.Spec  // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
+	hint *vnode.Latency // 对方报的出第一个字（FirstTextHint）
 	link *streamrtc.Link
 	// 测试用：不经网络直接拿连接。
 	dialHook func(ctx context.Context) (stream.Conn, error)
@@ -156,6 +160,11 @@ func (m *model) refresh() {
 		w, err := vnode.Describe(ctx, conn, m.dialOpts(), m.cfg.Profile)
 		if err == nil {
 			m.learn(w.Spec)
+			if w.Latency != nil {
+				m.mu.Lock()
+				m.hint = w.Latency
+				m.mu.Unlock()
+			}
 		}
 		return err
 	})
@@ -268,11 +277,17 @@ func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contrac
 	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
 		call, err = vnode.Open(ctx, conn, m.dialOpts(), vnode.Request{
 			Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread,
+			Deliver: o.Deliver,
 		})
 		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(o.Deliver) > 0 && !call.Welcome.Delivering {
+		// 老版本节点不认委托：照样会调，但字不会推给收字方。宁可这条路不走。
+		call.Close()
+		return nil, fmt.Errorf("%w：对方节点不支持替本机推字", vnode.ErrBadRequest)
 	}
 	m.learn(call.Welcome.Spec)
 	p := &prepared{model: m, call: call, spec: m.Spec()}
@@ -320,6 +335,37 @@ func (m *model) Ping(ctx context.Context) (time.Duration, error) {
 		return 0, err
 	}
 	return r.Median(), nil
+}
+
+// FirstTextHint 是对方报的出第一个字（contract.LatencyHint），给带收字方的选路在没调过之前估那一段。
+func (m *model) FirstTextHint() (time.Duration, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hint == nil || m.hint.Samples == 0 {
+		return 0, false
+	}
+	return time.Duration(m.hint.FirstTextMS) * time.Millisecond, true
+}
+
+// ProbeDeliver 量本机到对方的往返，同时请对方量它到每个收字方的往返（contract.DeliverProber）：
+// 选路算「对方调时最后一段」用。对方量不到的收字方不在 down 里。
+func (m *model) ProbeDeliver(ctx context.Context, ds []contract.Delegation) (time.Duration, map[string]time.Duration, error) {
+	var (
+		r vnode.PingResult
+		w vnode.Welcome
+	)
+	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
+		r, w, err = vnode.PingWith(ctx, conn, m.dialOpts(), pingRounds, vnode.Request{Deliver: ds})
+		return err
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	down := make(map[string]time.Duration, len(w.Down))
+	for id, us := range w.Down {
+		down[id] = time.Duration(us) * time.Microsecond
+	}
+	return r.Median(), down, nil
 }
 
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {

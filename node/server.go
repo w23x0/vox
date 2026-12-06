@@ -29,6 +29,9 @@ type Caller struct {
 	ID    string
 	Pub   ed25519.PublicKey
 	Grant *stream.Grant
+	// Origin 只在 deliver 时有：字是谁的（凭证根层绑定的机器，见 stream.Grant.Origin）。
+	// 等于 ID 时是本人在送；不等时 ID 是它托付的中继。名单、放行按 Origin 判断。
+	Origin string
 }
 
 // ServerConn 是服务端这一侧握手通过的一条调用。
@@ -90,7 +93,10 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if len(h.Nonce) < 16 || len(h.Nonce) > 64 {
 		return nil, fmt.Errorf("%w：随机数长度不对", ErrBadRequest)
 	}
-	req := Request{Op: h.Op, Profile: h.Profile, Params: h.Params, Thread: h.Thread, Target: h.Target}
+	req := Request{Op: h.Op, Profile: h.Profile, Params: h.Params, Thread: h.Thread, Target: h.Target, Deliver: h.Deliver, Via: h.Via}
+	if len(h.Deliver) > MaxDeliver {
+		return nil, fmt.Errorf("%w：收字方最多 %d 个", ErrBadRequest, MaxDeliver)
+	}
 	need := stream.RightCall
 	switch h.Op {
 	case OpCall:
@@ -108,6 +114,11 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		need = stream.RightProbe
 		if h.Profile != "" {
 			return nil, fmt.Errorf("%w：ping 不带 profile", ErrBadRequest)
+		}
+	case OpDeliver:
+		need = stream.RightDeliver
+		if h.Profile != "" || len(h.Deliver) > 0 {
+			return nil, fmt.Errorf("%w：deliver 不带 profile、不再往下送", ErrBadRequest)
 		}
 	case OpRegister:
 		need = stream.RightSignal
@@ -144,9 +155,19 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if need == stream.RightCall && h.Op != OpList && !grant.AllowsScope(h.Profile) {
 		return nil, fmt.Errorf("%w：凭证不允许调 %q", stream.ErrForbidden, h.Profile)
 	}
+	caller := Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant}
+	// 推字要说清是谁的字。量往返时带了来源证明（中继替 A 量自己到收字方），同样验，收字方的名单按来源机器放行；
+	// 不带的照旧只按出示方本人算（往下分的「只能量」凭证，vox token delegate），名单里没有它就过不了。
+	if h.Op == OpDeliver || h.Op == OpPing && h.Via != nil && grant.Origin != nil && !grant.Origin.Equal(pub) {
+		origin, err := checkOrigin(addr, tok, grant, pub, h.Via)
+		if err != nil {
+			return nil, err
+		}
+		caller.Origin = origin
+	}
 	return &ServerConn{
 		conn: conn, req: req, addr: addr, id: o.Identity, timing: h.Timing && h.Op == OpCall,
-		caller: Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant},
+		caller: caller,
 		trans:  transcript(roleNode, challenge, h.Nonce, binding),
 	}, nil
 }
