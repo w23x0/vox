@@ -4,7 +4,8 @@
 //	POST /v1/chat/completions   OpenAI Chat Completions（chat.go）
 //	POST /v1/responses          OpenAI Responses（responses.go）
 //	POST /v1/messages           Anthropic Messages（messages.go）
-//	GET  /v1/models             能做文本调用的 profile，附模型目录里查得到的信息（models.go）
+//	GET  /v1/models             能做文本调用的 profile，附模型目录里查得到的信息（models.go）；
+//	GET  /v1/models/{id}        带 anthropic-version 头时是 Anthropic 格式，否则 OpenAI 格式
 //	GET  /v1/realtime           OpenAI Realtime WebSocket，映射到 Duplex 会话（realtime.go）
 //	GET  /v1/realtime/translations  OpenAI Realtime Translation WebSocket，连续翻译（translations.go）
 //
@@ -34,12 +35,13 @@ import (
 )
 
 // Paths 是本入口占用的路径，挂载方据此路由，并让鉴权失败时也用对应格式的错误。
-var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/realtime", "/v1/realtime/translations"}
+// 以 / 结尾的是子树（ServeMux 的写法）："/v1/models/" 是单个模型。
+var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/models/", "/v1/realtime", "/v1/realtime/translations"}
 
 // Owns 报告 path 是否属于本入口。
 func Owns(path string) bool {
 	for _, p := range Paths {
-		if path == p {
+		if path == p || strings.HasSuffix(p, "/") && strings.HasPrefix(path, p) {
 			return true
 		}
 	}
@@ -81,6 +83,7 @@ func (s *server) mux() http.Handler {
 	mux.HandleFunc("POST /v1/responses", s.serve(responsesDialect))
 	mux.HandleFunc("POST /v1/messages", s.serve(messagesDialect))
 	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("GET /v1/models/{id}", s.model)
 	mux.HandleFunc("GET /v1/realtime", s.realtime)
 	mux.HandleFunc("GET /v1/realtime/translations", s.translations)
 	return mux
@@ -89,7 +92,7 @@ func (s *server) mux() http.Handler {
 // Deny 是给 gateway.Guard 用的拒绝响应：鉴权失败也用各自格式的错误，
 // 官方 SDK 才能把它识别成 AuthenticationError 而不是解析失败。
 func Deny(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	if r.URL.Path == "/v1/messages" {
+	if r.URL.Path == "/v1/messages" || strings.HasPrefix(r.URL.Path, "/v1/models") && isAnthropic(r) {
 		messagesDialect.fail(w, status, "", msg)
 		return
 	}

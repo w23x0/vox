@@ -227,6 +227,63 @@ func TestHTTP(t *testing.T) {
 	if q["upstream"] != "alibaba-cn/qwen-flash" || q["context_length"] == nil || q["pricing"] == nil || q["created"].(float64) == 0 {
 		t.Fatalf("qwen catalog fields: %v", q)
 	}
+	// OpenAI 格式的单个模型。
+	if st, v = do("GET", "/v1/models/qwen", "", bearer...); st != 200 || v["id"] != "qwen" || v["object"] != "model" {
+		t.Fatalf("model qwen: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models/livetranslate", "", bearer...); st != 404 || errOf(v)["code"] != "model_not_found" {
+		t.Fatalf("model livetranslate: %d %v", st, v)
+	}
+
+	// Anthropic 格式：带 anthropic-version 头。
+	anth := []string{"X-Api-Key", tok, "anthropic-version", "2023-06-01"}
+	st, v = do("GET", "/v1/models", "", anth...)
+	data, _ := v["data"].([]any)
+	if st != 200 || len(data) != 2 || v["has_more"] != false || v["first_id"] != "echo" || v["last_id"] != "qwen" {
+		t.Fatalf("anthropic models: %d %v", st, v)
+	}
+	e, qa := data[0].(map[string]any), data[1].(map[string]any)
+	if e["type"] != "model" || e["display_name"] != "echo" || e["created_at"] != "1970-01-01T00:00:00Z" || e["lifecycle"] != "active" ||
+		e["max_tokens"] != nil || e["deprecated_at"] != nil {
+		t.Fatalf("anthropic echo: %v", e)
+	}
+	if qa["display_name"] == "qwen" || qa["max_input_tokens"] == nil || qa["max_tokens"] == nil || qa["created_at"] == "1970-01-01T00:00:00Z" || qa["pricing"] != nil {
+		t.Fatalf("anthropic qwen: %v", qa)
+	}
+	// 分页：limit=1 往后翻；before_id 往前翻。
+	if st, v = do("GET", "/v1/models?limit=1", "", anth...); st != 200 || v["first_id"] != "echo" || v["has_more"] != true {
+		t.Fatalf("page 1: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models?limit=1&after_id=echo", "", anth...); st != 200 || v["first_id"] != "qwen" || v["has_more"] != false {
+		t.Fatalf("page 2: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models?limit=5&before_id=qwen", "", anth...); st != 200 || v["last_id"] != "echo" || v["has_more"] != false {
+		t.Fatalf("before: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models?lifecycle[]=retired", "", anth...); st != 200 || len(v["data"].([]any)) != 0 || v["first_id"] != nil {
+		t.Fatalf("retired: %d %v", st, v)
+	}
+	for _, bad := range []string{"?limit=0", "?limit=1001", "?after_id=nope", "?after_id=echo&before_id=qwen", "?lifecycle[]=gone", "?order=asc"} {
+		if st, v = do("GET", "/v1/models"+bad, "", anth...); st != 400 || errOf(v)["type"] != "invalid_request_error" {
+			t.Fatalf("%s: %d %v", bad, st, v)
+		}
+	}
+	if st, v = do("GET", "/v1/models", "", append(anth, "anthropic-workspace-id", "w")...); st != 400 {
+		t.Fatalf("workspace: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models/qwen", "", anth...); st != 200 || v["type"] != "model" || v["id"] != "qwen" {
+		t.Fatalf("anthropic model qwen: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models/nope", "", anth...); st != 404 || errOf(v)["type"] != "not_found_error" {
+		t.Fatalf("anthropic model nope: %d %v", st, v)
+	}
+	// 鉴权失败也按 Anthropic 格式回。
+	if st, v = do("GET", "/v1/models", "", "X-Api-Key", "wrong", "anthropic-version", "2023-06-01"); st != 401 || errOf(v)["type"] != "authentication_error" {
+		t.Fatalf("anthropic models bad key: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models/qwen", "", "Authorization", "Bearer wrong"); st != 401 || errOf(v)["code"] != "invalid_api_key" {
+		t.Fatalf("openai model bad key: %d %v", st, v)
+	}
 }
 
 // 三种格式的 usage 都从 contract.Usage 取，并各按自己的口径写：

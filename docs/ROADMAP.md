@@ -125,6 +125,11 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - 内核：`nodegw.Server` 可按函数现取租户（App 换密钥会重建租户）；跟踪进行中的调用，`Recheck()` 按撤销名单和 Admit 重查，不再允许的立即断开并在 done 里带上原因（撤销 / 被拒）；`vox -node` 每秒重查一次，撤销对进行中的会话也生效（以前只拦新连接）。修了会话被断开时 WebSocket 先被关掉、done 发不出去的问题。新包 `gateway/entry`：本机接口的入口组装，`cmd/vox` 和 App 共用（以前各写一份）。
   - 验证：内核和 App 的 `go vet / go test`（新增单测含 `-race`）、`CGO_ENABLED=0 go build`、App 前端 build 和 `go build -tags gtk3,production` 全过。本机多进程联调 20 项全过（脚本在频道文件 `vox-node-mp/app-entry/`）：A 跑 App 的节点入口（租户只有 echo），B、C 是独立身份的 `vox` 进程，官方 openai Python SDK 3.65 打 B / C 的兼容接口、经节点协议到 A：名单里的 B 非流式、流式都通；C 偷用 B 的凭证、C 有 A 签的凭证但不在名单、别的节点签的凭证、过期凭证都被拒；B 的 Realtime 长会话在移出名单、关掉入口、`vox token revoke` 后都立即断开；移出后旧凭证一直作废，换新凭证、重新签发后能用。另验证 `vox -node` 上 `vox token revoke` 一秒内断开进行中的会话，原有 15 项跨机器调用联调照样全过。**没在真桌面上看过界面，没跨机器、没用真密钥。**
 
+- **收尾小事**（分支 claude/project-thread-g67e6n，2026-12-06）
+  - `TestTranscriptionVAD` 偶发失败查清：网关没错，是测试按整条事件序列查顺序，而 session.update / commit 的 error 和识别结果走两条互不等待的路，机器忙时 error 会插到前面。4 核上 24 个进程并行压测复现（改前 7 个进程失败），改成只查识别事件的顺序后 1440 次全过。
+  - 压测时顺带发现 `TestRealtimeCaptions` 也偶发，背后是真问题：Realtime 兼容接口 cancel 后马上 `response.create`，模型还没处理打断的话，被取消那一轮的残余（和它的 turn_end）会落进新 response 并把它收成 cancelled。改成发过 turn_end 的 driver 保持静音到被取消那一轮的 turn_end；不发 turn_end 的 driver 丢掉已经排在队列里的残余。新增稳定复现的单测（改前必失败）。整个 compatgw 包并行压测 160 次全过。
+  - Anthropic 格式的 `/v1/models`：同一路径按 `anthropic-version` 头分格式，字段对照 anthropic-python 2.17 的 `ModelInfo`，支持分页（after_id / before_id / limit）和 lifecycle 过滤；另加 `/v1/models/{id}`（两种格式都有）。官方 anthropic Python SDK 2.17 打 echo 真测：list、自动翻页、before_id、lifecycle、retrieve、beta.models、未知模型 / 坏游标 / 坏 limit / 工作区头 / 坏令牌都按预期；官方 openai SDK 打同一路径仍是 OpenAI 格式（脚本 `gateway/compatgw/testdata/models_sdk.py`）。`count_tokens` 没做（没有可靠的分词办法）。
+
 ---
 
 ## 下一期主阶段：多人互通（已定，2026-12-06；同日按边界重排）
@@ -259,7 +264,6 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - 节点 `url` 直连用明文 ws 时没有通道绑定，防不了中间人，跨网络要用 wss；只有 WebRTC 链路把 DTLS 指纹绑进了握手。
 - 选路只在开会话时选，会话中途不换路；准备时间（连远端、牵线）不算进延迟；profile 列表里路线的安全等级报的是候选里最弱的那个。远端拒绝凭证时，调用方自己网关回的是 502（上游错误），不是 401 / 403。pion 在没有 IPv6 的机器上会打 mDNS 的告警日志，不影响连接。
 - dashscope 语音识别**完全没真测**（没有可用密钥）：run-task 的 `language_hints` 参数名只来自 dictate 的清单；qwen-audio-3.x 原生接口是否认 `asr_options` 没把握；Realtime 识别的用量没解析；录音文件转写只按文档写了 OSS 上传和轮询。拿到密钥后五种接口各跑一次。
-- `compatgw` 的 `TestTranscriptionVAD` 偶发失败：2026-12-06 全量 `go test ./...` 时出现一次，事件序列最前面和中间各多一个 `error`；单独跑 20 次、再全量跑都过，原因没查。
 - 兼容转写会话：只用 echo 的 `asr` 模式打通过，没接真识别模型跑过。VAD 模式下 driver 不报用量时，completed 的时长按上次 completed 以来送进去的音频算，可能带上下一句的开头；不发 `input_audio_buffer.speech_started / stopped`（模型不报说话起止）；客户端断开时直接取消会话，没定稿的那句丢掉。
 - 「流与凭证」：只在一台机器上联调过（loopback 和本机网卡），**跨机器、NAT 后面的直连没测**；`streamrtc` 只收本机地址候选，命令行没开 STUN/TURN 配置（这一期不做 TURN）。浏览器端没测（网页客户端暂缓）。
 - 「流与凭证」的中继：任何人都能往中继转发新流、没有限频 / 连接数 / 存活时间限制（第 2 项只留钩子，不做官方服务的登录）。订阅一个还没转发上来的流立即回「没有这个流」，不等待；最后一条发布链路断开时中继上的流立刻关闭、订阅方被断开，没有宽限期。所有者转发用的凭证默认 24 小时，到期中继断开链路，靠调用方重连（`voxstream publish` 会自动重连）；重连时所有者把完整撤销名单重发给中继。
@@ -273,10 +277,10 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - 欠费账号连阿里云实时翻译：握手、session.update、session.finish 都正常（2026-12-06 实测），不回 Arrearage——欠费是否会在出译文时才报错还不知道。livetranslate 的 error 事件目前一律当致命错误断开会话（官方 SDK 把它当可恢复），待续费后看真实行为再定。
 - 计费钩子的 dashscope 用量字段没真测：续费后跑一次实时翻译，看 `response.done` 的 usage 是否和文档一致（复数 `*_tokens_details`、累计值、输入 text_tokens 是否真不计费）。流式对话中途取消时上游的 usage 还没回来，记为 `ErrNoUsage`（上游可能已计费）。
 - **阿里云账号欠费**（2026-12-06 发现并复核，所有调用回 Arrearage，App 的实时翻译也会受影响，需用户续费），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
-- Realtime 兼容接口：turn_end 不带轮次 ID，一条连接要先见过一次 turn_end 才停用「安静 1 秒」兜底，所以发 turn_end 的 driver 第一轮仍可能被 1 秒停顿切开；上游若让两段译文的 response 交错（SDK 和文档都没说会不会），按字幕 ID 切开的 response 可能被上一段的 turn_end 提前收尾。客户端断开时会话直接取消（不等模型把剩下的输出说完）。
+- Realtime 兼容接口：不发 turn_end 的 driver，`response.cancel` 后马上 `response.create` 时，模型还没吐出来的打断残余会落进新 response（没有边界可等，只能丢掉已经到了的）；发 turn_end 的 driver 没这个问题。turn_end 不带轮次 ID，一条连接要先见过一次 turn_end 才停用「安静 1 秒」兜底，所以发 turn_end 的 driver 第一轮仍可能被 1 秒停顿切开；上游若让两段译文的 response 交错（SDK 和文档都没说会不会），按字幕 ID 切开的 response 可能被上一段的 turn_end 提前收尾。客户端断开时会话直接取消（不等模型把剩下的输出说完）。
 - `/v1/realtime/translations`：增量只追加，qwen3.5 livetranslate 改写已出的字时那一句后续增量停发（接口没有定稿事件可补）；elapsed_ms 不填；expires_at 回 0（Vox 会话不过期）；原文语种只能走 `?params={"source_language":…}`。openai-node 的翻译客户端只认 https，直连本机明文 Vox 要自己加 TLS。
 - 兼容接口只传文本：`/v1/models` 列出的 input_modalities 是上游模型的能力，带图片的请求目前回 400。
-- Anthropic 格式的 `/v1/models`、`/v1/messages/count_tokens` 没做；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。
+- Anthropic 格式的 `/v1/messages/count_tokens` 没做（Vox 没有上游模型的分词器，估不准，宁可不给）；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。Anthropic 格式的 `/v1/models` 不给 `capabilities`，`deprecated_at` / `retires_at` 一律 null（目录里没有这些日期），排序按 profile 名而不是 Anthropic 的「新发布的在前」。
 - VRChat 的 2 秒间隔、typing 不计入频率限制都是推断（官方文档没写数字），要在真 VRChat 里验证一次，顺便看 144 个中文字是否在 9 行内。两路都开时句子可能合进同一条消息，没有区分标记。
 - 窗口激活只在 sway 上验证过，KDE / GNOME 没真测。两个 Vox 进程（App + voxpipe）同时首次建虚拟麦克风，极小概率各建一份。
 - App 的 `-record` 只编译过没实跑；App 录制不带音频。

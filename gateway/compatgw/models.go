@@ -1,8 +1,12 @@
 package compatgw
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,7 +14,11 @@ import (
 	"github.com/w23x0/Vox/contract"
 )
 
-// GET /v1/models：OpenAI 的列表格式（object/data，每项 id/object/created/owned_by），
+// GET /v1/models、GET /v1/models/{id}：OpenAI 和 Anthropic 共用这两个路径，按请求头分：
+// 带 anthropic-version（Anthropic SDK 每个请求都带，OpenAI 客户端从不带）就回 Anthropic 格式，否则 OpenAI 格式。
+// 两种格式列的是同一批 profile，按名字排序。
+//
+// OpenAI 格式（列表 object/data，每项 id/object/created/owned_by）（object/data，每项 id/object/created/owned_by），
 // id 是 Vox profile 名。profile 声明了 Spec.Upstream、且模型目录里查得到时，再附上：
 //
 //	upstream            背后的厂商模型（"provider/id"）
@@ -63,11 +71,14 @@ type wireTier struct {
 	Rates            map[string]wireRate `json:"rates"`
 }
 
-func (s *server) models(w http.ResponseWriter, r *http.Request) {
+// isAnthropic：Anthropic SDK 每个请求都带 anthropic-version，OpenAI 客户端不带。
+func isAnthropic(r *http.Request) bool { return r.Header.Get("anthropic-version") != "" }
+
+// listModels 返回能做文本调用的 profile（按名字排序），带目录信息的填上。
+func (s *server) listModels(r *http.Request) ([]wireModel, error) {
 	t, err := s.resolve(r)
 	if err != nil {
-		failEngine(chatDialect, w, err)
-		return
+		return nil, err
 	}
 	cat := catalog.Default()
 	data := []wireModel{}
@@ -86,7 +97,209 @@ func (s *server) models(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, m)
 	}
+	return data, nil
+}
+
+func (s *server) models(w http.ResponseWriter, r *http.Request) {
+	if isAnthropic(r) {
+		s.anthropicModels(w, r)
+		return
+	}
+	data, err := s.listModels(r)
+	if err != nil {
+		failEngine(chatDialect, w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// model 是 GET /v1/models/{id}：只认列表里有的 profile，没有回 404。
+func (s *server) model(w http.ResponseWriter, r *http.Request) {
+	anth := isAnthropic(r)
+	if anth {
+		if err := checkWorkspace(r); err != nil {
+			writeAnthropicError(w, http.StatusBadRequest, "", err.Error())
+			return
+		}
+	}
+	data, err := s.listModels(r)
+	if err != nil {
+		if anth {
+			failEngine(messagesDialect, w, err)
+		} else {
+			failEngine(chatDialect, w, err)
+		}
+		return
+	}
+	id := r.PathValue("id")
+	i := slices.IndexFunc(data, func(m wireModel) bool { return m.ID == id })
+	switch {
+	case i < 0 && anth:
+		writeAnthropicError(w, http.StatusNotFound, "", fmt.Sprintf("model: %s", id))
+	case i < 0:
+		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("The model %q does not exist", id))
+	case anth:
+		writeJSON(w, http.StatusOK, anthropicModel(data[i]))
+	default:
+		writeJSON(w, http.StatusOK, data[i])
+	}
+}
+
+// ---------- Anthropic 格式 ----------
+//
+// 对照 anthropic-python 2.17 的 types/model_info.py、resources/models.py、pagination.py（SyncPage）。
+// 每项必填 type/id/display_name/created_at/lifecycle；能从目录查到的再给 max_input_tokens（上下文窗口，
+// 目录单独声明了单次最大输入时用它）和 max_tokens（单次最大输出）。capabilities 是 Anthropic 自家功能
+// （batch、citations、thinking……）的清单，Vox 都没有，不给；deprecated_at / retires_at / line 不知道，给 null。
+// Vox 多给的 upstream、pricing 等只在 OpenAI 格式里有。
+//
+// display_name 是目录里的展示名，查不到就用 profile 名；created_at 是发布日期，查不到给 Unix 纪元（SDK 文档说未知时就是这样）。
+// lifecycle：目录标了 deprecated 的是 deprecated，其余（含 beta）是 active。Vox 不列已下线的模型，所以没有 retired。
+//
+// 分页：after_id / before_id（不能同时给）/ limit（1–1000，默认 20），回 has_more / first_id / last_id。
+// before_id 给的是紧挨着它前面的那一页，has_more 说的是那一页再往前还有没有。游标指向不存在的 profile 回 400。
+// 过滤：lifecycle[]（SDK 的数组写法），不给时列 active + deprecated，和 Anthropic 一样。
+// 请求头 anthropic-workspace-id 回 400：Vox 没有工作区，选租户用 X-Vox-Tenant。anthropic-beta 头和 ?beta=true
+// （SDK 的 beta.models 会带）不影响结果，放行。
+
+type anthropicModelInfo struct {
+	Type           string  `json:"type"`
+	ID             string  `json:"id"`
+	DisplayName    string  `json:"display_name"`
+	CreatedAt      string  `json:"created_at"`
+	Lifecycle      string  `json:"lifecycle"`
+	MaxInputTokens int64   `json:"max_input_tokens,omitempty"`
+	MaxTokens      int64   `json:"max_tokens,omitempty"`
+	DeprecatedAt   *string `json:"deprecated_at"`
+	RetiresAt      *string `json:"retires_at"`
+	Line           *string `json:"line"`
+}
+
+func anthropicModel(m wireModel) anthropicModelInfo {
+	a := anthropicModelInfo{Type: "model", ID: m.ID, DisplayName: m.Name, Lifecycle: anthropicLifecycle(m),
+		CreatedAt: time.Unix(m.Created, 0).UTC().Format(time.RFC3339), MaxInputTokens: m.MaxInputTokens, MaxTokens: m.MaxOutputTokens}
+	if a.DisplayName == "" {
+		a.DisplayName = m.ID
+	}
+	if a.MaxInputTokens == 0 {
+		a.MaxInputTokens = m.ContextLength
+	}
+	return a
+}
+
+func anthropicLifecycle(m wireModel) string {
+	if m.Status == "deprecated" {
+		return "deprecated"
+	}
+	return "active"
+}
+
+func checkWorkspace(r *http.Request) error {
+	if r.Header.Get("anthropic-workspace-id") != "" {
+		return errors.New("anthropic-workspace-id: Vox has no workspaces; select a tenant with the X-Vox-Tenant header")
+	}
+	return nil
+}
+
+// anthropicListQuery 是解析后的列表参数。
+type anthropicListQuery struct {
+	after, before string
+	limit         int
+	lifecycle     []string
+}
+
+func parseAnthropicListQuery(r *http.Request) (anthropicListQuery, error) {
+	q := anthropicListQuery{limit: 20}
+	for k, vs := range r.URL.Query() {
+		v := vs[len(vs)-1]
+		switch k {
+		case "after_id":
+			q.after = v
+		case "before_id":
+			q.before = v
+		case "limit":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 1000 {
+				return q, fmt.Errorf("limit: must be an integer between 1 and 1000, got %q", v)
+			}
+			q.limit = n
+		case "lifecycle[]", "lifecycle":
+			for _, v := range vs {
+				for _, l := range strings.Split(v, ",") {
+					if l != "active" && l != "deprecated" && l != "retired" {
+						return q, fmt.Errorf("lifecycle: unknown stage %q (want active, deprecated or retired)", l)
+					}
+					if !slices.Contains(q.lifecycle, l) {
+						q.lifecycle = append(q.lifecycle, l)
+					}
+				}
+			}
+		case "beta":
+		default:
+			return q, fmt.Errorf("%s: unsupported query parameter", k)
+		}
+	}
+	if q.after != "" && q.before != "" {
+		return q, errors.New("after_id and before_id cannot be used together")
+	}
+	if q.lifecycle == nil {
+		q.lifecycle = []string{"active", "deprecated"}
+	}
+	return q, nil
+}
+
+func (s *server) anthropicModels(w http.ResponseWriter, r *http.Request) {
+	q, err := parseAnthropicListQuery(r)
+	if err == nil {
+		err = checkWorkspace(r)
+	}
+	if err != nil {
+		writeAnthropicError(w, http.StatusBadRequest, "", err.Error())
+		return
+	}
+	all, err := s.listModels(r)
+	if err != nil {
+		failEngine(messagesDialect, w, err)
+		return
+	}
+	items := []anthropicModelInfo{}
+	for _, m := range all {
+		if a := anthropicModel(m); slices.Contains(q.lifecycle, a.Lifecycle) {
+			items = append(items, a)
+		}
+	}
+	index := func(id string) int {
+		return slices.IndexFunc(items, func(a anthropicModelInfo) bool { return a.ID == id })
+	}
+	lo, hi := 0, len(items)
+	var more bool
+	switch {
+	case q.before != "":
+		i := index(q.before)
+		if i < 0 {
+			writeAnthropicError(w, http.StatusBadRequest, "", fmt.Sprintf("before_id: no model %q in this list", q.before))
+			return
+		}
+		lo, hi = max(0, i-q.limit), i
+		more = lo > 0
+	default:
+		if q.after != "" {
+			i := index(q.after)
+			if i < 0 {
+				writeAnthropicError(w, http.StatusBadRequest, "", fmt.Sprintf("after_id: no model %q in this list", q.after))
+				return
+			}
+			lo = i + 1
+		}
+		hi = min(len(items), lo+q.limit)
+		more = hi < len(items)
+	}
+	page := items[lo:hi]
+	var first, last *string
+	if len(page) > 0 {
+		first, last = &page[0].ID, &page[len(page)-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": page, "has_more": more, "first_id": first, "last_id": last})
 }
 
 // fillFromCatalog 只认精确的 provider/id：同名模型在别家（或另一个地域）的价格和币种都不一样，借来就是错的。
