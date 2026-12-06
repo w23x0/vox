@@ -49,9 +49,14 @@ type Server struct {
 	// Admit 在握手通过、开会话之前调用，可以做限流、按调用方限并发、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的调用会再调一次。
 	Admit func(node.Caller, node.Request) error
+	// Streams 非空时本机能代送（「B 直接看 A 的字」）：调用方在 call 里带 deliver，本机把输出直接写进它的流，
+	// 流托管在这里（用 NewStreamHost 建，入口见 StreamHandler）。为空时带 deliver 的调用回 no_deliver。
+	// 用户自己的机器（桌面 App）不开：它们是端点，不替人托管流。
+	Streams *stream.Host
 
-	mu    sync.Mutex
-	calls map[*activeCall]struct{}
+	mu        sync.Mutex
+	calls     map[*activeCall]struct{}
+	listeners map[string]listenerRTT
 }
 
 // activeCall 是一条进行中的调用（含能力查询），Recheck 据此断开已不再允许的。
@@ -173,12 +178,21 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	if req.Op == node.OpPing {
-		// 量往返不碰租户里的任何东西，Welcome 之后只回 pong。凭证和 Admit 照样过了上面那关。
-		if err := sc.Welcome(cctx, node.Welcome{}); err != nil {
+		// 量往返只读选路统计，Welcome 之后只回 pong。凭证和 Admit 照样过了上面那关。
+		// 顺带报：能不能代送、调用方分过凭证的听众到本机的往返、（凭证能调时）这个 profile 出第一个字的表现。
+		w := node.Welcome{Relay: s.Streams != nil, Listeners: s.listenersFor(caller)}
+		if req.Profile != "" && caller.Grant.Rights&stream.RightCall != 0 && caller.Grant.AllowsScope(req.Profile) {
+			w.Latency = latencyOf(ten, req.Profile)
+		}
+		if err := sc.Welcome(cctx, w); err != nil {
 			sc.Close()
 			return err
 		}
-		return sc.ServePing(cctx)
+		rtt, err := sc.ServePing(cctx)
+		if err == nil {
+			s.recordListener(caller, rtt)
+		}
+		return err
 	}
 	if req.Op == node.OpDescribe {
 		return s.describe(cctx, sc, ten, req)
@@ -193,10 +207,23 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		sc.Reject(wireErr(err))
 		return err
 	}
+	var dl *deliverer
+	if req.Deliver != nil {
+		if dl, err = s.startDeliver(cctx, req.Deliver); err != nil {
+			sess.Cancel()
+			sc.Reject(err)
+			return err
+		}
+		defer func() {
+			if dl != nil {
+				dl.close()
+			}
+		}()
+	}
 	audio := sess.Subscribe(queue.Realtime, audioBuf, contract.KindAudio)
 	other := sess.Subscribe(queue.Reliable, otherBuf, contract.KindText, contract.KindImage, contract.KindControl)
 	info := sess.Info()
-	w := node.Welcome{Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security}}
+	w := node.Welcome{Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security}, Delivering: dl != nil}
 	if spec, ok := sess.Spec(); ok {
 		w.Spec = &spec
 	}
@@ -256,6 +283,9 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		if f.IsControl(contract.CtlError) {
 			continue
 		}
+		if dl != nil {
+			dl.put(f)
+		}
 		if err := sc.Send(ioctx, f); err != nil {
 			sess.Cancel()
 			break
@@ -272,6 +302,11 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		}
 	}
 	<-sess.Done()
+	if dl != nil {
+		// 先把字写完再告诉 A 结束：A 收到 done 就会断开所有者链路，还在等密钥的字就送不出去了。
+		dl.close()
+		dl = nil
+	}
 	var up *contract.Usage
 	if u, ok := sess.Usage(); ok {
 		up = &u

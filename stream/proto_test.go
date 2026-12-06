@@ -418,3 +418,65 @@ func TestRelayCannotForgeOwner(t *testing.T) {
 	u.Put(context.Background(), keyFrame(mallory.PublicKey(), []byte("假信封")))
 	eventually(t, "冒发密钥被断开", func() bool { return errors.Is(u.Err(), ErrForbidden) })
 }
+
+// 替所有者往流里写的机器（调模型的中继）：只有它自己的上行能在它的流托管上建流；它先建流、先订阅，
+// 所有者的转发链路后到时补报已在的订阅方，它和听的人都拿到密钥；所有者换密钥后它跟着换（OnKey → SetKey）。
+func TestWriterAwaitsKey(t *testing.T) {
+	owner, writer, bob, eve := mustIdentity(t), mustIdentity(t), mustIdentity(t), mustIdentity(t)
+	home := NewHost(HostOptions{})
+	defer home.Close()
+	p, _ := home.Publish(owner, PublishOptions{})
+	self := writer.PublicKey()
+	relay := NewHost(HostOptions{AllowNew: func(_ Addr, pub []byte) bool { return string(pub) == string(self) }})
+	defer relay.Close()
+
+	wtok, _ := p.Issue(Caveats{Rights: RightPublish | RightSubscribe, NotAfter: time.Now().Add(time.Hour), Holder: writer.PublicKey()})
+	etok, _ := p.Issue(Caveats{Rights: RightPublish, NotAfter: time.Now().Add(time.Hour), Holder: eve.PublicKey()})
+	if _, err := NewUplink(context.Background(), dial(relay), UplinkOptions{Token: etok.String(), Identity: eve, AwaitKey: true}); !errors.Is(err, ErrNoStream) {
+		t.Fatalf("别人在这里建流：%v", err)
+	}
+	u, err := NewUplink(context.Background(), dial(relay), UplinkOptions{Token: wtok.String(), Identity: writer, AwaitKey: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	if err := u.Put(context.Background(), text("太早")); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("没密钥就发：%v", err)
+	}
+	keys := make(chan Key, 4)
+	ws, err := Subscribe(context.Background(), dial(relay), SubscribeOptions{Token: wtok.String(), Identity: writer,
+		Kinds: []contract.Kind{contract.KindControl}, OnKey: func(k Key) { _ = u.SetKey(k); keys <- k }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	btok, _ := p.Issue(subCaveats(bob))
+	bs, err := Subscribe(context.Background(), dial(relay), SubscribeOptions{Token: btok.String(), Identity: bob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bs.Close()
+	eventually(t, "两个订阅方都连上", func() bool { return len(relay.lookup(p.Addr()).conns) == 3 })
+
+	go p.Forward(context.Background(), dial(relay), ForwardOptions{})
+	eventually(t, "所有者补收到两个订阅方", func() bool { return p.Members() == 2 })
+	<-keys
+	if err := u.Put(context.Background(), text("中继写的")); err != nil {
+		t.Fatal(err)
+	}
+	if got := recvText(t, bs); got != "中继写的" {
+		t.Fatal(got)
+	}
+	if err := p.Rotate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if k := <-keys; k.Epoch != 2 {
+		t.Fatalf("新纪元 %d", k.Epoch)
+	}
+	if err := u.Put(context.Background(), text("换过密钥")); err != nil {
+		t.Fatal(err)
+	}
+	if got := recvText(t, bs); got != "换过密钥" {
+		t.Fatal(got)
+	}
+}

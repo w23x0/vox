@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/w23x0/Vox/contract"
@@ -91,6 +92,16 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		return nil, fmt.Errorf("%w：随机数长度不对", ErrBadRequest)
 	}
 	req := Request{Op: h.Op, Profile: h.Profile, Params: h.Params, Thread: h.Thread, Target: h.Target}
+	if h.Deliver != nil {
+		if h.Op != OpCall {
+			return nil, fmt.Errorf("%w：只有 call 能带 deliver", ErrBadRequest)
+		}
+		if _, err := stream.ParseAddr(h.Deliver.Stream); err != nil {
+			return nil, fmt.Errorf("%w：deliver 的流地址不对：%v", ErrBadRequest, err)
+		}
+		d := *h.Deliver
+		req.Deliver = &d
+	}
 	need := stream.RightCall
 	switch h.Op {
 	case OpCall:
@@ -105,10 +116,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 			return nil, fmt.Errorf("%w：list 不带 profile", ErrBadRequest)
 		}
 	case OpPing:
-		need = stream.RightProbe
-		if h.Profile != "" {
-			return nil, fmt.Errorf("%w：ping 不带 profile", ErrBadRequest)
-		}
+		need = stream.RightProbe // 带 profile 只是想顺便要它的出字表现，凭证能不能调它由入口自己看
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
@@ -217,27 +225,45 @@ func (s *ServerConn) SendTiming(ctx context.Context, t Timing) error {
 
 // ServePing 处理 ping 操作：Welcome 已发出之后调用，原样回每个 ping，直到调用方发 end、断开、
 // 或超过 MaxPingRounds / 握手超时；返回时连接已关闭。
-func (s *ServerConn) ServePing(ctx context.Context) error {
+//
+// rtt 是服务端这边量的往返：调用方收到 pong 立刻发下一个 ping，所以相邻两次 ping 的到达间隔就是一个往返
+// （外加对方的处理时间），取中位数。不到两次 ping 时为 0。听的人 ping 候选中继，中继靠它知道听的人离自己多远，
+// 不用信听的人自己报的数。
+func (s *ServerConn) ServePing(ctx context.Context) (rtt time.Duration, err error) {
 	defer s.conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
+	var last time.Time
+	var gaps []time.Duration
+	median := func() time.Duration {
+		if len(gaps) == 0 {
+			return 0
+		}
+		slices.Sort(gaps)
+		return gaps[len(gaps)/2]
+	}
 	for n := 0; ; n++ {
 		msg, err := s.conn.Recv(ctx)
 		if err != nil {
-			return err
+			return median(), err
 		}
 		switch {
 		case len(msg) == 1 && msg[0] == msgEnd:
-			return nil
+			return median(), nil
 		case n >= MaxPingRounds:
-			return fmt.Errorf("%w：ping 超过 %d 次", ErrBadRequest, MaxPingRounds)
+			return 0, fmt.Errorf("%w：ping 超过 %d 次", ErrBadRequest, MaxPingRounds)
 		case len(msg) > 0 && msg[0] == msgPing && len(msg)-1 <= maxPingPayload:
+			now := time.Now()
+			if !last.IsZero() {
+				gaps = append(gaps, now.Sub(last))
+			}
+			last = now
 			msg[0] = msgPong
 			if err := s.conn.Send(ctx, msg); err != nil {
-				return err
+				return 0, err
 			}
 		default:
-			return fmt.Errorf("%w：ping 连接上只能发 ping / end", ErrBadRequest)
+			return 0, fmt.Errorf("%w：ping 连接上只能发 ping / end", ErrBadRequest)
 		}
 	}
 }

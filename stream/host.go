@@ -27,6 +27,10 @@ type HostOptions struct {
 	// Relay：接受别人的流转发进来（中继模式）。默认关闭：普通内核只托管自己发布的流，
 	// 不会因为有人拿着别的流的有效凭证连上来，就变成一个替人转发的中继。
 	Relay bool
+	// AllowNew：不开 Relay 时，发布方要连的流还不存在，问它要不要建（pub 是发布方证明过的机器公钥，匿名为 nil）。
+	// 调模型的中继靠它只给自己进程里的上行建流（「B 直接看 A 的字」：中继把字直接写进 A 的字幕流），
+	// 别人拿着有效的发布凭证也不能把这里当成转发任意流的中继。
+	AllowNew func(addr Addr, pub []byte) bool
 	// Now：测试注入时钟。
 	Now func() time.Time
 }
@@ -159,13 +163,20 @@ func (st *hosted) kick(ids []TokenID) {
 
 // join / leave：证明了身份、带了 KEM 公钥的订阅方进出。所有者本地发布时直接交给 Publication；
 // 转发流则告诉所有者本人的发布连接，由所有者重新验证后把密钥包给它。
+//
+// 订阅方和所有者的转发链路谁先连上都行：标记和名单在同一把锁下取，每一对（所有者链路，订阅方）
+// 恰好报一次——订阅方先到就由所有者链路连上时补报（见 Serve），所有者先到就由这里直接报。
 func (st *hosted) join(c *serverConn) {
 	if st.pub != nil {
 		st.pub.addMember(c.token, c.challenge, c.id, true)
 		return
 	}
+	st.mu.Lock()
+	c.joined = true
+	owners := st.ownerConnsLocked()
+	st.mu.Unlock()
 	j := joinMsg{Token: c.token, Challenge: c.challenge, ID: c.id}
-	for _, o := range st.ownerConns() {
+	for _, o := range owners {
 		_ = o.sendJSON(msgJoin, j)
 	}
 }
@@ -175,17 +186,20 @@ func (st *hosted) leave(c *serverConn) {
 		st.pub.removeMember(c.id.Pub)
 		return
 	}
-	for _, o := range st.ownerConns() {
+	st.mu.Lock()
+	c.joined = false
+	owners := st.ownerConnsLocked()
+	st.mu.Unlock()
+	for _, o := range owners {
 		_ = o.sendJSON(msgLeave, leaveMsg{Pub: c.id.Pub})
 	}
 }
 
-func (st *hosted) ownerConns() []*serverConn {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+// ownerConnsLocked 是已经握手完（发过 welcome）的所有者发布连接：握手没完时插进 join 会打乱对方的握手。
+func (st *hosted) ownerConnsLocked() []*serverConn {
 	var out []*serverConn
 	for c := range st.conns {
-		if c.role == rolePublish && c.isOwner {
+		if c.role == rolePublish && c.isOwner && c.ready {
 			out = append(out, c)
 		}
 	}
@@ -205,6 +219,8 @@ type serverConn struct {
 	challenge []byte
 	id        *idProof // 已验证的身份证明；nil 表示匿名
 	isOwner   bool
+	ready     bool // 所有者连接：welcome 已发出（st.mu 保护）
+	joined    bool // 订阅方：已经报给所有者（st.mu 保护）
 }
 
 func (c *serverConn) send(msg []byte) error {
@@ -292,6 +308,21 @@ func (h *Host) Serve(ctx context.Context, conn Conn) error {
 	if c.role == roleSubscribe {
 		return c.runSubscriber()
 	}
+	if c.isOwner && st.pub == nil {
+		// 所有者的转发链路晚于订阅方连上（或断过重连）时，把已经报到的订阅方补报一遍，否则它们等不到密钥。
+		st.mu.Lock()
+		c.ready = true
+		var subs []joinMsg
+		for o := range st.conns {
+			if o.role == roleSubscribe && o.joined {
+				subs = append(subs, joinMsg{Token: o.token, Challenge: o.challenge, ID: o.id})
+			}
+		}
+		st.mu.Unlock()
+		for _, j := range subs {
+			_ = c.sendJSON(msgJoin, j)
+		}
+	}
 	return c.runPublisher()
 }
 
@@ -370,7 +401,11 @@ func (h *Host) accept(msg, challenge []byte) (*serverConn, error) {
 	c.isOwner = id != nil && bytes.Equal(addr.Owner, id.Pub)
 
 	if st == nil {
-		if hello.Role != rolePublish || !h.opt.Relay {
+		var pub []byte
+		if id != nil {
+			pub = id.Pub
+		}
+		if hello.Role != rolePublish || !(h.opt.Relay || h.opt.AllowNew != nil && h.opt.AllowNew(addr, pub)) {
 			return nil, ErrNoStream
 		}
 		st = newHosted(h, addr, hello.Sealed)
