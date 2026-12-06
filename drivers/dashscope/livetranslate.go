@@ -48,25 +48,31 @@ const (
 )
 
 type liveModel struct {
-	cfg   config
-	key   string
-	wsURL string
-	v38   bool
+	cfg config
+	key string
+	v38 bool
 }
 
 func newLiveModel(c config, key string) (contract.Model, error) {
-	m := &liveModel{cfg: c, key: key, v38: strings.HasPrefix(c.Model, "qwen3.8-livetranslate-")}
-	// https://host → wss://host/api-ws/v1/realtime?model=…（SDK: WS_REALTIME_PATH）
-	m.wsURL = "ws" + strings.TrimPrefix(c.Endpoint, "http") + "/api-ws/v1/realtime?model=" + c.Model
-	return m, nil
+	return &liveModel{cfg: c, key: key, v38: strings.HasPrefix(c.Model, "qwen3.8-livetranslate-")}, nil
+}
+
+// wsURL：https://host → wss://host/api-ws/v1/realtime?model=…（SDK: WS_REALTIME_PATH）
+func (m *liveModel) wsURL(endpoint string) string {
+	return "ws" + strings.TrimPrefix(endpoint, "http") + "/api-ws/v1/realtime?model=" + m.cfg.Model
 }
 
 func (m *liveModel) Spec() contract.Spec {
+	lt := &contract.LiveTranslate{Targets: liveTargets, AutoSource: true}
+	if !m.v38 {
+		lt.Sources = liveSources // 3.8 不能指定源语种，3.5 可以
+	}
 	return contract.Spec{
-		Modes:    []contract.Mode{contract.Duplex},
-		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveInRate, Channels: 1},
-		AudioOut: &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveOutRate, Channels: 1},
-		Upstream: m.cfg.upstream(),
+		Modes:         []contract.Mode{contract.Duplex},
+		LiveTranslate: lt,
+		AudioIn:       &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveInRate, Channels: 1},
+		AudioOut:      &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveOutRate, Channels: 1},
+		Upstream:      m.cfg.upstream(),
 	}
 }
 
@@ -94,26 +100,36 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 		return fmt.Errorf("dashscope: %s 不支持指定源语种（总是自动识别），请改用 qwen3.5-livetranslate-flash-realtime", m.cfg.Model)
 	}
 
-	conn, resp, err := websocket.Dial(ctx, m.wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + m.key}},
-	})
-	if err != nil {
-		return dialError(err, resp)
-	}
-	// CloseNow 只关 TCP 不做关闭握手：走到这里要么已收到 session.finished，要么出错/被取消，
-	// 都没有必要再等对端回 close 帧。
-	defer conn.CloseNow()
-	conn.SetReadLimit(liveReadLimit)
-
 	// 发送与接收各占一个 goroutine。发送方出错时用 cancel(cause) 叫停接收方的 Read，
 	// 接收方最后用 context.Cause 拿到真正的原因。
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	r := &liveReceiver{m: m, conn: conn, call: c, refs: map[string]string{}, text: map[string]string{}}
-	if err := r.handshake(ctx, m.sessionUpdate(p)); err != nil {
+	// 建连 + 握手都不读调用方的输入，地域没确定时可以换个地域重来（见 region.go）。
+	var conn *websocket.Conn
+	var r *liveReceiver
+	err := m.cfg.reg.try(func(endpoint string) error {
+		cn, resp, err := websocket.Dial(ctx, m.wsURL(endpoint), &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": {"Bearer " + m.key}},
+		})
+		if err != nil {
+			return dialError(err, resp)
+		}
+		cn.SetReadLimit(liveReadLimit)
+		rc := &liveReceiver{m: m, conn: cn, call: c, refs: map[string]string{}, text: map[string]string{}}
+		if err := rc.handshake(ctx, m.sessionUpdate(p)); err != nil {
+			cn.CloseNow()
+			return err
+		}
+		conn, r = cn, rc
+		return nil
+	})
+	if err != nil {
 		return err
 	}
+	// CloseNow 只关 TCP 不做关闭握手：走到这里要么已收到 session.finished，要么出错/被取消，
+	// 都没有必要再等对端回 close 帧。
+	defer conn.CloseNow()
 	if err := c.Out.Put(ctx, contract.Control(contract.CtlReady, nil)); err != nil {
 		return err
 	}

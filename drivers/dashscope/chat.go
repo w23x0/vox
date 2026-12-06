@@ -42,22 +42,32 @@ func (m *chatModel) Run(ctx context.Context, c contract.Call) error {
 		return err
 	}
 
-	// NewRequestWithContext 是级联取消的落点：ctx 一取消，底层 TCP 连接上的请求就被中止。
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.cfg.Endpoint+"/compatible-mode/v1/chat/completions", bytes.NewReader(body))
+	// 请求体已经读完攒好，地域没确定时可以原样换一个地域重发（见 region.go）。
+	var resp *http.Response
+	err = m.cfg.reg.try(func(endpoint string) error {
+		// NewRequestWithContext 是级联取消的落点：ctx 一取消，底层 TCP 连接上的请求就被中止。
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/compatible-mode/v1/chat/completions", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+m.key)
+		req.Header.Set("Content-Type", "application/json")
+		r, err := m.http.Do(req)
+		if err != nil {
+			return fmt.Errorf("dashscope: %w", err)
+		}
+		if r.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(r.Body, 2048))
+			r.Body.Close()
+			return fmt.Errorf("dashscope: %w", httpError(r.StatusCode, body))
+		}
+		resp = r
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+m.key)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := m.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("dashscope: %w", err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("dashscope: %w", httpError(resp.StatusCode, body))
-	}
 	if c.Mode == contract.ServerStream {
 		return readSSE(ctx, resp.Body, c)
 	}

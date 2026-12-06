@@ -65,10 +65,12 @@ type translationModel struct {
 
 func (m *translationModel) Spec() contract.Spec {
 	return contract.Spec{
-		Modes:    []contract.Mode{contract.Duplex},
-		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
-		AudioOut: &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
-		Upstream: m.cfg.upstream(),
+		Modes: []contract.Mode{contract.Duplex},
+		// 文档没给目标语种表（Targets 留空 = 没有官方语种表），源语种总是自动识别。
+		LiveTranslate: &contract.LiveTranslate{AutoSource: true},
+		AudioIn:       &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
+		AudioOut:      &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
+		Upstream:      m.cfg.upstream(),
 	}
 }
 

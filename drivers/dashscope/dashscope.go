@@ -10,6 +10,7 @@
 //	{"model": "qwen-flash", "endpoint": "https://dashscope-intl.aliyuncs.com", "api_key_env": "DASHSCOPE_API_KEY"}
 //
 // endpoint 是地域根地址（只含协议和主机），HTTP 与 WebSocket 路径由 driver 拼接；
+// 写 "auto" 时按密钥自动识别北京站 / 国际站（见 region.go）；
 // 缺省读环境变量 VOX_ALIYUN_ENDPOINT，再缺省为北京地域。
 package dashscope
 
@@ -36,6 +37,10 @@ func init() { contract.Register("dashscope", Driver{}) }
 type Driver struct{}
 
 type config struct {
+	// reg 是地域（见 region.go），Open 里填。Endpoint 为 auto 时 Endpoint 先填北京站，
+	// 支持换地域的模型（实时翻译、对话）改从 reg 取地址。
+	reg *region
+
 	Model     string `json:"model"`
 	Endpoint  string `json:"endpoint"`
 	APIKeyEnv string `json:"api_key_env"`
@@ -44,14 +49,12 @@ type config struct {
 	APIKey string `json:"api_key"`
 }
 
-// upstream 返回模型目录里的引用。国际站（新加坡，dashscope-intl）和北京站在目录里是两家服务商：
-// 在售模型和价格都不一样。工作区专属地址按北京站算。
+// upstream 返回模型目录里的引用（见 upstreamOf）。endpoint 为 auto 时按已试出的地域，还没试出来按北京站。
 func (c config) upstream() string {
-	provider := "alibaba-cn"
-	if strings.Contains(c.Endpoint, "-intl.") {
-		provider = "alibaba"
+	if c.reg != nil {
+		return upstreamOf(c.reg.current(), c.Model)
 	}
-	return provider + "/" + c.Model
+	return upstreamOf(c.Endpoint, c.Model)
 }
 
 // Open 解析配置并在启动时就检查密钥是否存在（只检查有无，不读出来打印）。
@@ -72,11 +75,17 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	if c.Endpoint == "" {
 		c.Endpoint = defaultEndpoint
 	}
+	if c.Endpoint == endpointAuto {
+		c.Endpoint, c.reg = defaultEndpoint, autoRegion()
+	}
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("dashscope: endpoint %q must look like https://host", c.Endpoint)
+		return nil, fmt.Errorf("dashscope: endpoint %q must look like https://host or be %q", c.Endpoint, endpointAuto)
 	}
 	c.Endpoint = u.Scheme + "://" + u.Host // 只保留根地址，路径由各协议自己拼
+	if c.reg == nil {
+		c.reg = fixedRegion(c.Endpoint)
+	}
 
 	key := c.APIKey
 	if key == "" {

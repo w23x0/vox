@@ -12,9 +12,11 @@ type AudioFormat struct {
 // Spec 是模型对自身能力的声明：支持哪些交互形态、要什么样的输入音频、给出什么样的输出音频。
 // 调用方据此准备采集参数、选择播放格式，而不是把"阿里云要 16k、出 24k"硬编码在应用里。
 type Spec struct {
-	Modes    []Mode       `json:"modes"`
-	AudioIn  *AudioFormat `json:"audio_in,omitempty"`  // nil = 不收音频
-	AudioOut *AudioFormat `json:"audio_out,omitempty"` // nil = 不出音频
+	Modes []Mode `json:"modes"`
+	// LiveTranslate 非 nil 表示能做实时语音翻译（见 ability.go）。调用方按「能做什么」挑模型，不按厂商名挑。
+	LiveTranslate *LiveTranslate `json:"live_translate,omitempty"`
+	AudioIn       *AudioFormat   `json:"audio_in,omitempty"`  // nil = 不收音频
+	AudioOut      *AudioFormat   `json:"audio_out,omitempty"` // nil = 不出音频
 	// Upstream 是背后实际调用的厂商模型，写成模型目录里的 "provider/id"（如 alibaba-cn/qwen-flash），
 	// 网关据此查上下文长度、模态、价格。空 = 不对应任何厂商模型（echo 这类）或 driver 没声明。
 	Upstream string `json:"upstream,omitempty"`

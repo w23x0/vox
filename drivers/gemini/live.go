@@ -95,12 +95,17 @@ type liveModel struct {
 }
 
 func (m *liveModel) Spec() contract.Spec {
-	return contract.Spec{
+	sp := contract.Spec{
 		Modes:    []contract.Mode{contract.Duplex},
 		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
 		AudioOut: &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: outRate, Channels: 1},
 		Upstream: m.cfg.upstream(),
 	}
+	if m.translate {
+		// 文档没给语种表；源语种只是转写的识别提示（languageCodes），任何 BCP-47 代码都能传。
+		sp.LiveTranslate = &contract.LiveTranslate{AnySource: true, AutoSource: true}
+	}
+	return sp
 }
 
 // liveParams 是每次会话的调用参数。target_language / source_language / voice 和 dashscope livetranslate 同名。
