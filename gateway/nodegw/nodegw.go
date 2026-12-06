@@ -52,9 +52,16 @@ type Server struct {
 	// Inbox 收别的机器推给本机的字（「A 说的话到 B 看到的字」里本机是 B）。nil 表示本机不收字，推字一律拒绝。
 	// 放行照样走 Admit：Caller.Origin 是字是谁的，Request.Op 是 node.OpDeliver。
 	Inbox Inbox
+	// RTC 是本机替 A 推字、收字方在路由器后面时，经常开节点牵线连它用的 WebRTC 配置（ICE 服务器）。
+	RTC streamrtc.Config
+	// PeerIdle 是那些点对点链路闲置多久关掉；0 用 PeerIdle 常量。
+	PeerIdle time.Duration
 
 	mu    sync.Mutex
 	calls map[*activeCall]struct{}
+
+	peersMu sync.Mutex
+	peers   map[string]*node.Peer // 「收字方 ID + 牵线入口」→ 点对点链路
 }
 
 // activeCall 是一条进行中的调用（含能力查询），Recheck 据此断开已不再允许的。

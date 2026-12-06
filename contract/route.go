@@ -109,11 +109,16 @@ type Pinger interface {
 // Token 是 A 从 B 签给 A 的送字凭证（RightDeliver）往下分出来的：只能送字、短期、绑定 X；
 // Via 是 A 用自己的机器身份签的来源证明（允许 X 替 A 送），B 据此确认字是 A 的、A 确实托付了 X。
 // X 就是 B 自己时（A 把声音交给 B、B 在本机调）不用连网，B 照样验这两样再显示。
+//
+// X 找 B 的办法和 A 一样：B 有直连地址就给 URL；B 在路由器后面、挂在常开节点上时给 Rendezvous 和 SignalToken，
+// X 经那个常开节点牵线、点对点连 B。SignalToken 是 A 把自己的牵线凭证往下分成只能连 B、绑定 X、和委托一样短期的一张。
 type Delegation struct {
-	Node  string `json:"node"`          // 收字方 B 的机器 ID
-	URL   string `json:"url,omitempty"` // B 的节点入口（直连地址）；X 是 B 自己时可以为空
-	Token string `json:"token"`
-	Via   []byte `json:"via"`
+	Node        string `json:"node"`                   // 收字方 B 的机器 ID
+	URL         string `json:"url,omitempty"`          // B 的节点入口（直连地址）
+	Rendezvous  string `json:"rendezvous,omitempty"`   // B 挂着的常开节点的牵线入口
+	SignalToken string `json:"signal_token,omitempty"` // 在 Rendezvous 上只能连 B 的牵线凭证（绑定 X）
+	Token       string `json:"token"`
+	Via         []byte `json:"via"`
 }
 
 // Receiver 是一个收字方（B），由发起方 A 这边的配置提供（桌面 App 的借用名单、命令行参数）。

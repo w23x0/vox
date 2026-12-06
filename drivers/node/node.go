@@ -62,6 +62,14 @@ type config struct {
 // testRTCSettings 给测试注入 WebRTC 网络设置（只用回环地址）。
 var testRTCSettings func(*webrtc.SettingEngine)
 
+func rtcConfig(ice []string) streamrtc.Config {
+	c := streamrtc.Config{Settings: testRTCSettings}
+	for _, u := range ice {
+		c.ICEServers = append(c.ICEServers, webrtc.ICEServer{URLs: []string{u}})
+	}
+	return c
+}
+
 // describeTimeout：启动时后台问一次对方的能力声明，问不到不影响启动（对方可能还没开机）。
 const describeTimeout = 5 * time.Second
 
@@ -110,10 +118,7 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 		return nil, fmt.Errorf("node: identity: %w", err)
 	}
 	m := &model{cfg: c, id: id, target: stream.EncodeID(addr.Owner)}
-	m.rtc.Settings = testRTCSettings
-	for _, u := range c.ICEServers {
-		m.rtc.ICEServers = append(m.rtc.ICEServers, webrtc.ICEServer{URLs: []string{u}})
-	}
+	m.peer.RTC = rtcConfig(c.ICEServers)
 	m.spec = contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex}, Node: m.target}
 	m.learn(c.Spec) // 先用上次问到的，后台再问一次最新的
 	m.hint = c.Latency
@@ -124,13 +129,12 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 type model struct {
 	cfg    config
 	id     *stream.Identity
-	target string // 对方节点的机器 ID
-	rtc    streamrtc.Config
+	target string     // 对方节点的机器 ID
+	peer   vnode.Peer // 牵线时到对方的点对点链路
 
 	mu   sync.Mutex
 	spec contract.Spec  // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
 	hint *vnode.Latency // 对方报的出第一个字（FirstTextHint）
-	link *streamrtc.Link
 	// 测试用：不经网络直接拿连接。
 	dialHook func(ctx context.Context) (stream.Conn, error)
 }
@@ -174,101 +178,24 @@ func (m *model) dialOpts() vnode.DialOptions {
 	return vnode.DialOptions{Identity: m.id, Token: m.cfg.Token}
 }
 
-// dial 拿一条到对方的连接：直连就新开一条 WebSocket；牵线就在点对点链路上开一条新通道（链路没有或断了先建）。
-// reused 表示用的是之前建好的点对点链路（它可能已经死了而还没被判定断开，见 withConn）。
-func (m *model) dial(ctx context.Context) (c stream.Conn, reused bool, err error) {
+// withConn 拿一条到对方的连接交给 fn（握手在 fn 里做）：直连就新开一条 WebSocket；牵线就在点对点链路上开一条新通道
+// （链路没有或断了先建，旧链路握手不通时重新牵线再试一次，见 vnode.Peer）。
+func (m *model) withConn(ctx context.Context, fn func(stream.Conn) error) error {
 	if m.dialHook != nil {
-		c, err = m.dialHook(ctx)
-		return c, false, err
+		c, err := m.dialHook(ctx)
+		if err != nil {
+			return err
+		}
+		return fn(c)
 	}
 	if m.cfg.URL != "" {
-		c, err = streamws.Dial(ctx, m.cfg.URL)
-		return c, false, err
-	}
-	l, reused, err := m.peer(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	if !reused {
-		c, err = l.Open(ctx)
-		return c, false, err
-	}
-	// 对方重启过（或网络换了）而链路还没被判定断开时，在旧链路上开通道可能一直等不到打开。
-	// 给它几秒，不行就丢掉旧链路重新牵线一次。
-	octx, cancel := context.WithTimeout(ctx, linkOpenTimeout)
-	c, err = l.Open(octx)
-	cancel()
-	if err == nil || ctx.Err() != nil {
-		return c, err == nil, err
-	}
-	m.dropLink(l)
-	if l, _, err = m.peer(ctx); err != nil {
-		return nil, false, err
-	}
-	c, err = l.Open(ctx)
-	return c, false, err
-}
-
-// withConn 拿一条连接交给 fn（握手在 fn 里做）。旧链路上通道常常能「打开」（发起方不等对方确认），
-// 握手却读不到东西或马上断：对方已经不是建链时那个进程了。这种情况丢掉旧链路、重新牵线再试一次；
-// 对方明确回的错误（RemoteError）和本机取消不重试。
-func (m *model) withConn(ctx context.Context, fn func(stream.Conn) error) error {
-	c, reused, err := m.dial(ctx)
-	if err != nil {
-		return err
-	}
-	err = fn(c)
-	var re *vnode.RemoteError
-	if err == nil || !reused || ctx.Err() != nil || errors.As(err, &re) {
-		return err
-	}
-	m.mu.Lock()
-	l := m.link
-	m.mu.Unlock()
-	if l != nil {
-		m.dropLink(l)
-	}
-	if c, _, err = m.dial(ctx); err != nil {
-		return err
-	}
-	return fn(c)
-}
-
-// dropLink 关掉一条判定为死了的链路；已经被别的会话换掉的不动。
-func (m *model) dropLink(l *streamrtc.Link) {
-	m.mu.Lock()
-	if m.link == l {
-		m.link = nil
-	}
-	m.mu.Unlock()
-	l.Close()
-}
-
-// linkOpenTimeout：在已有链路上开一条通道的上限。活着的链路上只要一个往返。
-const linkOpenTimeout = 3 * time.Second
-
-func (m *model) peer(ctx context.Context) (l *streamrtc.Link, reused bool, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock() // 建链期间别的会话等着用同一条，不各建各的
-	if m.link != nil {
-		select {
-		case <-m.link.Done():
-		default:
-			return m.link, true, nil
-		}
-	}
-	l, err = streamrtc.DialLink(ctx, m.rtc, func(ctx context.Context, offer []byte) ([]byte, error) {
-		conn, err := streamws.Dial(ctx, m.cfg.Rendezvous)
+		c, err := streamws.Dial(ctx, m.cfg.URL)
 		if err != nil {
-			return nil, fmt.Errorf("node: 连常开节点：%w", err)
+			return err
 		}
-		return vnode.Connect(ctx, conn, vnode.DialOptions{Identity: m.id, Token: m.cfg.SignalToken}, m.target, offer)
-	})
-	if err != nil {
-		return nil, false, err
+		return fn(c)
 	}
-	m.link = l
-	return l, false, nil
+	return m.peer.WithConn(ctx, vnode.ViaRendezvous(m.id, m.cfg.Rendezvous, m.cfg.SignalToken, m.target), fn)
 }
 
 // Prepare 连上对方、握手、让对方开好会话。之后的 Run 只搬帧。

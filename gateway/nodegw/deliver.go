@@ -4,6 +4,7 @@ package nodegw
 //   - 本机是收字方 B：别的机器（A 自己，或 A 托付的中继）用 op deliver 推字进来，交给 Inbox；
 //     A 把声音交给本机调、委托里收字方就是本机时，字不走网，直接进 Inbox。
 //   - 本机是 A 托付的中继：调用里带了委托，开会话时把收字方交给内核，内核把字直接推给 B（不绕回 A）。
+//     B 有直连地址就直连；B 在路由器后面时经委托里的常开节点牵线、点对点连 B（凭 A 往下分的、只能连 B 的牵线凭证）。
 
 import (
 	"context"
@@ -64,7 +65,7 @@ func (s *Server) serveDeliver(cctx, ctx context.Context, sc *node.ServerConn, c 
 }
 
 // receivers 把调用里带来的委托变成内核的收字方。委托给的就是本机时（本机是 B），验过委托和名单后直接进 Inbox；
-// 否则本机是中继，用委托里的地址直连 B 去推（B 自己验凭证、来源证明和名单）。
+// 否则本机是中继，按委托里给的办法连 B 去推：直连地址，或经常开节点牵线点对点（B 自己验凭证、来源证明和名单）。
 func (s *Server) receivers(c node.Caller, ds []contract.Delegation) ([]contract.Receiver, error) {
 	if len(ds) == 0 {
 		return nil, nil
@@ -91,10 +92,10 @@ func (s *Server) receivers(c node.Caller, ds []contract.Delegation) ([]contract.
 			out = append(out, &localReceiver{s: s, in: Inbound{From: origin, Via: self}})
 			continue
 		}
-		if d.URL == "" {
-			return nil, fmt.Errorf("%w：收字方 %s 没有直连地址（这一期中继只直连收字方）", node.ErrBadRequest, short(d.Node))
+		if !reachable(d) {
+			return nil, fmt.Errorf("%w：收字方 %s 既没有直连地址、也没有牵线入口和牵线凭证", node.ErrBadRequest, short(d.Node))
 		}
-		out = append(out, &relayReceiver{id: s.Identity, d: d})
+		out = append(out, &relayReceiver{s: s, d: d})
 	}
 	return out, nil
 }
@@ -117,13 +118,13 @@ func (s *Server) measureDown(ctx context.Context, c node.Caller, ds []contract.D
 			out[d.Node] = 0 // 本机就是收字方：没有最后一段
 			continue
 		}
-		if d.URL == "" {
+		if !reachable(d) {
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rtt, err := (&relayReceiver{id: s.Identity, d: d}).Ping(ctx)
+			rtt, err := (&relayReceiver{s: s, d: d}).Ping(ctx)
 			if err != nil {
 				return
 			}
@@ -141,6 +142,35 @@ const downTimeout = 3 * time.Second
 
 // downRounds：量到收字方时的往返次数，取中位数。
 const downRounds = 3
+
+// PeerIdle：替人推字建的点对点链路闲置多久关掉。一次会话里推字一直在用，会话之间留一会儿，下一句话省掉牵线。
+const PeerIdle = 5 * time.Minute
+
+// peer 返回到委托里那台收字方的点对点链路（按「收字方 + 牵线入口」各一条：别人在委托里填个假的牵线入口，
+// 建出来的链路也只给填了同一个入口的委托用，不会顶掉经真牵线入口建的那条）。断了、闲置关掉的顺手清理。
+func (s *Server) peer(d contract.Delegation) *node.Peer {
+	key := d.Node + " " + d.Rendezvous
+	s.peersMu.Lock()
+	defer s.peersMu.Unlock()
+	if p := s.peers[key]; p != nil {
+		return p
+	}
+	for k, p := range s.peers {
+		if p.Done() {
+			delete(s.peers, k)
+		}
+	}
+	if s.peers == nil {
+		s.peers = map[string]*node.Peer{}
+	}
+	idle := s.PeerIdle
+	if idle == 0 {
+		idle = PeerIdle
+	}
+	p := &node.Peer{RTC: s.RTC, Idle: idle}
+	s.peers[key] = p
+	return p
+}
 
 func short(id string) string {
 	if len(id) > 8 {
@@ -183,24 +213,42 @@ func (p *localPusher) Close() error {
 	return nil
 }
 
-// relayReceiver 是「本机替 A 推给 B」：凭 A 往下分给本机的凭证和 A 的来源证明，直连 B 的节点入口。
+// reachable：委托里有没有连得到 B 的办法。
+func reachable(d contract.Delegation) bool {
+	return d.URL != "" || d.Rendezvous != "" && d.SignalToken != ""
+}
+
+// relayReceiver 是「本机替 A 推给 B」：凭 A 往下分给本机的凭证和 A 的来源证明，连 B 的节点入口
+// （直连，或经常开节点牵线后在点对点链路上开一条通道）。
 type relayReceiver struct {
-	id *stream.Identity
-	d  contract.Delegation
+	s *Server
+	d contract.Delegation
 }
 
 func (r *relayReceiver) Node() string { return r.d.Node }
 
 func (r *relayReceiver) opts() node.DialOptions {
-	return node.DialOptions{Identity: r.id, Token: r.d.Token}
+	return node.DialOptions{Identity: r.s.Identity, Token: r.d.Token}
+}
+
+// withConn 拿一条到 B 的连接交给 fn：有直连地址就直连（优先：少一次牵线），否则经牵线的点对点链路。
+func (r *relayReceiver) withConn(ctx context.Context, fn func(stream.Conn) error) error {
+	if r.d.URL != "" {
+		conn, err := streamws.Dial(ctx, r.d.URL)
+		if err != nil {
+			return err
+		}
+		return fn(conn)
+	}
+	return r.s.peer(r.d).WithConn(ctx, node.ViaRendezvous(r.s.Identity, r.d.Rendezvous, r.d.SignalToken, r.d.Node), fn)
 }
 
 func (r *relayReceiver) Open(ctx context.Context) (contract.Pusher, error) {
-	conn, err := streamws.Dial(ctx, r.d.URL)
-	if err != nil {
-		return nil, err
-	}
-	c, err := node.Deliver(ctx, conn, r.opts(), r.d.Via)
+	var c *node.ClientCall
+	err := r.withConn(ctx, func(conn stream.Conn) (err error) {
+		c, err = node.Deliver(ctx, conn, r.opts(), r.d.Via)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -208,11 +256,11 @@ func (r *relayReceiver) Open(ctx context.Context) (contract.Pusher, error) {
 }
 
 func (r *relayReceiver) Ping(ctx context.Context) (time.Duration, error) {
-	conn, err := streamws.Dial(ctx, r.d.URL)
-	if err != nil {
-		return 0, err
-	}
-	res, _, err := node.PingWith(ctx, conn, r.opts(), downRounds, node.Request{Via: r.d.Via})
+	var res node.PingResult
+	err := r.withConn(ctx, func(conn stream.Conn) (err error) {
+		res, _, err = node.PingWith(ctx, conn, r.opts(), downRounds, node.Request{Via: r.d.Via})
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}

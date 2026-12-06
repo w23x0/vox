@@ -5,7 +5,7 @@ package node
 //
 //   - 本机调时：Open 连上收字方、握手 op deliver，内核把字推过去。
 //   - 别的机器调时：Delegate 把凭证往下分成只能送字、短期、绑定那台的一张，加上本机签的来源证明，交给那台去推。
-//     中继这一期只用直连地址找收字方，所以收字方只能牵线连到时，只有「本机调」和「收字方自己调」两种走法。
+//     收字方只能牵线连到时，委托里再带一张往下分的牵线凭证（只能连收字方、绑定那台），那台经同一个常开节点点对点连过去。
 
 import (
 	"context"
@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/pion/webrtc/v4"
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
@@ -67,10 +65,7 @@ func NewReceiver(c ReceiverConfig) (contract.Receiver, error) {
 		id:     id,
 		target: stream.EncodeID(addr.Owner),
 	}
-	m.rtc.Settings = testRTCSettings
-	for _, u := range c.ICEServers {
-		m.rtc.ICEServers = append(m.rtc.ICEServers, webrtc.ICEServer{URLs: []string{u}})
-	}
+	m.peer.RTC = rtcConfig(c.ICEServers)
 	return &receiver{m: m}, nil
 }
 
@@ -93,5 +88,15 @@ func (r *receiver) Open(ctx context.Context) (contract.Pusher, error) {
 func (r *receiver) Ping(ctx context.Context) (time.Duration, error) { return r.m.Ping(ctx) }
 
 func (r *receiver) Delegate(x string) (contract.Delegation, error) {
-	return vnode.Delegate(r.m.id, r.m.cfg.Token, r.m.cfg.URL, x, engine.DeliverTTL)
+	d, err := vnode.Delegate(r.m.id, r.m.cfg.Token, r.m.cfg.URL, x, engine.DeliverTTL)
+	if err != nil || r.m.cfg.Rendezvous == "" || x == r.m.target {
+		return d, err // 交给收字方自己调时字不走网，不用牵线
+	}
+	// 收字方只能牵线连到：把本机的牵线凭证往下分一张只能连它的给 x，x 经同一个常开节点点对点连过去。
+	sig, err := vnode.DelegateSignal(r.m.cfg.SignalToken, r.m.target, x, engine.DeliverTTL)
+	if err != nil {
+		return contract.Delegation{}, fmt.Errorf("node: 收字方：%w", err)
+	}
+	d.Rendezvous, d.SignalToken = r.m.cfg.Rendezvous, sig
+	return d, nil
 }

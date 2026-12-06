@@ -186,6 +186,9 @@ func run(log *slog.Logger, o options) error {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
 			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
+			for _, u := range iceURLs { // 替 A 推字、收字方在路由器后面时经牵线点对点连它
+				nodeSrv.RTC.ICEServers = append(nodeSrv.RTC.ICEServers, webrtcICE(u))
+			}
 			if o.inbox {
 				nodeSrv.Inbox = printInbox(log)
 			}

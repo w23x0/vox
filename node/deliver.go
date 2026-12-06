@@ -106,6 +106,35 @@ func Delegate(self *stream.Identity, token, url, x string, ttl time.Duration) (c
 	}, nil
 }
 
+// DelegateSignal 是 A 这边让 x 也能经常开节点牵线连到收字方 target：把本机的牵线凭证 token（常开节点主人签给本机的）
+// 往下分成只能牵线、只能连 target、绑定 x、ttl 内有效（不晚于原凭证）的一张。x 拿它在那个常开节点上连不了别的节点，
+// 也不能把自己挂上去（见 Accept 里对牵线凭证范围的检查）。
+func DelegateSignal(token, target, x string, ttl time.Duration) (string, error) {
+	tok, err := stream.ParseToken(token)
+	if err != nil {
+		return "", err
+	}
+	if tok.Rights()&stream.RightSignal == 0 {
+		return "", fmt.Errorf("%w：这张凭证没有牵线权限", stream.ErrForbidden)
+	}
+	xp, err := stream.ParseID(x)
+	if err != nil {
+		return "", fmt.Errorf("node: 委托对象的机器 ID 不对：%w", err)
+	}
+	if _, err := stream.ParseID(target); err != nil {
+		return "", fmt.Errorf("node: 收字方的机器 ID 不对：%w", err)
+	}
+	na := time.Now().Add(ttl)
+	if tn := tok.NotAfter(); tn.Before(na) {
+		na = tn
+	}
+	sub, err := tok.Attenuate(stream.Caveats{Rights: stream.RightSignal, Holder: xp, NotAfter: na, Scope: []string{target}})
+	if err != nil {
+		return "", err
+	}
+	return sub.String(), nil
+}
+
 // Deliver 在 conn 上握手（op deliver），返回之后用 Send 推帧、End 收尾、Recv 读到 io.EOF 拿结果（见 DeliverClose）。
 // via 是来源证明：本机就是来源机器时为 nil。
 func Deliver(ctx context.Context, conn stream.Conn, o DialOptions, via []byte) (*ClientCall, error) {

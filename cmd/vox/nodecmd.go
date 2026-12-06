@@ -102,7 +102,7 @@ func cmdIssue(args []string) error {
 	ip := identityFlag(fs)
 	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线）、probe（只能量延迟）、deliver（给本机送字），可用逗号同时给")
 	holder := fs.String("holder", "", "持有者的机器 ID（对方 vox id 打印的）；凭证只有那台机器能用。不给 = 谁拿到谁能用（不推荐）")
-	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 不限（只对 call 有意义）")
+	scope := fs.String("scope", "", "call：允许调的 profile；signal：允许连的节点（机器 ID，带范围的牵线凭证不能用来挂上来）。逗号分隔；不给 = 不限")
 	ttl := fs.Duration("ttl", 30*24*time.Hour, "有效期")
 	if err := fs.Parse(args); err != nil {
 		return err

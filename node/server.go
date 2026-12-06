@@ -155,6 +155,16 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if need == stream.RightCall && h.Op != OpList && !grant.AllowsScope(h.Profile) {
 		return nil, fmt.Errorf("%w：凭证不允许调 %q", stream.ErrForbidden, h.Profile)
 	}
+	// 牵线凭证带范围时，范围是能连的节点（机器 ID）：A 托付中继替自己推字时，把自己的牵线凭证往下分成只能连收字方的一张，
+	// 中继拿它连不了别的节点，也不能拿来把自己挂上去。
+	if need == stream.RightSignal && grant.Scope() != nil {
+		if h.Op == OpRegister {
+			return nil, fmt.Errorf("%w：限定了能连哪些节点的牵线凭证不能用来挂上来", stream.ErrForbidden)
+		}
+		if !grant.AllowsScope(h.Target) {
+			return nil, fmt.Errorf("%w：牵线凭证不允许连这个节点", stream.ErrForbidden)
+		}
+	}
 	caller := Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant}
 	// 推字要说清是谁的字。量往返时带了来源证明（中继替 A 量自己到收字方），同样验，收字方的名单按来源机器放行；
 	// 不带的照旧只按出示方本人算（往下分的「只能量」凭证，vox token delegate），名单里没有它就过不了。

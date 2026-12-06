@@ -195,6 +195,13 @@ func (l *Link) Open(ctx context.Context) (stream.Conn, error) {
 	}
 }
 
+// Conns 是链路上还开着的连接数（闲置判断用）。
+func (l *Link) Conns() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.conns)
+}
+
 // Done 在链路断开后关闭。
 func (l *Link) Done() <-chan struct{} { return l.done }
 
