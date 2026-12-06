@@ -192,19 +192,21 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	if spec, ok := sess.Spec(); ok {
 		w.Spec = &spec
 	}
-	if err := sc.Welcome(cctx, w); err != nil {
+
+	// 收发（包括 Welcome）不直接用会话的 cctx：WebSocket 的读写在 ctx 取消时会直接关连接，那样会话被 Recheck 断开
+	// 或凭证到期时，done（带断开原因）就发不出去了。Welcome 也一样：库在写完之后才撤掉对 ctx 的监听，
+	// 对方收到 Welcome、立刻被移出名单时，cctx 恰好在这个空当里取消，连接就被库直接关掉（CI 上偶发过）。
+	// io 晚 2 秒再跟着停，只为兜住对方不读、写卡住的情况；正常情况下会话结束后 Done 会关连接，读循环随之退出。
+	ioctx, stopIO := context.WithCancel(ctx)
+	defer stopIO()
+	defer context.AfterFunc(cctx, func() { time.AfterFunc(2*time.Second, stopIO) })()
+	if err := sc.Welcome(ioctx, w); err != nil {
 		sess.Cancel()
 		sc.Close()
 		return err
 	}
 	sess.Start()
 
-	// 收发不直接用会话的 cctx：WebSocket 的读写在 ctx 取消时会直接关连接，那样会话被 Recheck 断开或凭证到期时，
-	// done（带断开原因）就发不出去了。io 晚 2 秒再跟着停，只为兜住对方不读、写卡住的情况；
-	// 正常情况下会话结束后 Done 会关连接，读循环随之退出。
-	ioctx, stopIO := context.WithCancel(ctx)
-	defer stopIO()
-	defer context.AfterFunc(cctx, func() { time.AfterFunc(2*time.Second, stopIO) })()
 	go func() {
 		for {
 			f, end, err := sc.Recv(ioctx)
