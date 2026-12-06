@@ -20,8 +20,12 @@ hub/                一对多分发：一个来源 → N 个订阅者，各自�
 engine/             租户与会话生命周期：context 级联取消、超时、会话上限、用量/延迟钩子
 drivers/echo/       回环 driver，冒烟验证整条链路用
 drivers/dashscope/  阿里云百炼：OpenAI 兼容文本（Unary + SSE），以及实时音视频翻译（livetranslate，WebSocket Duplex）
-gateway/            网关共用的线上格式（JSON 帧、二进制帧头）与租户解析
+drivers/openai/     OpenAI：Chat、Realtime、Realtime Translation（仅对照文档 / SDK，未真测）
+drivers/gemini/     Gemini Live：实时对话与翻译（仅对照文档 / SDK，未真测）
+catalog/            模型目录：上下文、模态、价格（models.dev + LiteLLM 快照 + 补充表）
+gateway/            网关共用的线上格式（JSON 帧、二进制帧头）、协议版本号、鉴权与租户解析
 gateway/httpgw/     HTTP：控制面 + /v1/unary + /v1/stream（SSE）
+gateway/compatgw/   兼容接口：OpenAI Chat / Responses / Realtime / Realtime Translation、Anthropic Messages、/v1/models
 gateway/wsgw/       WebSocket：二进制音频帧 + JSON 控制帧，支持旁听已有会话
 gateway/rtcgw/      WebRTC（Pion v4）：HTTP offer/answer 信令，边界上 Opus ⇄ PCM16 转码 + 重采样，NACK/RTCP 报告/TWCC，DataChannel 走控制
 media/opus/         libopus 薄封装（cgo；CGO_ENABLED=0 或 -tags noopus 时是报「不可用」的桩）
@@ -32,6 +36,7 @@ cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
 app/                桌面 App（独立 Go 模块，内核以库的形式进程内嵌入；Wails v3 + React）
 app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
 app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
+app/captionfeed/    字幕快照格式 v1（jsonl 录制），各显示出口共用的输入
 app/captionstyle/   通用字幕样式数据（扁平 JSON，字段对齐 ASS / Google Cast / CEA-708 / WebVTT），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用
 app/frontend/       界面（React + TypeScript + Vite，组件用 shadcn/ui + Tailwind v4）
@@ -40,6 +45,9 @@ app/frontend/src/caption/  共享字幕显示模块：样式数据 → CSS、条
 
 ## 如何运行
 
+**接入 Vox（OpenAI / Anthropic 兼容接口、字幕格式、网关协议、写 driver）看 [开发者文档](docs/dev/README.md)**，
+里面有不需要任何密钥的快速开始。哪些接口承诺稳定、哪些是试验，也写在那里。
+
 需要 Go 1.27+。WebRTC 音频还需要 gcc 和 libopus 开发包（Debian/Ubuntu：`sudo apt install libopus-dev`）；
 没有的话用 `CGO_ENABLED=0` 或 `-tags noopus` 构建，其余功能不受影响，WebRTC 只剩 DataChannel（带音频的 offer 回 501）。
 
@@ -47,11 +55,12 @@ app/frontend/src/caption/  共享字幕显示模块：样式数据 → CSS、条
 go build -o bin/ ./cmd/...
 set -a; . ./.env; set +a          # 可选：有 DASHSCOPE_API_KEY 时才会出现 qwen profile
 ./bin/vox -addr 127.0.0.1:8080
+export VOX_TOKEN=$(cat ~/.config/vox/token)   # 本机令牌，首次启动时生成
 
-curl -s localhost:8080/v1/profiles
-curl -s -X POST localhost:8080/v1/unary  -d '{"profile":"echo","input":"hi"}'
-curl -s -X POST localhost:8080/v1/unary  -d '{"profile":"qwen","input":"你好"}'
-curl -sN -X POST localhost:8080/v1/stream -d '{"profile":"qwen","input":"数到五"}'
+curl -s localhost:8080/v1/profiles -H "Authorization: Bearer $VOX_TOKEN"
+curl -s localhost:8080/v1/unary  -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"echo","input":"hi"}'
+curl -s localhost:8080/v1/unary  -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"qwen","input":"你好"}'
+curl -sN localhost:8080/v1/stream -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"qwen","input":"数到五"}'
 
 ./bin/voxprobe -addr 127.0.0.1:8080 ws    # WebSocket 回环 + 旁听
 ./bin/voxprobe -addr 127.0.0.1:8080 rtc   # WebRTC 回环
@@ -61,7 +70,7 @@ go test ./...
 
 多租户：`./bin/vox -config tenants.json`，格式为
 `{"tenants":[{"id":"a","max_sessions":100,"profiles":{"qwen":{"driver":"dashscope","config":{"model":"qwen-plus"}}}}]}`，
-请求用 `X-Vox-Tenant` 头选择租户（骨架阶段尚无鉴权）。
+请求用 `X-Vox-Tenant` 头选择租户。
 
 WebRTC 的 ICE 服务器缺省为空（本机/局域网够用）；`-ice-server stun:host:port` 可重复添加，
 TURN 凭据写在配置文件的 `"webrtc":{"ice_servers":[{"urls":["turn:host:3478"],"username":"…","credential":"…"}]}` 里。

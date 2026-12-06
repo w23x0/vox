@@ -32,7 +32,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 | 桌面 App 不开对外接口 | OpenAI 兼容接口只在内核程序 `cmd/vox` 上提供，App 不内置开关；验证靠沙盒和直接调接口自测。 | 用户没有这个使用场景。 |
 | 阿里云实时协议基准 | 以官方 Python SDK `dashscope/dashscope-sdk-python` 源码为准并跟踪提交；当前对照 v2.1.5。 | 官方文档常滞后于 SDK。 |
 | 没有密钥的厂商怎么验证 | 只有阿里云有真密钥。其他厂商的 driver 不靠真调用验证，而是对照厂商自己发布的东西：官方 SDK 发出的请求字节、官方文档里的事件样例；每个 driver 标「真测过 / 仅对照文档」。我们自己的对外接口（兼容层、网关）用官方客户端 SDK 打 echo driver 真测，不需要任何密钥。 | 后续会接很多我们没有 API 的模型。 |
-| 接口稳定性承诺 | 先只承诺「兼容接口（OpenAI / Anthropic 格式）+ 字幕快照格式（captionfeed v1）」稳定；自家网关协议（/v1/ws、/v1/rtc 等）标为试验，做中继时可能还要改。加协议版本号，配开发者文档。 | 用户 2026-12-06 同意。兼容接口跟着上游格式走本来就稳；自家协议后面大概率要动。 |
+| 接口稳定性承诺 | 先只承诺「兼容接口（OpenAI / Anthropic 格式）+ 字幕快照格式（captionfeed v1）」稳定；自家网关协议（/v1/ws、/v1/rtc 等）标为试验，做中继时可能还要改。加协议版本号，配开发者文档（已落地：自家协议 0.1，文档在 `docs/dev/`）。 | 用户 2026-12-06 同意。兼容接口跟着上游格式走本来就稳；自家协议后面大概率要动。 |
 
 ---
 
@@ -84,6 +84,10 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - `gemini`（`drivers/gemini/errors.go`）：turnComplete 时发（这一轮有输出 / 被打断 / 带原因才算一轮）：收到过 interrupted → interrupted；否则按 turnCompleteReason（google-genai types.py：NEED_MORE_INPUT → stop，各类 *PROHIBITED* / *SAFETY* / BLOCKLIST / RESPONSE_REJECTED → content_filter，MALFORMED_FUNCTION_CALL → error）。Live 协议没有 finishReason / 长度上限标志，不会报 length。错误按 Google API 错误体的 status（INVALID_ARGUMENT → 400、API_KEY_INVALID → 401、FAILED_PRECONDITION / PERMISSION_DENIED → 403、NOT_FOUND → 404、RESOURCE_EXHAUSTED → 429、INTERNAL / UNAVAILABLE / DEADLINE_EXCEEDED → 502），认不出按 HTTP 状态；会话中断开按关闭原因里的规范状态名，再按 RFC 6455 关闭码（1007 / 1009 → 400，1008 → 403，1013 → 429，1001 / 1011 / 1012 → 502；google-genai 测试里的 1007 样例与此一致）；会话中收到错误体消息也致命。
   - 验证：样例回放单测（openai-python 3.65 / google-genai 3.7 源码与测试、官方 API 参考与错误码页），出处写在每条旁边，构造的样例单独标注；`wsfake` 新增按指定关闭码断开。
 - **WebRTC 音频**（已合并）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`；`-tags noopus` / `CGO_ENABLED=0` 时退化成桩）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。发布包动态链接 libopus（`release.yml` 已改）。
+- **协议版本号 + 开发者文档**（分支 t3/protocol-version-dev-docs）
+  - 自家网关协议（httpgw / wsgw / rtcgw）版本 `0.1`、稳定级别 `experimental`（`gateway/protocol.go`）：每个响应（含 `/healthz`、WebSocket 握手、WebRTC answer）带 `X-Vox-Protocol` 头；`GET /v1/protocol` 回 `{version, stability, binary_frame}`（浏览器读不到握手响应头时用）；客户端可用 `X-Vox-Protocol` 头或 `?vox_protocol=` 声明版本，不兼容回 400，不声明不检查（老客户端照常）。兼容规则照 semver 的 0.x：主次版本都相同才兼容，1.0 起只看主版本；只加可选字段 / 新控制帧不改版本号。兼容接口不带这个头。voxprobe 每个请求都声明版本。CORS 放行 `X-Vox-Protocol` 请求头，暴露 `X-Vox-Protocol`、`X-Vox-Session`。
+  - `docs/dev/`：快速开始（`go run ./cmd/vox` 即带 echo，无需密钥）、鉴权、兼容接口（逐端点的支持 / 不支持、错误映射、turn_end 映射、官方 SDK 例子）、字幕快照格式 v1、自家协议（试验）、driver 状态与写法。所有例子都打 echo 实跑过（openai-python 3.65、anthropic 2.17、Node 22 原生 WebSocket），示例 driver 也编进内核跑过。
+  - 顺手修：README 的 curl 例子没带令牌（会 401）、还写着「尚无鉴权」，目录表缺 compatgw / openai / gemini / catalog / captionfeed。
 ---
 
 ## 进行中
@@ -179,3 +183,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - qwen3.8 livetranslate 只追加、从不改写已出的字，所以「改口过渡」这个显示维度在样例上看不出差别；能改写的老模型已下线。
 - 排查参数 `-listen` 自动开始时，前端面板显示「未开始」，但字幕照常出。
 - 原文字号小又开描边时笔画发糊——样式本身的结果，不做特调。
+- Chat Completions 没认领的字段原样交给 driver（`response_format`、`reasoning_effort`、`seed`……），不像 Responses / Messages 那样一律 400；「已完成」里「json_schema、reasoning 等 Chat 也拦截」的说法和代码不符（只拦了 tools / n / logprobs / audio / modalities）。改成白名单会拒掉客户端常带的无害字段，要先定放行清单再改。Chat 的 `tool` 角色消息照收（没有 tool_call_id），交给上游会被拒。
+- CORS 预检只放行 `Authorization, Content-Type, X-Vox-Protocol`：浏览器里不能用 `x-api-key`、`X-Vox-Tenant`（选不了租户）。
+- 自家协议（试验）的粗糙处，改协议版本时一并处理：`/v1/rtc/offer` 不能带 `params` / `thread`；wsgw / rtcgw 升级前的错误是纯文本（httpgw 是 JSON）。
+
