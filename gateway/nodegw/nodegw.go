@@ -64,7 +64,8 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}
 
 	// 凭证到期就断开：会话 ctx 的期限跟着凭证走（长连接的实时翻译不会因为开始时有效就一直用下去）。
-	cctx, cancel := context.WithDeadline(ctx, caller.Grant.NotAfter)
+	// 加上和验证时一样的时钟偏差容忍，否则「刚过期、还在容忍范围内」的凭证会握手成功、会话却立刻被掐掉。
+	cctx, cancel := context.WithDeadline(ctx, caller.Grant.NotAfter.Add(stream.DefaultSkew))
 	defer cancel()
 	sess, err := s.Tenant.Open(cctx, engine.OpenOptions{
 		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID,

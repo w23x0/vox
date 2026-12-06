@@ -174,8 +174,23 @@ func (m *model) dial(ctx context.Context) (stream.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 对方重启过（或网络换了）而链路还没被判定断开时，在旧链路上开通道会一直等不到打开。
+	// 给它几秒，不行就丢掉旧链路重新牵线一次。
+	octx, cancel := context.WithTimeout(ctx, linkOpenTimeout)
+	c, err := l.Open(octx)
+	cancel()
+	if err == nil || ctx.Err() != nil {
+		return c, err
+	}
+	l.Close()
+	if l, err = m.peer(ctx); err != nil {
+		return nil, err
+	}
 	return l.Open(ctx)
 }
+
+// linkOpenTimeout：在已有链路上开一条通道的上限。活着的链路上只要一个往返。
+const linkOpenTimeout = 3 * time.Second
 
 func (m *model) peer(ctx context.Context) (*streamrtc.Link, error) {
 	m.mu.Lock()

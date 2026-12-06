@@ -149,7 +149,7 @@ func (s *ServerConn) Caller() Caller { return s.caller }
 
 // Welcome 接受请求。NotAfter 和签名由这里填。
 func (s *ServerConn) Welcome(ctx context.Context, w Welcome) error {
-	w.NotAfter = s.caller.Grant.NotAfter.Unix()
+	w.NotAfter = s.caller.Grant.NotAfter.Add(stream.DefaultSkew).Unix()
 	w.Proof = stream.HolderProof(s.id, s.addr, s.trans)
 	return sendJSON(ctx, s.conn, msgWelcome, w)
 }
