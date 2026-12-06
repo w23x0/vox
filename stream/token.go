@@ -28,9 +28,22 @@ const (
 	RightCall
 	// RightSignal：在这个节点上登记、请它牵线点对点（地址用 NodeAddr）。
 	RightSignal
+	// RightProbe：只量到这个节点的往返延迟（地址用 NodeAddr），不能调模型、不能牵线。
+	// 能调或能牵线的凭证自然也能量（见 implied）；单独给它，是为了让持有者往下分一张
+	// 「只能量」的给别的机器（听的人量自己到候选中继的延迟），不把调模型的权限一起交出去。
+	RightProbe
 
-	rightsAll = RightSubscribe | RightPublish | RightCall | RightSignal
+	rightsAll = RightSubscribe | RightPublish | RightCall | RightSignal | RightProbe
 )
+
+// implied 补上一项权限隐含的权限：能调、能牵线就能量延迟。按层算有效权限时每层先补再取交集，
+// 所以从 call 往下分出 probe 不算放宽。
+func implied(r Rights) Rights {
+	if r&(RightCall|RightSignal) != 0 {
+		r |= RightProbe
+	}
+	return r
+}
 
 func (r Rights) String() string {
 	var s []string
@@ -45,6 +58,9 @@ func (r Rights) String() string {
 	}
 	if r&RightSignal != 0 {
 		s = append(s, "signal")
+	}
+	if r&RightProbe != 0 {
+		s = append(s, "probe")
 	}
 	if len(s) == 0 {
 		return "none"
@@ -490,7 +506,7 @@ type effective struct {
 func (t *Token) effective() effective {
 	e := effective{rights: rightsAll, notAfter: math.MaxInt64}
 	for _, b := range t.blocks {
-		e.rights &= b.rights
+		e.rights &= implied(b.rights)
 		switch {
 		case b.kinds == 0:
 		case e.kinds == 0:

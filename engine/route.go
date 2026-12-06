@@ -52,6 +52,18 @@ type CandidateStats struct {
 	// Failures 是连续失败次数（准备失败，或会话没出一帧就出错），成功一次清零。
 	Failures int       `json:"failures,omitempty"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
+
+	// 下面两项把一条线路拆成段，给「B 直接看 A 的字」按整段选由哪台调用（见 Legs）。
+	// Latency 是调用方整体感受到的；这两项各量一段，互不推算。
+
+	// Model 是「真正调模型的那台：收到第一帧输入 → 出第一个字」的滑动平均，不含本机到那台的网络。
+	// 本机调的就是本机量的；经别的机器调的用那台自己报的。ModelSamples 为 0 时无意义。
+	Model        time.Duration `json:"model,omitempty"`
+	ModelSamples int           `json:"model_samples,omitempty"`
+	// RTT 是本机到第一跳那台机器的往返时间（ping 量的中位数，滑动平均）；本机调的候选没有这一段。
+	RTT        time.Duration `json:"rtt,omitempty"`
+	RTTSamples int           `json:"rtt_samples,omitempty"`
+	RTTAt      time.Time     `json:"rtt_at,omitzero"`
 }
 
 // Selector 决定候选的先后。拿到的候选都已满足安全等级；返回的顺序就是尝试的顺序，
@@ -142,14 +154,34 @@ func (r *routeStats) sample(profile string, d time.Duration, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := r.entry(profile)
-	if s.Samples == 0 {
-		s.Latency = d
-	} else {
-		s.Latency = time.Duration(ewmaWeight*float64(d) + (1-ewmaWeight)*float64(s.Latency))
-	}
+	s.Latency = ewma(s.Latency, d, s.Samples)
 	s.Samples++
 	s.LastUsed = at
 	s.Failures = 0
+}
+
+func (r *routeStats) sampleModel(profile string, d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.entry(profile)
+	s.Model = ewma(s.Model, d, s.ModelSamples)
+	s.ModelSamples++
+}
+
+func (r *routeStats) sampleRTT(profile string, d time.Duration, at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.entry(profile)
+	s.RTT = ewma(s.RTT, d, s.RTTSamples)
+	s.RTTSamples++
+	s.RTTAt = at
+}
+
+func ewma(old, d time.Duration, samples int) time.Duration {
+	if samples == 0 {
+		return d
+	}
+	return time.Duration(ewmaWeight*float64(d) + (1-ewmaWeight)*float64(old))
 }
 
 func (r *routeStats) fail(profile string, at time.Time) {

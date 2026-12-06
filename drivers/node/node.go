@@ -259,6 +259,26 @@ func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
 
 func (p *prepared) Close() error { return p.call.Close() }
 
+// FirstText 是对方自己量的「收到第一帧输入 → 出第一个字」（contract.Timed），不含两台之间的网络。
+func (p *prepared) FirstText() (time.Duration, bool) { return p.call.FirstText() }
+
+// pingRounds：一次 Ping 量几个往返，取中位数。
+const pingRounds = 5
+
+// Ping 量本机到对方的往返时间（contract.Pinger）：走和调用一样的路（直连就是新开一条 WebSocket，
+// 牵线就是点对点链路上的一条新通道），所以量到的就是调用时帧要走的那段。取中位数。
+func (m *model) Ping(ctx context.Context) (time.Duration, error) {
+	conn, err := m.dial(ctx)
+	if err != nil {
+		return 0, err
+	}
+	r, err := vnode.Ping(ctx, conn, m.dialOpts(), pingRounds)
+	if err != nil {
+		return 0, err
+	}
+	return r.Median(), nil
+}
+
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

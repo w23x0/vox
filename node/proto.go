@@ -16,6 +16,18 @@
 //	调用方 → 服务端  end        输入结束
 //	服务端 → 调用方  done       调用结束：错误（如有）+ 累计用量；然后断开
 //
+// 调用方在 hello 里带 timing 时，服务端在会话第一次出字时发一条 timing（JSON），报它自己量到的
+// 「第一帧输入 → 第一个字」；调用方据此把整段延迟拆开（见 engine 的选路统计）。不带就不发，老版本两边都不受影响。
+//
+//	服务端 → 调用方  timing     {"first_text_us": …}，一次调用至多一条，夹在 frame 之间
+//
+// op 为 "ping" 时只量往返：welcome 之后调用方发 ping（带不超过 64 字节的任意内容），服务端原样回 pong，
+// 调用方发 end 结束。凭证要的权限是 RightProbe（能调或能牵线的凭证都隐含它），所以调用方可以往下分一张
+// 「只能量」的凭证给别的机器（听的人量自己到候选中继的延迟）。
+//
+//	调用方 → 服务端  ping       任意内容（≤ 64 字节）
+//	服务端 → 调用方  pong       原样返回
+//
 // op 为 "describe" 时只回 welcome（带能力声明），不开会话。
 // op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
 // 调用方据此把对方的模型一次都配成自己的上游（桌面 App 的「经别的电脑」）。
@@ -48,7 +60,16 @@ const (
 	msgEnd       byte = 6
 	msgDone      byte = 7
 	msgSignal    byte = 8 // 牵线消息（JSON），见 signal.go
+	msgTiming    byte = 9
+	msgPing      byte = 10
+	msgPong      byte = 11
 )
+
+// maxPingPayload 是 ping 内容的上限：只用来配对往返，不该拿它传东西。
+const maxPingPayload = 64
+
+// MaxPingRounds 是一条 ping 连接最多的往返次数，防止被拿来白占连接。
+const MaxPingRounds = 64
 
 // 操作。
 const (
@@ -57,6 +78,7 @@ const (
 	OpList     = "list"
 	OpRegister = "register"
 	OpConnect  = "connect"
+	OpPing     = "ping"
 )
 
 const challengeSize = 32
@@ -84,6 +106,21 @@ type helloMsg struct {
 	Thread  string          `json:"thread,omitempty"`
 	Nonce   []byte          `json:"nonce"` // 调用方的随机数，服务端签它来证明自己是这个节点
 	Target  string          `json:"target,omitempty"`
+	// Timing：调用方想要服务端报「第一个字」的时间（msgTiming）。老服务端不认这个字段，照常工作。
+	Timing bool `json:"timing,omitempty"`
+}
+
+// Timing 是服务端（真正调模型的那台）自己量到的一次调用的时间。
+type Timing struct {
+	// FirstTextUS：它收到第一帧输入 → 它的模型出第一个字（文本帧），微秒。不含它和调用方之间的网络。
+	FirstTextUS int64 `json:"first_text_us"`
+}
+
+// Latency 是节点对外报的一个 profile 的「出第一个字」的表现（它自己调模型时量的，滑动平均）。
+// 别的机器据此在没调过之前就知道「那台出第一个字」大概多久，不用先调一次。
+type Latency struct {
+	FirstTextMS int64 `json:"first_text_ms"`
+	Samples     int   `json:"samples"`
 }
 
 // Welcome 是服务端接受请求后的回复。
@@ -96,6 +133,8 @@ type Welcome struct {
 	Proof []byte `json:"proof"`
 	// Profiles 只在 list 时有：凭证能调的 profile。
 	Profiles []Profile `json:"profiles,omitempty"`
+	// Latency 只在 describe 时有，且这台调过这个 profile 才有。
+	Latency *Latency `json:"latency,omitempty"`
 }
 
 // Profile 是 list 回的一个 profile。
@@ -103,6 +142,8 @@ type Profile struct {
 	Name  string         `json:"name"`
 	Spec  *contract.Spec `json:"spec,omitempty"`
 	Route contract.Route `json:"route"` // 对方调它会经过哪里、安全等级多少（相对对方说的）
+	// Latency 是对方自己调这个 profile 时量到的出第一个字的时间；没调过就没有。
+	Latency *Latency `json:"latency,omitempty"`
 }
 
 // Binder 是 stream.Conn 的可选接口：返回这条底层连接的「通道绑定」值，两端看到的必须一样。

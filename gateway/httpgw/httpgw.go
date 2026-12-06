@@ -4,6 +4,7 @@
 //	GET    /healthz
 //	GET    /v1/protocol  自家协议的版本与稳定级别（gateway.Protocol）
 //	GET    /v1/profiles
+//	POST   /v1/profiles/{name}/probe  量本机到 name 背后每台机器的往返（记进选路统计），回每个候选的结果
 //	GET    /v1/sessions
 //	DELETE /v1/sessions/{id}
 //	POST   /v1/unary    {"profile":"echo","input":"hi","params":{...},"thread":"…"}
@@ -12,6 +13,7 @@ package httpgw
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -41,6 +43,19 @@ func New(resolve gateway.Resolver) http.Handler {
 	})
 	mux.HandleFunc("GET /v1/profiles", s.withTenant(func(w http.ResponseWriter, _ *http.Request, t *engine.Tenant) {
 		writeJSON(w, http.StatusOK, t.Profiles())
+	}))
+	mux.HandleFunc("POST /v1/profiles/{name}/probe", s.withTenant(func(w http.ResponseWriter, r *http.Request, t *engine.Tenant) {
+		res, err := t.Probe(r.Context(), r.PathValue("name"))
+		switch {
+		case errors.Is(err, engine.ErrUnknownProfile):
+			writeErr(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, engine.ErrNothingToProbe):
+			writeErr(w, http.StatusUnprocessableEntity, err.Error())
+		case err != nil:
+			writeErr(w, http.StatusInternalServerError, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, res)
+		}
 	}))
 	mux.HandleFunc("GET /v1/sessions", s.withTenant(func(w http.ResponseWriter, _ *http.Request, t *engine.Tenant) {
 		writeJSON(w, http.StatusOK, t.Sessions())

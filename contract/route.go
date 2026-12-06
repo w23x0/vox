@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // Security 是一条调用路线的安全等级：除了模型厂商（它必然看到明文），还有谁能看到明文。
@@ -85,4 +86,17 @@ type Prepared interface {
 	Model
 	Route() Route
 	Close() error
+}
+
+// Timed 是 Prepared 的可选接口：真正调模型的那台（远端节点）报它自己量到的「收到第一帧输入 →
+// 模型出第一个字」。内核拿它把一条线路的延迟拆成「到那台的网络」和「那台出第一个字」两段，
+// 后者在「B 直接看 A 的字」里决定该由哪台来调。还没出字、或对方不报时 ok 为 false。
+type Timed interface {
+	FirstText() (d time.Duration, ok bool)
+}
+
+// Pinger 是 Model 的可选接口：量本机到这个模型所在机器的往返时间（不开会话、不调模型）。
+// 只有经别的机器调的模型（node driver）实现；本机直连厂商的那一段不归内核量。
+type Pinger interface {
+	Ping(ctx context.Context) (rtt time.Duration, err error)
 }

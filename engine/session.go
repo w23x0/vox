@@ -65,6 +65,7 @@ type Session struct {
 	outSeq   [contract.KindControl + 1]atomic.Uint64 // 输出序号，按 Kind 各自计数
 	firstOut atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
 	firstIn  atomic.Int64                            // 第一帧输入相对 Started 的时间（纳秒），0 = 还没有
+	firstTxt atomic.Int64                            // 第一个文本帧输出相对 Started 的时间（纳秒），0 = 还没有
 	framesIn atomic.Uint64
 	framesOu atomic.Uint64
 
@@ -354,6 +355,9 @@ func (s *Session) finish(err error) {
 // 从 Started 算会把调用方迟迟不说话的时间也算进来。准备（连远端）的时间不算——Duplex 里
 // 调用方是在 Open 返回之后才开始说话的，准备时间不落在它感受到的延迟上。
 // 没出一帧就出错算这条路失败；被调用方取消、或没输入就结束的不算数。
+//
+// 另记「调模型的那台出第一个字」（CandidateStats.Model）：本机调的就是本机量到的；经别的机器调的
+// 用那台自己报的（contract.Timed），不含两台之间的网络。对方不报（老版本）就不记这一项。
 func (s *Session) record(err error) {
 	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstOut.Load())
 	now := time.Now()
@@ -365,6 +369,33 @@ func (s *Session) record(err error) {
 	case out == 0 && err != nil && !errors.Is(err, context.Canceled):
 		s.t.stats.fail(s.stat, now)
 	}
+	if d, ok := s.modelFirstText(); ok {
+		s.t.stats.sampleModel(s.stat, d)
+	}
+}
+
+// modelFirstText 是「真正调模型的那台：收到第一帧输入 → 出第一个字」。
+func (s *Session) modelFirstText() (time.Duration, bool) {
+	if s.info.Node != "" {
+		if t, ok := s.prep.(contract.Timed); ok {
+			return t.FirstText()
+		}
+		return 0, false
+	}
+	return s.FirstText()
+}
+
+// FirstText 是本机这个会话「第一帧输入 → 第一个文本帧输出」；还没出字时 ok 为 false。
+// 经别的机器调时它包含两台之间的网络（那台自己量的见 contract.Timed）。
+func (s *Session) FirstText() (time.Duration, bool) {
+	in, txt := time.Duration(s.firstIn.Load()), time.Duration(s.firstTxt.Load())
+	switch {
+	case txt > 0 && in > 0 && txt >= in:
+		return txt - in, true
+	case txt > 0 && in == 0:
+		return txt, true
+	}
+	return 0, false
 }
 
 // output 是交给模型的 Sink：统一编号、补时间戳、记首帧延迟，然后交给 hub 扇出。
@@ -377,6 +408,9 @@ func (o *output) Put(ctx context.Context, f contract.Frame) error {
 	elapsed := time.Since(s.info.Started)
 	if s.firstOut.CompareAndSwap(0, int64(elapsed)) {
 		s.t.e.hooks.FirstOutput(s.info, elapsed)
+	}
+	if f.Kind == contract.KindText {
+		s.firstTxt.CompareAndSwap(0, int64(elapsed))
 	}
 	s.framesOu.Add(1)
 	return s.out.Put(ctx, f)

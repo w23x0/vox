@@ -335,3 +335,23 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 		t.Fatal("路线不能藏")
 	}
 }
+
+// 三段拼法：本机调没有上行；缺「出第一个字」或经别的机器却没量过往返时不拼；最慢的听的人决定总时长。
+func TestLegsOf(t *testing.T) {
+	ms := time.Millisecond
+	if _, ok := LegsOf(Candidate{}, nil); ok {
+		t.Fatal("no model sample should be incomplete")
+	}
+	l, ok := LegsOf(Candidate{CandidateStats: CandidateStats{Model: 900 * ms, ModelSamples: 1}}, map[string]time.Duration{"b": 60 * ms, "c": 100 * ms})
+	if !ok || l.Up != 0 || l.Total() != 950*ms {
+		t.Fatalf("local: %+v %v", l, ok)
+	}
+	remote := Candidate{Node: "x", CandidateStats: CandidateStats{Model: 800 * ms, ModelSamples: 2}}
+	if _, ok := LegsOf(remote, nil); ok {
+		t.Fatal("remote without rtt should be incomplete")
+	}
+	remote.RTT, remote.RTTSamples = 40*ms, 1
+	if l, ok := LegsOf(remote, nil); !ok || l.Total() != 820*ms {
+		t.Fatalf("remote: %+v %v", l, ok)
+	}
+}

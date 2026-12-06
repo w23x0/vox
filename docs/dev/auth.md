@@ -74,3 +74,12 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 ```
 
 `url` 是「接口」页列出的地址之一，`token` 是复制来的凭证，`profile` 是 App「模型」页里的模型名。直连是明文 WebSocket，没有通道绑定，跨不可信网络时防不了中间人。
+
+**只量延迟的凭证**：凭证有一项 `probe` 权限，只能量到那个节点的往返，不能调模型。能调或能牵线的凭证都隐含它，所以手里有调用凭证的一方可以往下分一张给别的机器量延迟（比如听的人量自己到候选中继），不用回去找节点主人：
+
+```sh
+vox token delegate -rights probe -holder <对方 vox id> -ttl 1h "$(cat call-token)"   # 分一张，打印出来交给对方
+vox ping -token vt1.… ws://中继:8080/v1/node                                          # 对方量往返
+```
+
+分出来的凭证只会更小（权限、范围、有效期都不能放宽），绑定的那台之外谁拿到都用不了；撤销上一层，分出去的跟着失效。

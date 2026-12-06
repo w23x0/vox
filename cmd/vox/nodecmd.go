@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,7 +12,9 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/gateway/nodegw"
+	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream"
+	"github.com/w23x0/Vox/stream/streamws"
 )
 
 // 机器身份与凭证的子命令。凭证是节点主人用自己的机器身份签的，所以签发要在节点那台机器上做：
@@ -20,8 +24,11 @@ import (
 //	                                                    签一张「调本机模型」的凭证，打印出来交给对方
 //	vox token issue -rights signal -holder <ID> -ttl 720h
 //	                                                    常开节点上：签一张「经本机牵线」的凭证
+//	vox token delegate -rights probe -holder <ID> -ttl 1h <凭证>
+//	                                                    从手里的凭证往下分一张（只能更小），比如「只能量延迟」的给听的人
 //	vox token revoke <凭证>                             撤销一张本机签出的凭证（写进撤销名单，节点不用重启）
 //	vox token show <凭证>                               看凭证内容（不验证签名）
+//	vox ping -token <凭证> [-n 5] <ws://…/v1/node>     量本机到那个节点的往返（凭证要能调、能牵线或 probe）
 
 func subcommand(args []string) (handled bool, err error) {
 	if len(args) == 0 {
@@ -30,13 +37,17 @@ func subcommand(args []string) (handled bool, err error) {
 	switch args[0] {
 	case "id":
 		return true, cmdID(args[1:])
+	case "ping":
+		return true, cmdPing(args[1:])
 	case "token":
 		if len(args) < 2 {
-			return true, errors.New("用法：vox token issue|revoke|show …")
+			return true, errors.New("用法：vox token issue|delegate|revoke|show …")
 		}
 		switch args[1] {
 		case "issue":
 			return true, cmdIssue(args[2:])
+		case "delegate":
+			return true, cmdDelegate(args[2:])
 		case "revoke":
 			return true, cmdRevoke(args[2:])
 		case "show":
@@ -85,7 +96,7 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线），可用逗号同时给")
+	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线）、probe（只能量延迟），可用逗号同时给")
 	holder := fs.String("holder", "", "持有者的机器 ID（对方 vox id 打印的）；凭证只有那台机器能用。不给 = 谁拿到谁能用（不推荐）")
 	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 不限（只对 call 有意义）")
 	ttl := fs.Duration("ttl", 30*24*time.Hour, "有效期")
@@ -97,15 +108,8 @@ func cmdIssue(args []string) error {
 		return err
 	}
 	c := stream.Caveats{NotAfter: time.Now().Add(*ttl)}
-	for _, r := range strings.Split(*rights, ",") {
-		switch strings.TrimSpace(r) {
-		case "call":
-			c.Rights |= stream.RightCall
-		case "signal":
-			c.Rights |= stream.RightSignal
-		default:
-			return fmt.Errorf("未知权限 %q（call / signal）", r)
-		}
+	if c.Rights, err = parseRights(*rights); err != nil {
+		return err
 	}
 	if *holder != "" {
 		pub, err := stream.ParseID(*holder)
@@ -177,5 +181,111 @@ func cmdShow(args []string) error {
 	for i, id := range tok.IDs() {
 		fmt.Printf("第 %d 层编号：%s\n", i+1, id)
 	}
+	return nil
+}
+
+func parseRights(s string) (stream.Rights, error) {
+	var out stream.Rights
+	for _, r := range strings.Split(s, ",") {
+		switch strings.TrimSpace(r) {
+		case "call":
+			out |= stream.RightCall
+		case "signal":
+			out |= stream.RightSignal
+		case "probe":
+			out |= stream.RightProbe
+		default:
+			return 0, fmt.Errorf("未知权限 %q（call / signal / probe）", r)
+		}
+	}
+	return out, nil
+}
+
+// cmdDelegate 从手里的凭证往下分一张。不需要本机身份：分凭证靠的是凭证里自带的末层私钥（见 stream.Token.Attenuate）。
+// 典型用法是 A 把自己调中继的凭证分一张「只能量延迟、绑定听的人那台机器、一小时过期」的给听的人，
+// 听的人用它 vox ping 那个中继，量出「中继 → 听的人」这一段，又调不了 A 的模型。
+func cmdDelegate(args []string) error {
+	fs := flag.NewFlagSet("vox token delegate", flag.ContinueOnError)
+	rights := fs.String("rights", "probe", "分出去的权限（只能是手里凭证的子集）：call、signal、probe")
+	holder := fs.String("holder", "", "持有者的机器 ID；不给 = 谁拿到谁能用（不推荐）")
+	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 沿用手里的")
+	ttl := fs.Duration("ttl", time.Hour, "有效期（不会晚于手里的凭证）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("用法：vox token delegate [-rights probe] [-holder <ID>] [-ttl 1h] <凭证>")
+	}
+	tok, err := stream.ParseToken(strings.TrimSpace(fs.Arg(0)))
+	if err != nil {
+		return err
+	}
+	na := time.Now().Add(*ttl)
+	if tn := tok.NotAfter(); tn.Before(na) {
+		na = tn
+	}
+	c := stream.Caveats{NotAfter: na}
+	if c.Rights, err = parseRights(*rights); err != nil {
+		return err
+	}
+	if *holder != "" {
+		if c.Holder, err = stream.ParseID(*holder); err != nil {
+			return fmt.Errorf("-holder：%w", err)
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "注意：没绑定持有者，这张凭证谁拿到谁能用")
+	}
+	for _, s := range strings.Split(*scope, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			c.Scope = append(c.Scope, s)
+		}
+	}
+	nt, err := tok.Attenuate(c)
+	if err != nil {
+		return err
+	}
+	fmt.Println(nt.String())
+	return nil
+}
+
+// cmdPing 量本机到一个节点的往返。打印每一轮和中位数（毫秒）；-json 时打一行 JSON，给脚本用。
+func cmdPing(args []string) error {
+	fs := flag.NewFlagSet("vox ping", flag.ContinueOnError)
+	ip := identityFlag(fs)
+	token := fs.String("token", "", "那个节点主人签的（或往下分出来的）凭证；权限要 call、signal 或 probe")
+	n := fs.Int("n", 5, "往返次数")
+	asJSON := fs.Bool("json", false, "输出一行 JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || *token == "" {
+		return errors.New("用法：vox ping -token <凭证> [-n 5] <ws://主机:端口/v1/node>")
+	}
+	id, _, err := loadIdentity(*ip)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := streamws.Dial(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	res, err := node.Ping(ctx, conn, node.DialOptions{Identity: id, Token: strings.TrimSpace(*token)}, *n)
+	if err != nil {
+		return err
+	}
+	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+	if *asJSON {
+		rtts := make([]float64, len(res.RTTs))
+		for i, d := range res.RTTs {
+			rtts[i] = ms(d)
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"rtt_ms": rtts, "min_ms": ms(res.Min()), "median_ms": ms(res.Median())})
+	}
+	for i, d := range res.RTTs {
+		fmt.Printf("第 %d 次：%.2f ms\n", i+1, ms(d))
+	}
+	fmt.Printf("最小 %.2f ms，中位数 %.2f ms（单程约为一半）\n", ms(res.Min()), ms(res.Median()))
 	return nil
 }

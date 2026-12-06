@@ -40,6 +40,7 @@ type ServerConn struct {
 	id     *stream.Identity
 	trans  []byte // 服务端要签的握手内容
 	buf    []byte
+	timing bool // 调用方要 msgTiming
 }
 
 // Accept 在 conn 上做握手：发挑战、收 hello、验凭证和身份。失败时已把原因发给对方并关闭 conn。
@@ -103,6 +104,11 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		if h.Profile != "" {
 			return nil, fmt.Errorf("%w：list 不带 profile", ErrBadRequest)
 		}
+	case OpPing:
+		need = stream.RightProbe
+		if h.Profile != "" {
+			return nil, fmt.Errorf("%w：ping 不带 profile", ErrBadRequest)
+		}
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
@@ -139,7 +145,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		return nil, fmt.Errorf("%w：凭证不允许调 %q", stream.ErrForbidden, h.Profile)
 	}
 	return &ServerConn{
-		conn: conn, req: req, addr: addr, id: o.Identity,
+		conn: conn, req: req, addr: addr, id: o.Identity, timing: h.Timing && h.Op == OpCall,
 		caller: Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant},
 		trans:  transcript(roleNode, challenge, h.Nonce, binding),
 	}, nil
@@ -196,6 +202,44 @@ func (s *ServerConn) Send(ctx context.Context, f contract.Frame) error {
 	var err error
 	s.buf, err = sendFrame(ctx, s.conn, s.buf, f)
 	return err
+}
+
+// WantsTiming 报告调用方是否要「第一个字」的时间（hello 里带了 timing）。
+func (s *ServerConn) WantsTiming() bool { return s.timing }
+
+// SendTiming 报这次调用在本机量到的时间（见 Timing）。调用方没要时什么都不发。不可和 Send 并发。
+func (s *ServerConn) SendTiming(ctx context.Context, t Timing) error {
+	if !s.timing {
+		return nil
+	}
+	return sendJSON(ctx, s.conn, msgTiming, t)
+}
+
+// ServePing 处理 ping 操作：Welcome 已发出之后调用，原样回每个 ping，直到调用方发 end、断开、
+// 或超过 MaxPingRounds / 握手超时；返回时连接已关闭。
+func (s *ServerConn) ServePing(ctx context.Context) error {
+	defer s.conn.Close()
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	for n := 0; ; n++ {
+		msg, err := s.conn.Recv(ctx)
+		if err != nil {
+			return err
+		}
+		switch {
+		case len(msg) == 1 && msg[0] == msgEnd:
+			return nil
+		case n >= MaxPingRounds:
+			return fmt.Errorf("%w：ping 超过 %d 次", ErrBadRequest, MaxPingRounds)
+		case len(msg) > 0 && msg[0] == msgPing && len(msg)-1 <= maxPingPayload:
+			msg[0] = msgPong
+			if err := s.conn.Send(ctx, msg); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("%w：ping 连接上只能发 ping / end", ErrBadRequest)
+		}
+	}
 }
 
 // Done 告诉调用方调用结束（附错误和累计用量），然后关闭连接。

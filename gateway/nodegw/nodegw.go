@@ -147,7 +147,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	req, caller := sc.Request(), sc.Caller()
-	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList {
+	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList && req.Op != node.OpPing {
 		// 牵线归常开节点（node.Rendezvous），调用入口不接。
 		sc.Reject(fmt.Errorf("%w：这里只接调用，不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
@@ -171,6 +171,14 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	if err := s.allowed(caller, req); err != nil {
 		sc.Reject(err)
 		return err
+	}
+	if req.Op == node.OpPing {
+		// 量往返不碰租户里的任何东西，Welcome 之后只回 pong。凭证和 Admit 照样过了上面那关。
+		if err := sc.Welcome(cctx, node.Welcome{}); err != nil {
+			sc.Close()
+			return err
+		}
+		return sc.ServePing(cctx)
 	}
 	if req.Op == node.OpDescribe {
 		return s.describe(cctx, sc, ten, req)
@@ -227,6 +235,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}()
 
 	ac, oc := audio.C(), other.C()
+	timed := !sc.WantsTiming()
 	for ac != nil || oc != nil {
 		var f contract.Frame
 		var ok bool
@@ -251,6 +260,16 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 			sess.Cancel()
 			break
 		}
+		// 第一个字转出去之后报一次本机量到的「收到第一帧输入 → 出第一个字」，调用方据此拆出网络那一段。
+		if !timed && f.Kind == contract.KindText {
+			if d, ok := sess.FirstText(); ok {
+				timed = true
+				if err := sc.SendTiming(ioctx, node.Timing{FirstTextUS: max(d.Microseconds(), 1)}); err != nil {
+					sess.Cancel()
+					break
+				}
+			}
+		}
 	}
 	<-sess.Done()
 	var up *contract.Usage
@@ -271,7 +290,7 @@ func (s *Server) describe(ctx context.Context, sc *node.ServerConn, ten *engine.
 		if p.Name != req.Profile {
 			continue
 		}
-		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: lentRoute})
+		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: lentRoute, Latency: latencyOf(ten, p.Name)})
 	}
 	sc.Reject(node.ErrUnknownProfile)
 	return node.ErrUnknownProfile
@@ -288,9 +307,18 @@ func (s *Server) list(ctx context.Context, sc *node.ServerConn, ten *engine.Tena
 		if c.Grant != nil && !c.Grant.AllowsScope(p.Name) {
 			continue
 		}
-		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: lentRoute})
+		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: lentRoute, Latency: latencyOf(ten, p.Name)})
 	}
 	return sc.Welcome(ctx, node.Welcome{Profiles: out})
+}
+
+// latencyOf 是本机自己调这个 profile 出第一个字的表现（没调过为 nil），见 engine.Tenant.ModelLatency。
+func latencyOf(t *engine.Tenant, name string) *node.Latency {
+	d, n := t.ModelLatency(name)
+	if n == 0 {
+		return nil
+	}
+	return &node.Latency{FirstTextMS: max(d.Milliseconds(), 1), Samples: n}
 }
 
 // wireErr 把开会话的错误换成节点协议认识的错误值（对方据此判断要不要换路）。

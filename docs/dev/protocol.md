@@ -75,6 +75,7 @@ JSON 形式（文本 / 控制帧走它）：
 | `GET /healthz` | `ok`，不要令牌 |
 | `GET /v1/protocol` | 协议版本 |
 | `GET /v1/profiles` | 当前租户的 profile：`[{name, driver, spec?}]`，`spec` 里有 `modes`、`audio_in` / `audio_out`（`{codec, rate, channels}`）、`upstream` |
+| `POST /v1/profiles/{name}/probe` | 量本机到 `name` 背后每台机器的往返（路线就量它所有经别的机器的候选），记进选路统计；回 `[{profile, node, rtt?, error?}]`（`rtt` 纳秒）。全在本机调的回 422。路线候选的统计（`GET /v1/profiles` 里 `route.candidates`）另有 `model`（调模型那台出第一个字，纳秒）和 `rtt`。 |
 | `GET /v1/sessions` | 进行中的会话 |
 | `DELETE /v1/sessions/{id}` | 取消一个会话 |
 | `POST /v1/unary` | 请求 `{"profile","input","params"?,"thread"?}`；响应 `{"session","text","frames":[…]}`。超时 2 分钟。 |
