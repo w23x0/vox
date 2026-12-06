@@ -111,11 +111,11 @@ type deliverer struct {
 	s    *Server
 	addr stream.Addr
 	up   *stream.Uplink
-	sub *stream.Subscription // 加密流：拿密钥用
-	in  chan contract.Frame
-	key chan struct{} // 有新密钥（容量 1，合并通知）
-	end chan struct{}
-	ok  chan struct{} // run 退出
+	sub  *stream.Subscription // 加密流：拿密钥用
+	in   chan contract.Frame
+	key  chan struct{} // 有新密钥（容量 1，合并通知）
+	end  chan struct{}
+	ok   chan struct{} // run 退出
 
 	dropped int
 }
