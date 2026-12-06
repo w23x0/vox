@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -231,33 +230,6 @@ func TestLatencySelectorCooldown(t *testing.T) {
 	}
 }
 
-// 代送时按整段（听的人那段取平均）排：X 离一个听众很远但平均更近，排在前面；
-// 缺某个听的人的数的排在有数的后面，冷却中的最后。
-func TestLatencySelectorDeliver(t *testing.T) {
-	now := time.Unix(1000, 0)
-	s := LatencySelector{Now: func() time.Time { return now }}
-	ms := time.Millisecond
-	stats := func(rtt time.Duration, down map[string]time.Duration) CandidateStats {
-		return CandidateStats{Model: 100 * ms, ModelSamples: 1, RTT: rtt, RTTSamples: 1, Relay: true, ListenerRTT: down}
-	}
-	x := Candidate{Profile: "x", Node: "nx", Deliver: true, CandidateStats: stats(10*ms, map[string]time.Duration{"b": 20 * ms, "c": 400 * ms})}
-	y := Candidate{Profile: "y", Node: "ny", Deliver: true, CandidateStats: stats(50*ms, map[string]time.Duration{"b": 200 * ms, "c": 200 * ms})}
-	part := Candidate{Profile: "part", Node: "np", Deliver: true, CandidateStats: stats(ms, map[string]time.Duration{"b": ms})}
-	cool := y
-	cool.Profile, cool.RTT, cool.Failures, cool.FailedAt = "cool", ms, 1, now
-	if lx, _ := LegsOf(x, x.ListenerRTT); lx.Total() != 210*ms || lx.Worst() != 305*ms {
-		t.Fatalf("x total %v worst %v", lx.Total(), lx.Worst())
-	}
-	got := s.Order("r", []Candidate{cool, part, y, x})
-	var order []string
-	for _, c := range got {
-		order = append(order, c.Profile)
-	}
-	if strings.Join(order, ",") != "x,y,part,cool" {
-		t.Fatalf("order = %v", order)
-	}
-}
-
 func TestRunFailureCounts(t *testing.T) {
 	e := New(nil)
 	ten, _ := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{"x": hopProfile(`{"run_error":true}`)}})
@@ -364,14 +336,14 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 	}
 }
 
-// 三段拼法：本机调没有上行；缺「出第一个字」或经别的机器却没量过往返时不拼；总时长按听的人平均，Worst 按最慢的。
+// 三段拼法：本机调没有上行；缺「出第一个字」或经别的机器却没量过往返时不拼；最慢的听的人决定总时长。
 func TestLegsOf(t *testing.T) {
 	ms := time.Millisecond
 	if _, ok := LegsOf(Candidate{}, nil); ok {
 		t.Fatal("no model sample should be incomplete")
 	}
 	l, ok := LegsOf(Candidate{CandidateStats: CandidateStats{Model: 900 * ms, ModelSamples: 1}}, map[string]time.Duration{"b": 60 * ms, "c": 100 * ms})
-	if !ok || l.Up != 0 || l.Total() != 940*ms || l.Worst() != 950*ms {
+	if !ok || l.Up != 0 || l.Total() != 950*ms {
 		t.Fatalf("local: %+v %v", l, ok)
 	}
 	remote := Candidate{Node: "x", CandidateStats: CandidateStats{Model: 800 * ms, ModelSamples: 2}}

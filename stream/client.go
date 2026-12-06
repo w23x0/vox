@@ -97,9 +97,6 @@ type SubscribeOptions struct {
 	Key *Key
 	// Buffer：C() 的缓冲大小，零值 256。
 	Buffer int
-	// OnKey：拿到（所有者包给本机的）新密钥时调用，在读循环里同步调用，不能阻塞。
-	// 替所有者往加密流里写内容的机器（调模型的中继）靠它拿到当前密钥和之后换的新密钥。
-	OnKey func(Key)
 }
 
 // 等新纪元密钥时最多缓多少帧、缓多久。密钥帧和音频走不同队列，新纪元的音频可能先到一点点。
@@ -115,7 +112,6 @@ type Subscription struct {
 	addr   Addr
 	conn   Conn
 	id     *Identity
-	onKey  func(Key)
 	opener *Opener
 	c      chan contract.Frame
 	ctx    context.Context
@@ -156,7 +152,7 @@ func Subscribe(ctx context.Context, conn Conn, o SubscribeOptions) (*Subscriptio
 	if o.Buffer <= 0 {
 		o.Buffer = 256
 	}
-	s := &Subscription{Welcome: w, addr: addr, conn: conn, id: o.Identity, onKey: o.OnKey, opener: NewOpener(addr),
+	s := &Subscription{Welcome: w, addr: addr, conn: conn, id: o.Identity, opener: NewOpener(addr),
 		c: make(chan contract.Frame, o.Buffer), done: make(chan struct{})}
 	if o.Key != nil {
 		s.opener.AddKey(*o.Key)
@@ -278,9 +274,6 @@ func (s *Subscription) takeKey(f contract.Frame) {
 		if k.Epoch > 1 {
 			s.opener.DropKeysBefore(k.Epoch - 1)
 		}
-		if s.onKey != nil {
-			s.onKey(k)
-		}
 	}
 }
 
@@ -325,8 +318,6 @@ type UplinkOptions struct {
 	Identity *Identity
 	// Key：往加密流里发时用的流密钥。加密流没有它就发不了（服务端拒收明文）。
 	Key *Key
-	// AwaitKey：加密流、密钥稍后才有（SetKey）。握手照常按加密流做；拿到密钥之前 Put 返回 ErrNoKey。
-	AwaitKey bool
 }
 
 // Uplink 是往别人托管的流里发帧的连接（比如往房间流里发自己的声音、往中继上的流里发内容）。
@@ -334,15 +325,13 @@ type Uplink struct {
 	Welcome Welcome
 
 	conn   Conn
-	addr   Addr
+	sealer *Sealer
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 
-	mu     sync.Mutex
-	sealed bool
-	sealer *Sealer
-	seq    map[contract.Kind]uint64
-	buf    []byte
+	mu  sync.Mutex
+	seq map[contract.Kind]uint64
+	buf []byte
 }
 
 // Dial 风格的构造：在 conn 上握手成发布方。conn 归 Uplink 所有。
@@ -355,13 +344,13 @@ func NewUplink(ctx context.Context, conn Conn, o UplinkOptions) (*Uplink, error)
 	addr := tok.Addr()
 	hctx, hcancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer hcancel()
-	w, err := clientHello(hctx, conn, addr, o.Token, rolePublish, nil, o.Identity, false, o.Key != nil || o.AwaitKey)
+	w, err := clientHello(hctx, conn, addr, o.Token, rolePublish, nil, o.Identity, false, o.Key != nil)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
-	u := &Uplink{Welcome: w, conn: conn, addr: addr, sealed: w.Sealed || o.Key != nil || o.AwaitKey, seq: map[contract.Kind]uint64{}}
-	if w.Sealed && o.Key == nil && !o.AwaitKey {
+	u := &Uplink{Welcome: w, conn: conn, seq: map[contract.Kind]uint64{}}
+	if w.Sealed && o.Key == nil {
 		conn.Close()
 		return nil, ErrNoKey
 	}
@@ -403,9 +392,6 @@ func (u *Uplink) Put(ctx context.Context, f contract.Frame) error {
 		f.TS = time.Now().UnixMilli()
 	}
 	out := f
-	if u.sealed && u.sealer == nil {
-		return ErrNoKey
-	}
 	if u.sealer != nil && !f.IsControl(ctlKey) {
 		var err error
 		if out, err = u.sealer.Seal(f); err != nil {
@@ -424,31 +410,6 @@ func (u *Uplink) Put(ctx context.Context, f contract.Frame) error {
 		return err
 	}
 	return nil
-}
-
-// SetKey 换用 k 加密之后的帧（AwaitKey 时第一次给密钥、所有者换了新纪元时跟着换）。旧纪元的密钥不收。
-func (u *Uplink) SetKey(k Key) error {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.sealer == nil {
-		s, err := NewSealer(u.addr, k)
-		if err != nil {
-			return err
-		}
-		u.sealer, u.sealed = s, true
-		return nil
-	}
-	if k.Epoch <= u.sealer.Epoch() {
-		return nil
-	}
-	return u.sealer.Rekey(k)
-}
-
-// HasKey 报告能不能往加密流里发了（不加密的流总是 true）。
-func (u *Uplink) HasKey() bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return !u.sealed || u.sealer != nil
 }
 
 // Err 返回连接被服务端断开的原因；还连着时为 nil。

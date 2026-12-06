@@ -7,14 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream"
@@ -33,9 +29,6 @@ import (
 //	vox token revoke <凭证>                             撤销一张本机签出的凭证（写进撤销名单，节点不用重启）
 //	vox token show <凭证>                               看凭证内容（不验证签名）
 //	vox ping -token <凭证> [-n 5] <ws://…/v1/node>     量本机到那个节点的往返（凭证要能调、能牵线或 probe）
-//	vox listen -invite <邀请或邀请文件>               听的人：看别人的字幕（字由对方选的中继直接送来），一行一个 JSON
-//	vox listen -token <订阅凭证> -relay <ws://…/v1/node>,<只能量的凭证文件> …
-//	                                                    同上，邀请里的东西分开给
 
 func subcommand(args []string) (handled bool, err error) {
 	if len(args) == 0 {
@@ -46,8 +39,6 @@ func subcommand(args []string) (handled bool, err error) {
 		return true, cmdID(args[1:])
 	case "ping":
 		return true, cmdPing(args[1:])
-	case "listen":
-		return true, cmdListen(args[1:])
 	case "token":
 		if len(args) < 2 {
 			return true, errors.New("用法：vox token issue|delegate|revoke|show …")
@@ -297,101 +288,4 @@ func cmdPing(args []string) error {
 	}
 	fmt.Printf("最小 %.2f ms，中位数 %.2f ms（单程约为一半）\n", ms(res.Min()), ms(res.Median()))
 	return nil
-}
-
-// cmdListen 是听的人：在候选中继里找到托管着对方字幕流的那台，订阅并把收到的帧一行一个 JSON 打到标准输出
-// （{"relay":…,"kind":"text","seq":…,"text":…}），订阅换台、量延迟的情况打到标准错误。
-// 候选中继和「只能量」的凭证由说话的人给：他把自己调那台中继的凭证 vox token delegate -rights probe -holder <本机 ID>
-// 分一张给本机，本机定期拿它 ping 那台，那台据此知道本机离它多远，报给说话的人选路。
-func cmdListen(args []string) error {
-	fs := flag.NewFlagSet("vox listen", flag.ContinueOnError)
-	ip := identityFlag(fs)
-	invite := fs.String("invite", "", "说话的人给本机的邀请（vi1. 开头），或存着邀请的文件")
-	token := fs.String("token", "", "说话的人签给本机的订阅凭证")
-	every := fs.Duration("probe-every", 30*time.Second, "多久量一轮候选中继")
-	var relays []node.ListenRelay
-	fs.Func("relay", "候选中继：<ws://…/v1/node>,<只能量的凭证文件>（可重复）", func(v string) error {
-		u, f, ok := strings.Cut(v, ",")
-		if !ok {
-			return errors.New("要写成 <ws://…/v1/node>,<凭证文件>")
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		relays = append(relays, node.ListenRelay{URL: u, Probe: strings.TrimSpace(string(b))})
-		return nil
-	})
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *invite != "" {
-		v := *invite
-		if !strings.HasPrefix(strings.TrimSpace(v), node.InvitePrefix) {
-			b, err := os.ReadFile(v)
-			if err != nil {
-				return fmt.Errorf("-invite 既不是邀请也读不出文件：%w", err)
-			}
-			v = string(b)
-		}
-		inv, err := node.ParseInvite(v)
-		if err != nil {
-			return err
-		}
-		*token = inv.Token
-		relays = append(relays, inv.Relays...)
-	}
-	if *token == "" || len(relays) == 0 {
-		return errors.New("用法：vox listen -invite <邀请>，或 vox listen -token <订阅凭证> -relay <ws://…/v1/node>,<凭证文件> [-relay …]")
-	}
-	id, _, err := loadIdentity(*ip)
-	if err != nil {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	var mu sync.Mutex
-	current := ""
-	out := make(chan contract.Frame, 64)
-	errc := make(chan error, 1)
-	go func() {
-		errc <- node.Listen(ctx, node.ListenOptions{
-			Identity: id, Token: strings.TrimSpace(*token), Relays: relays, ProbeEvery: *every,
-			OnSubscribe: func(relay string, err error) {
-				mu.Lock()
-				defer mu.Unlock()
-				if err == nil {
-					current = relay
-					fmt.Fprintf(os.Stderr, "subscribed relay=%s\n", relay)
-				} else {
-					current = ""
-					fmt.Fprintf(os.Stderr, "unsubscribed relay=%s err=%v\n", relay, err)
-				}
-			},
-			OnProbe: func(relay string, rtt time.Duration, err error) {
-				fmt.Fprintf(os.Stderr, "probe relay=%s rtt_ms=%.2f err=%v\n", relay, float64(rtt.Microseconds())/1000, err)
-			},
-		}, out)
-	}()
-	enc := json.NewEncoder(os.Stdout)
-	for {
-		select {
-		case err := <-errc:
-			if errors.Is(err, context.Canceled) {
-				return nil
-			}
-			return err
-		case f := <-out:
-			mu.Lock()
-			relay := current
-			mu.Unlock()
-			line := map[string]any{"relay": relay, "kind": f.Kind.String(), "seq": f.Seq}
-			if f.Kind == contract.KindText || f.Kind == contract.KindControl {
-				line["codec"], line["text"] = f.Codec, string(f.Data)
-			}
-			if err := enc.Encode(line); err != nil {
-				return err
-			}
-		}
-	}
 }

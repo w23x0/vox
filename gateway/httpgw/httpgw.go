@@ -6,20 +6,9 @@
 //	GET    /v1/profiles
 //	POST   /v1/profiles/{name}/probe  量本机到 name 背后每台机器的往返（记进选路统计），回每个候选的结果
 //	GET    /v1/sessions
-//	GET    /v1/sessions/{id}   一个会话的信息（选中哪台、带代送时的三段延迟 legs）
 //	DELETE /v1/sessions/{id}
-//	POST   /v1/unary    {"profile":"echo","input":"hi","params":{...},"thread":"…","deliver":"<字幕流 ID>"}
+//	POST   /v1/unary    {"profile":"echo","input":"hi","params":{...},"thread":"…"}
 //	POST   /v1/stream   同上，响应为 text/event-stream
-//
-// 本机名下的字幕流（「B 直接看 A 的字」，见 captions.go）：
-//
-//	GET    /v1/captions
-//	POST   /v1/captions                               {"id":"可选","plain":false}
-//	GET    /v1/captions/{id}
-//	DELETE /v1/captions/{id}
-//	POST   /v1/captions/{id}/listeners                {"machine":"<听的人的机器 ID>","name":"…","profile":"<路线>","ttl":"720h"}
-//	                                                  回邀请（vox listen -invite）；同一个人再 POST 一次拿到按现在的中继生成的新邀请
-//	DELETE /v1/captions/{id}/listeners/{machine}      撤销
 package httpgw
 
 import (
@@ -33,7 +22,6 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
-	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/queue"
 )
 
@@ -43,20 +31,11 @@ const callTimeout = 2 * time.Minute
 // outBuf 是 HTTP 调用方订阅的缓冲。Reliable 订阅者满了会被踢，所以给足余量；文本帧很小。
 const outBuf = 4096
 
-type server struct {
-	resolve  gateway.Resolver
-	captions *node.Captions
-}
-
-// Options 是 HTTP 入口的可选配置。
-type Options struct {
-	// Captions 是本机名下的字幕流；nil = 这台没有机器身份，/v1/captions 和 deliver 回 503。
-	Captions *node.Captions
-}
+type server struct{ resolve gateway.Resolver }
 
 // New 返回 HTTP 入口的 handler。
-func New(resolve gateway.Resolver, o Options) http.Handler {
-	s := &server{resolve: resolve, captions: o.Captions}
+func New(resolve gateway.Resolver) http.Handler {
+	s := &server{resolve: resolve}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /v1/protocol", func(w http.ResponseWriter, _ *http.Request) {
@@ -81,14 +60,6 @@ func New(resolve gateway.Resolver, o Options) http.Handler {
 	mux.HandleFunc("GET /v1/sessions", s.withTenant(func(w http.ResponseWriter, _ *http.Request, t *engine.Tenant) {
 		writeJSON(w, http.StatusOK, t.Sessions())
 	}))
-	mux.HandleFunc("GET /v1/sessions/{id}", s.withTenant(func(w http.ResponseWriter, r *http.Request, t *engine.Tenant) {
-		sess, ok := t.Session(r.PathValue("id"))
-		if !ok {
-			writeErr(w, http.StatusNotFound, "no such session")
-			return
-		}
-		writeJSON(w, http.StatusOK, sess.Info())
-	}))
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.withTenant(func(w http.ResponseWriter, r *http.Request, t *engine.Tenant) {
 		sess, ok := t.Session(r.PathValue("id"))
 		if !ok {
@@ -100,7 +71,6 @@ func New(resolve gateway.Resolver, o Options) http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/unary", s.withTenant(s.unary))
 	mux.HandleFunc("POST /v1/stream", s.withTenant(s.stream))
-	s.captionRoutes(mux)
 	return gateway.WithProtocol(mux)
 }
 
@@ -120,8 +90,6 @@ type callReq struct {
 	Input   string          `json:"input"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Thread  string          `json:"thread,omitempty"` // 续接句柄，见 contract.Call.Thread
-	// Deliver 是本机名下一条字幕流的 ID：请调模型的中继把输出直接写进去，听的人在中继上收（见 captions.go）。
-	Deliver string `json:"deliver,omitempty"`
 }
 
 // open 解析请求、打开会话、订阅、启动并送入输入。
@@ -132,12 +100,7 @@ func (s *server) open(w http.ResponseWriter, r *http.Request, t *engine.Tenant, 
 		writeErr(w, http.StatusBadRequest, "bad JSON: "+err.Error())
 		return nil, nil, false
 	}
-	d, err := gateway.DeliveryOf(s.deliverer(), req.Deliver)
-	if err != nil {
-		writeErr(w, gateway.HTTPStatus(err), err.Error())
-		return nil, nil, false
-	}
-	sess, err := t.Open(r.Context(), engine.OpenOptions{Profile: req.Profile, Mode: mode, Params: req.Params, Thread: req.Thread, Timeout: callTimeout, Deliver: d})
+	sess, err := t.Open(r.Context(), engine.OpenOptions{Profile: req.Profile, Mode: mode, Params: req.Params, Thread: req.Thread, Timeout: callTimeout})
 	if err != nil {
 		writeErr(w, gateway.HTTPStatus(err), err.Error())
 		return nil, nil, false
@@ -174,7 +137,7 @@ func (s *server) unary(w http.ResponseWriter, r *http.Request, t *engine.Tenant)
 		writeErr(w, gateway.HTTPStatus(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": sess.ID(), "text": text.String(), "frames": frames, "info": sess.Info()})
+	writeJSON(w, http.StatusOK, map[string]any{"session": sess.ID(), "text": text.String(), "frames": frames})
 }
 
 func (s *server) stream(w http.ResponseWriter, r *http.Request, t *engine.Tenant) {

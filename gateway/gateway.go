@@ -142,27 +142,6 @@ var upstreamStatus = map[contract.ErrorClass]int{
 //
 // 上游错误（contract.UpstreamError）按 driver 归好的类映射：参数错 / 内容审核 400、鉴权 401、
 // 无权或欠费 403、上游没有该模型 404、限流 429，上游自身故障 502。路线没有能用的候选 503。
-// Deliverer 把本机名下的一条字幕流交给开会话（engine.OpenOptions.Deliver，「B 直接看 A 的字」），
-// 由 node.Captions 实现。找不到这条流时返回的错误要让 errors.Is(err, contract.ErrNoStream) 成立（网关回 404）。
-type Deliverer interface {
-	Delivery(id string) (*contract.Delivery, error)
-}
-
-// DeliveryOf 按开会话请求里的 deliver（字幕流 ID）取出要交给 engine 的 Delivery；id 为空时返回 nil。
-// d 为 nil（这台没有机器身份、没有字幕流）而请求要代送时报错，不悄悄照常调。
-func DeliveryOf(d Deliverer, id string) (*contract.Delivery, error) {
-	if id == "" {
-		return nil, nil
-	}
-	if d == nil {
-		return nil, errNoCaptions
-	}
-	return d.Delivery(id)
-}
-
-// errNoCaptions：这个入口没有字幕流（没有机器身份）。
-var errNoCaptions = fmt.Errorf("%w: this node has no machine identity, can't own caption streams", contract.ErrNoDelivery)
-
 func HTTPStatus(err error) int {
 	if errors.Is(err, engine.ErrNoRoute) {
 		// 路线的几个候选都不能用：里面可能夹着各种上游错误，但对调用方来说就是「暂时没路」。
@@ -178,13 +157,10 @@ func HTTPStatus(err error) int {
 	switch {
 	case errors.Is(err, engine.ErrUnknownTenant):
 		return http.StatusUnauthorized
-	case errors.Is(err, engine.ErrUnknownProfile), errors.Is(err, contract.ErrNoStream):
+	case errors.Is(err, engine.ErrUnknownProfile):
 		return http.StatusNotFound
 	case errors.Is(err, engine.ErrTooManySessions):
 		return http.StatusTooManyRequests
-	case errors.Is(err, contract.ErrNoDelivery):
-		// 422：选的 profile 在本机调、或那台不能代送；换一个经中继的 profile 再来。
-		return http.StatusUnprocessableEntity
 	case errors.Is(err, contract.ErrUnsupported), errors.Is(err, contract.ErrBadInput):
 		return http.StatusBadRequest
 	case errors.Is(err, contract.ErrThreadNotFound):

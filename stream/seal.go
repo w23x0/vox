@@ -158,13 +158,6 @@ func (s *Sealer) Rekey(k Key) error {
 	return nil
 }
 
-// Epoch 返回当前在用的纪元。
-func (s *Sealer) Epoch() uint32 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.epoch
-}
-
 // Seal 返回 f 的加密版本。f.Seq 必须非零且在同一 Kind 内递增（内核给会话输出编号正是这样），
 // 否则 nonce 可能重复，直接报错而不是冒险加密。
 func (s *Sealer) Seal(f contract.Frame) (contract.Frame, error) {

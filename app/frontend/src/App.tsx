@@ -20,8 +20,6 @@ import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
 import ModelSettings, { keysSummary } from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
-import ListenerSettings from "./ListenerSettings";
-import { Switch } from "@/components/ui/switch";
 import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
@@ -63,7 +61,6 @@ type Settings = {
   mic: string;
   listenModel?: string; // 用哪个模型（profile 名），空 = 按语种自动选
   speakModel?: string;
-  speakDeliver?: boolean; // 说话时把字直接送给「听的人」页里的人
   overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
   vrchat?: VRChatConfig; // 同上；从没存过时取 Go 的默认设置
   hotkeys?: boolean; // 用户启用过全局热键：启动时自动重新绑定（桌面记得按键，一般不再弹框）
@@ -170,7 +167,6 @@ export default function App() {
           <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
           <TabsTrigger value="vrchat">VRChat</TabsTrigger>
           <TabsTrigger value="hotkeys">热键</TabsTrigger>
-          <TabsTrigger value="listeners">听的人</TabsTrigger>
           <TabsTrigger value="api">接口</TabsTrigger>
         </TabsList>
         <TabsContent value="translate" className="grid min-h-0 grid-cols-2 gap-3">
@@ -208,8 +204,6 @@ export default function App() {
             onLang={(speakSrc, speakDst) => update({ speakSrc, speakDst })}
             device={settings.mic}
             onDevice={(mic) => update({ mic })}
-            deliver={!!settings.speakDeliver}
-            onDeliver={(speakDeliver) => update({ speakDeliver })}
             status={status[Kind.Speak]}
             board={boards.speak}
             onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
@@ -228,9 +222,6 @@ export default function App() {
         </TabsContent>
         <TabsContent value="models" className="min-h-0 overflow-y-auto">
           <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} onModels={onModels} />
-        </TabsContent>
-        <TabsContent value="listeners" className="min-h-0 overflow-y-auto">
-          <ListenerSettings />
         </TabsContent>
         <TabsContent value="api" className="min-h-0 overflow-y-auto">
           <ApiSettings />
@@ -397,9 +388,6 @@ type PanelProps = {
   onClear: () => void;
   keyReady: boolean;
   audioOK: boolean;
-  // 「送给听的人」开关；不传 = 这个面板没有这个开关。
-  deliver?: boolean;
-  onDeliver?: (on: boolean) => void;
 };
 
 const badgeVariant = (s?: Status) =>
@@ -448,7 +436,6 @@ function Panel(p: PanelProps) {
       source: p.src,
       target: p.dst,
       model: p.model,
-      deliver: !!p.deliver,
     }).catch((e) => setError(errMsg(e)));
   };
 
@@ -561,14 +548,6 @@ function Panel(p: PanelProps) {
           </Field>
         </div>
 
-        {p.onDeliver && (
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={!!p.deliver} disabled={active} onCheckedChange={(v) => p.onDeliver!(v)} />
-            送给听的人
-            <span className="text-xs text-muted-foreground">字由借来的中继直接送给「听的人」页里的人，不经过本机</span>
-          </label>
-        )}
-
         <div className="flex flex-wrap items-center gap-2">
           {active ? (
             <Button variant="destructive" onClick={() => VoxService.Stop(p.kind)}>
@@ -618,17 +597,9 @@ function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
   // 名单里起过名字的机器显示名字，没起过的显示身份前几位。
   const machine = route.node ? route.machine || `机器 ${route.node.slice(0, 8)}…` : route.machine;
   const warn = route.security === "other" || route.security === "unknown";
-  // 送给听的人时：调模型的那台就是中继，再给出三段实测（单程，毫秒）。
-  const l = route.legs;
-  const legs = l
-    ? ` · 开口到听的人看到约 ${l.total} ms（到中继 ${l.up} + 出字 ${l.model} + 到听的人 ${l.down}${l.listeners > 1 ? `，${l.listeners} 人平均` : ""}）`
-    : "";
-  const title = `${route.model}${route.node ? "\n" + route.node : ""}${l && l.listeners > 1 ? `\n最慢的听的人约 ${l.worst} ms` : ""}`;
   return (
-    <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={title}>
-      {l ? "中继 " : ""}
+    <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={`${route.model}${route.node ? "\n" + route.node : ""}`}>
       {machine} · {route.path} {route.vendor}
-      {legs}
     </span>
   );
 }

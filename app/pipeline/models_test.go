@@ -87,12 +87,6 @@ func TestRouteOf(t *testing.T) {
 	if r.Machine != "小王的笔记本" || r.Node != "abc" || !strings.Contains(r.Path, "别人") {
 		t.Fatalf("经别人的节点：%+v", r)
 	}
-	// 送给听的人：三段换成毫秒，听的人取平均。
-	r = routeOf(engine.SessionInfo{Node: "abc", Legs: &engine.Legs{Up: 20 * time.Millisecond, Model: 300 * time.Millisecond,
-		Down: map[string]time.Duration{"b": 10 * time.Millisecond, "c": 30 * time.Millisecond}}}, m, names)
-	if l := r.Legs; l == nil || l.Up != 20 || l.Model != 300 || l.Down != 20 || l.Total != 340 || l.Worst != 350 || l.Listeners != 2 {
-		t.Fatalf("三段：%+v", r.Legs)
-	}
 	// 名单里没有的机器：不编名字，界面显示身份前几位。
 	r = routeOf(engine.SessionInfo{Node: "xyz", Security: contract.SecurityOwn}, m, names)
 	if r.Machine != "" || r.Node != "xyz" {

@@ -3,7 +3,6 @@ package stream
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,9 +18,6 @@ type PublishOptions struct {
 	// Plain：不加密。给「中继替你调模型」这类本来就要让中继看到内容的场景；
 	// 默认加密，中继和网络上的人只看得到密文。
 	Plain bool
-	// Addr 非 nil 时沿用这个地址而不是随机新建：所有者重启后，之前签出去的订阅凭证还能用。
-	// Owner 必须是发布者自己；撤销名单不随地址保存，调用方要自己重新 Revoke（见 node.Captions）。
-	Addr *Addr
 }
 
 // Publication 是所有者在自己内核里发布的一个流：持有身份私钥和流密钥，负责编号、加密、
@@ -54,14 +50,8 @@ type member struct {
 
 // Publish 在 h 上发布一个新流，地址由 owner 的公钥和一个随机编号组成。
 func (h *Host) Publish(owner *Identity, o PublishOptions) (*Publication, error) {
-	var addr Addr
-	var err error
-	if o.Addr != nil {
-		if !o.Addr.Owner.Equal(owner.PublicKey()) || o.Addr.ID == (Addr{}).ID {
-			return nil, errors.New("stream: 沿用的地址不是这个所有者的流地址")
-		}
-		addr = Addr{Owner: append(ed25519.PublicKey(nil), o.Addr.Owner...), ID: o.Addr.ID}
-	} else if addr, err = NewAddr(owner.PublicKey()); err != nil {
+	addr, err := NewAddr(owner.PublicKey())
+	if err != nil {
 		return nil, err
 	}
 	p := &Publication{h: h, owner: owner, plain: o.Plain, seq: map[contract.Kind]uint64{},

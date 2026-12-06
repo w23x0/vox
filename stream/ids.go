@@ -18,23 +18,3 @@ func parseTokenIDs(ss []string) ([]TokenID, error) {
 	}
 	return ids, nil
 }
-
-// ParseTokenID 是 TokenID.String 的逆操作。
-func ParseTokenID(s string) (TokenID, error) {
-	ids, err := parseTokenIDs([]string{s})
-	if err != nil {
-		return TokenID{}, err
-	}
-	return ids[0], nil
-}
-
-func (t TokenID) MarshalText() ([]byte, error) { return []byte(t.String()), nil }
-
-func (t *TokenID) UnmarshalText(b []byte) error {
-	id, err := ParseTokenID(string(b))
-	if err != nil {
-		return err
-	}
-	*t = id
-	return nil
-}

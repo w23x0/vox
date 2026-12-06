@@ -128,23 +128,7 @@ type model struct {
 	spec contract.Spec // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
 	link *streamrtc.Link
 	// 测试用：不经网络直接拿连接。
-	dialHook   func(ctx context.Context) (stream.Conn, error)
-	streamHook func(ctx context.Context) (stream.Conn, error) // 对方的流入口
-}
-
-// canDeliver：直连的节点才可能代送（听的人要能连到它的流入口）。
-func (m *model) canDeliver() bool { return m.cfg.URL != "" || m.streamHook != nil }
-
-// dialStream 连对方的流入口（代送时所有者链路走它）。
-func (m *model) dialStream(ctx context.Context) (stream.Conn, error) {
-	if m.streamHook != nil {
-		return m.streamHook(ctx)
-	}
-	u, err := vnode.StreamURL(m.cfg.URL)
-	if err != nil {
-		return nil, err
-	}
-	return streamws.Dial(ctx, u)
+	dialHook func(ctx context.Context) (stream.Conn, error)
 }
 
 // Spec 返回对方 profile 的能力声明。Node 永远是对方的机器 ID：路线的第一跳就是它。
@@ -279,26 +263,11 @@ func (m *model) peer(ctx context.Context) (l *streamrtc.Link, reused bool, err e
 }
 
 // Prepare 连上对方、握手、让对方开好会话。之后的 Run 只搬帧。
-//
-// 带 Deliver 时请对方把输出直接写进发起方的流：给对方签一张绑定它的写流凭证放进请求，对方接下之后
-// 连它的流入口跑所有者链路（验听的人、包密钥、撤销），直到这次调用结束。经常开节点牵线（点对点）的机器
-// 这期不代送：它们是用户自己的机器，没有对听的人开放的流入口。
 func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contract.Prepared, error) {
-	var dreq *vnode.Deliver
-	if o.Deliver != nil {
-		if !m.canDeliver() {
-			return nil, fmt.Errorf("%w：经常开节点牵线（点对点）的机器不代送", contract.ErrNoDelivery)
-		}
-		tok, err := o.Deliver.Token(m.target)
-		if err != nil {
-			return nil, err
-		}
-		dreq = &vnode.Deliver{Stream: o.Deliver.Stream, Token: tok, Sealed: o.Deliver.Sealed}
-	}
 	var call *vnode.ClientCall
 	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
 		call, err = vnode.Open(ctx, conn, m.dialOpts(), vnode.Request{
-			Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread, Deliver: dreq,
+			Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread,
 		})
 		return err
 	})
@@ -306,21 +275,7 @@ func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contrac
 		return nil, err
 	}
 	m.learn(call.Welcome.Spec)
-	p := &prepared{model: m, call: call, spec: m.Spec(), stopOwner: func() {}}
-	if dreq != nil {
-		if !call.Welcome.Delivering {
-			call.Close()
-			return nil, fmt.Errorf("%w：对方没接下（不认 deliver 的老版本）", contract.ErrNoDelivery)
-		}
-		sc, err := m.dialStream(ctx)
-		if err != nil {
-			call.Close()
-			return nil, fmt.Errorf("node: 连对方的流入口：%w", err)
-		}
-		octx, cancel := context.WithCancel(context.Background())
-		p.stopOwner = cancel
-		go func() { _ = o.Deliver.Owner(octx, sc) }()
-	}
+	p := &prepared{model: m, call: call, spec: m.Spec()}
 	return p, nil
 }
 
@@ -335,10 +290,9 @@ func (m *model) Run(ctx context.Context, c contract.Call) error {
 }
 
 type prepared struct {
-	model     *model
-	call      *vnode.ClientCall
-	spec      contract.Spec
-	stopOwner context.CancelFunc // 代送时断开所有者链路
+	model *model
+	call  *vnode.ClientCall
+	spec  contract.Spec
 }
 
 func (p *prepared) Spec() contract.Spec { return p.spec }
@@ -346,10 +300,7 @@ func (p *prepared) Spec() contract.Spec { return p.spec }
 // Route 是对方报的那一段：替人调只用它自己的模型，所以一般是 direct；老版本节点可能又经别的节点转，报那一段的等级。
 func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
 
-func (p *prepared) Close() error {
-	p.stopOwner()
-	return p.call.Close()
-}
+func (p *prepared) Close() error { return p.call.Close() }
 
 // FirstText 是对方自己量的「收到第一帧输入 → 出第一个字」（contract.Timed），不含两台之间的网络。
 func (p *prepared) FirstText() (time.Duration, bool) { return p.call.FirstText() }
@@ -371,58 +322,7 @@ func (m *model) Ping(ctx context.Context) (time.Duration, error) {
 	return r.Median(), nil
 }
 
-// Probe 量往返，顺带拿对方报的：能不能代送、发起方分过凭证的听众到对方的往返、对方调这个 profile 出第一个字的表现
-// （contract.Prober）。对方是不认 ping 带 profile 的老版本时去掉 profile 再量一次。
-func (m *model) Probe(ctx context.Context) (contract.ProbeReport, error) {
-	var r vnode.PingResult
-	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
-		r, err = vnode.PingProfile(ctx, conn, m.dialOpts(), pingRounds, m.cfg.Profile)
-		return err
-	})
-	if errors.Is(err, vnode.ErrBadRequest) {
-		err = m.withConn(ctx, func(conn stream.Conn) (err error) {
-			r, err = vnode.Ping(ctx, conn, m.dialOpts(), pingRounds)
-			return err
-		})
-	}
-	if err != nil {
-		return contract.ProbeReport{}, err
-	}
-	rep := contract.ProbeReport{RTT: r.Median(), Relay: r.Relay && m.canDeliver(), Listeners: r.Listeners}
-	if r.Latency != nil {
-		rep.Model = time.Duration(r.Latency.FirstTextMS) * time.Millisecond
-		rep.ModelSamples = r.Latency.Samples
-	}
-	return rep, nil
-}
-
-// DelegateProbe 从调对方的凭证往下分一张「只能量、绑定 holder」的给听的人（contract.ProbeDelegator）。
-// 分凭证靠凭证里自带的末层私钥，不用本机身份；有效期不晚于手里的凭证。只有直连的对方能代送（听的人
-// 要能连到它的流入口），经常开节点牵线的回 ErrNoDelivery。
-func (m *model) DelegateProbe(holder string, notAfter time.Time) (string, string, error) {
-	if !m.canDeliver() || m.cfg.URL == "" {
-		return "", "", fmt.Errorf("%w: %s is reached through a rendezvous node, listeners can't connect to it", contract.ErrNoDelivery, m.target)
-	}
-	pub, err := stream.ParseID(holder)
-	if err != nil {
-		return "", "", err
-	}
-	tok, err := stream.ParseToken(m.cfg.Token)
-	if err != nil {
-		return "", "", err
-	}
-	if tn := tok.NotAfter(); tn.Before(notAfter) {
-		notAfter = tn
-	}
-	pt, err := tok.Attenuate(stream.Caveats{Rights: stream.RightProbe, Holder: pub, NotAfter: notAfter})
-	if err != nil {
-		return "", "", err
-	}
-	return m.cfg.URL, pt.String(), nil
-}
-
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {
-	defer p.stopOwner() // 对方先写完字再发 done（见 nodegw），所以调用结束时所有者链路可以断了
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { p.call.Close() }) // 本机取消 → 断开 → 对方取消会话

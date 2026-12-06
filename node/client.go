@@ -86,7 +86,6 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 		V: ProtoVersion, Op: req.Op, Token: o.Token, Pub: o.Identity.PublicKey(),
 		Proof:   stream.HolderProof(o.Identity, addr, transcript(roleCaller, challenge, nonce, binding)),
 		Profile: req.Profile, Params: req.Params, Thread: req.Thread, Nonce: nonce, Target: req.Target,
-		Deliver: req.Deliver,
 	}
 	if req.Op == OpCall {
 		h.Mode = req.Mode.String()
@@ -229,15 +228,9 @@ func List(ctx context.Context, conn stream.Conn, o DialOptions) ([]Profile, erro
 	return c.Welcome.Profiles, nil
 }
 
-// PingResult 是一次 ping 的结果：每一轮的往返时间，以及对方在 welcome 里顺带报的东西。
+// PingResult 是一次 ping 的结果：每一轮的往返时间。
 type PingResult struct {
 	RTTs []time.Duration
-	// Relay：对方能代送（见包注释）。
-	Relay bool
-	// Listeners：调用方往下分过凭证的听众到对方的往返，键是听众机器 ID。
-	Listeners map[string]time.Duration
-	// Latency：ping 时带了 profile、且对方调过它才有。
-	Latency *Latency
 }
 
 // Min 是最小往返：最接近线路本身（不含排队）的那个。
@@ -260,33 +253,18 @@ func (r PingResult) Median() time.Duration {
 // Ping 在 conn 上握手（op ping，凭证要 RightProbe），量 rounds 次往返，然后断开。
 // 握手那一来一回不算：它包含对方验凭证、签名的时间。对方是不认 ping 的旧版本时回 ErrBadRequest。
 func Ping(ctx context.Context, conn stream.Conn, o DialOptions, rounds int) (PingResult, error) {
-	return PingProfile(ctx, conn, o, rounds, "")
-}
-
-// PingProfile 和 Ping 一样，另外请对方报它调 profile 出第一个字的表现（PingResult.Latency）。
-// 老版本对方不认 ping 带 profile，回 ErrBadRequest；调用方可以换一条连接用 Ping 再量。
-func PingProfile(ctx context.Context, conn stream.Conn, o DialOptions, rounds int, profile string) (PingResult, error) {
 	if rounds <= 0 || rounds > MaxPingRounds {
 		conn.Close()
 		return PingResult{}, fmt.Errorf("node: ping 次数要在 1 到 %d 之间", MaxPingRounds)
 	}
-	c, err := Open(ctx, conn, o, Request{Op: OpPing, Profile: profile})
+	c, err := Open(ctx, conn, o, Request{Op: OpPing})
 	if err != nil {
 		return PingResult{}, err
 	}
 	defer c.conn.Close()
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
-	res := PingResult{Relay: c.Welcome.Relay, Latency: c.Welcome.Latency}
-	for _, l := range c.Welcome.Listeners {
-		if l.RTTUS <= 0 || l.ID == "" {
-			continue
-		}
-		if res.Listeners == nil {
-			res.Listeners = map[string]time.Duration{}
-		}
-		res.Listeners[l.ID] = time.Duration(l.RTTUS) * time.Microsecond
-	}
+	var res PingResult
 	msg := make([]byte, 1+8)
 	for i := range rounds {
 		msg[0] = msgPing

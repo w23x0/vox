@@ -162,12 +162,6 @@ var (
 	// 和上游故障区分开，网关据此回 400 而不是 502：重试同样的请求没有意义，得改请求。
 	// driver 用 fmt.Errorf("%w: …", ErrBadInput) 带上具体原因。
 	ErrBadInput = errors.New("contract: bad input")
-
-	// ErrNoDelivery：这个模型不能把输出直接写进调用方的流（PrepareOptions.Deliver）。
-	// 不是路断了：内核不因它把候选打进冷却。
-	ErrNoDelivery = errors.New("contract: this model can't deliver into a stream")
-	// ErrNoStream：要代送进去的流在本机不存在（见 node.Captions）。
-	ErrNoStream = errors.New("contract: no such stream")
 	// ErrThreadNotFound：Call.Thread 指向的续接句柄不可用，请用完整历史重放。
 	ErrThreadNotFound = errors.New("contract: thread not found, replay with full history")
 )

@@ -19,8 +19,7 @@ import (
 //	Down  那台 → 每个听的人      ：听的人自己 ping 那台（node.Ping，凭 A 往下分的「只能量」凭证），往返折半
 //
 // 三段分开量而不是拿整体延迟去减，是因为听的人那一段 A 根本感受不到：字不经过 A。
-// 听的人 ping 候选中继时由中继记下往返，A 量中继时一并带回（contract.Prober）；按它怎么选见 orderDeliver。
-// 单程按往返折半算：两个方向的路一般对称，
+// 怎么报给 A、按它怎么选，是后面的「送」「选」。单程按往返折半算：两个方向的路一般对称，
 // 不对称的部分我们也没有可靠的办法单独量（要对时）。
 
 // Legs 是一条线路的三段（单程）。
@@ -31,20 +30,8 @@ type Legs struct {
 	Down map[string]time.Duration `json:"down,omitempty"`
 }
 
-// Total 是从发起方开口到听的人看到第一个字，听的人取平均（选路按它，理由见 orderDeliver）。
+// Total 是从发起方开口到最慢的那个听的人看到第一个字。
 func (l Legs) Total() time.Duration {
-	if len(l.Down) == 0 {
-		return l.Up + l.Model
-	}
-	var sum time.Duration
-	for _, d := range l.Down {
-		sum += d
-	}
-	return l.Up + l.Model + sum/time.Duration(len(l.Down))
-}
-
-// Worst 是到最慢的那个听的人看到第一个字（给人看，不用来选路）。
-func (l Legs) Worst() time.Duration {
 	var down time.Duration
 	for _, d := range l.Down {
 		down = max(down, d)
@@ -79,10 +66,7 @@ type ProbeResult struct {
 	Profile string        `json:"profile"`
 	Node    string        `json:"node"`
 	RTT     time.Duration `json:"rtt,omitempty"`
-	// Relay / Listeners 是那台顺带报的（contract.Prober）：能不能代送、听的人到它的往返。
-	Relay     bool                     `json:"relay,omitempty"`
-	Listeners map[string]time.Duration `json:"listeners,omitempty"`
-	Error     string                   `json:"error,omitempty"`
+	Error   string        `json:"error,omitempty"`
 }
 
 // ProbeTimeout 是量一个候选的上限（含连接、握手、几次往返）。
@@ -109,8 +93,7 @@ func (t *Tenant) Probe(ctx context.Context, name string) ([]ProbeResult, error) 
 		bm := t.models[p]
 		s := specOf(bm.model)
 		pg, ok := bm.model.(contract.Pinger)
-		pr, isProber := bm.model.(contract.Prober)
-		if s == nil || s.Node == "" || !(ok || isProber) {
+		if s == nil || s.Node == "" || !ok {
 			continue
 		}
 		wg.Add(1)
@@ -119,18 +102,8 @@ func (t *Tenant) Probe(ctx context.Context, name string) ([]ProbeResult, error) 
 			pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 			defer cancel()
 			r := ProbeResult{Profile: p, Node: s.Node}
-			if isProber {
-				t.stats.probeTried(p, time.Now())
-				rep, err := pr.Probe(pctx)
-				if err != nil {
-					r.Error = err.Error()
-				} else {
-					r.RTT, r.Relay, r.Listeners = rep.RTT, rep.Relay, rep.Listeners
-					now := time.Now()
-					t.stats.sampleRTT(p, rep.RTT, now)
-					t.stats.probed(p, rep, now)
-				}
-			} else if rtt, err := pg.Ping(pctx); err != nil {
+			rtt, err := pg.Ping(pctx)
+			if err != nil {
 				r.Error = err.Error()
 			} else {
 				r.RTT = rtt
