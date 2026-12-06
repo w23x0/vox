@@ -7,6 +7,8 @@
 // 令牌首次启动时生成，存在 -token-file（缺省 ~/.config/vox/token）。
 // 兼容客户端（OpenAI Chat Completions / Responses、Anthropic Messages）：API Key 填令牌，model 填 profile 名；
 // base_url 在 OpenAI SDK 里填 http://<addr>/v1，在 Anthropic SDK 里填 http://<addr>。
+// OpenAI Realtime（WebSocket，/v1/realtime?model=<profile>）同样用 OpenAI SDK 连；浏览器里令牌也可以放进
+// 子协议 "openai-insecure-api-key.<令牌>"（OpenAI 的写法）。
 //
 // WebRTC 的 ICE 服务器缺省为空（只用本机地址候选，本机/局域网够用）。跨 NAT 时：
 //
@@ -113,7 +115,7 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins, 
 	if !rtcgw.AudioAvailable() {
 		log.Warn("webrtc", "err", rtcgw.ErrAudioUnavailable)
 	}
-	compat := compatgw.New(resolve)
+	compat := compatgw.New(resolve, origins)
 	mux := http.NewServeMux()
 	mux.Handle("/", httpgw.New(resolve))
 	for _, p := range compatgw.Paths {
