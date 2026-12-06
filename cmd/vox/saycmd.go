@@ -105,14 +105,14 @@ func cmdSay(args []string) error {
 	if info.Legs != nil {
 		out["legs"] = info.Legs
 	}
-	if info.Node == "" && len(recv) > 0 {
-		// 本机调：本机推，等推完（会话结束后最多 engine 的宽限期）。
+	if len(recv) > 0 {
+		// 每个收字方送到没有：本机调时等本机推完；别的机器调时它随结束报回来，会话结束时已经记下了。
 		<-s.PushDone()
 		res := map[string]string{}
-		for k, v := range s.Deliveries() {
-			res[k] = "ok"
-			if v != nil {
-				res[k] = v.Error()
+		for k, d := range s.Deliveries() {
+			res[k] = string(d.State)
+			if d.Error != "" {
+				res[k] += "：" + d.Error
 			}
 		}
 		out["delivered"] = res

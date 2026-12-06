@@ -144,8 +144,18 @@ export default function App() {
   useEffect(() => {
     if (view === "main") VoxService.Borrowed().then((b) => setBorrowed(b.machines ?? []));
   }, [view]);
+  // 正在说话时也立即生效；对方是不支持中途换的老版本时记下原因，显示在那一行。
+  const [sendErr, setSendErr] = useState<Record<string, string>>({});
   const setSend = (id: string, on: boolean) =>
-    VoxService.SetBorrowedSend(id, on).then((b) => setBorrowed(b.machines ?? []));
+    VoxService.SetBorrowedSend(id, on)
+      .then((b) => {
+        setBorrowed(b.machines ?? []);
+        setSendErr((e) => ({ ...e, [id]: "" }));
+      })
+      .catch((err) => {
+        VoxService.Borrowed().then((b) => setBorrowed(b.machines ?? []));
+        setSendErr((e) => ({ ...e, [id]: String(err?.message ?? err) }));
+      });
 
   // 换了密钥、借来的电脑变了，可用的模型跟着变。
   const onModels = () => VoxService.Models().then((m) => setModels(m ?? []));
@@ -264,16 +274,22 @@ export default function App() {
                 />
                 {borrowed
                   .filter((m) => m.canDeliver)
-                  .map((m) => (
-                    <Output
-                      key={m.id}
-                      label={`${m.name} 的 Vox`}
-                      hint="字推过去显示在对方那边；由哪台机器调模型按整条路的快慢自动定，下次开始时生效"
-                      checked={m.send}
-                      onChange={(v) => setSend(m.id, v)}
-                      onSettings={() => setView("models")}
-                    />
-                  ))}
+                  .map((m) => {
+                    // 说话时逐台显示送到没有：不论由哪台机器调模型，结果都报回本机。
+                    const d = m.send && isActive(status[Kind.Speak]) ? status[Kind.Speak]?.deliver?.find((x) => x.node === m.id) : undefined;
+                    const err = sendErr[m.id] || (d?.state === "failed" ? `没送到：${d.error || "原因不明"}` : "");
+                    return (
+                      <Output
+                        key={m.id}
+                        label={`${m.name} 的 Vox`}
+                        hint={err || (d ? deliveryText(d.state) : "字推过去显示在对方那边；由哪台机器调模型按整条路的快慢自动定，说话中途勾选也立即生效")}
+                        warn={!!err}
+                        checked={m.send}
+                        onChange={(v) => setSend(m.id, v)}
+                        onSettings={() => setView("models")}
+                      />
+                    );
+                  })}
                 <Output
                   label="悬浮字幕"
                   hint={overlayOn ? "我说的也显示在悬浮字幕里" : "先在左边打开悬浮字幕"}
@@ -734,7 +750,19 @@ function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
   return (
     <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={`${route.model}${route.node ? "\n" + route.node : ""}`}>
       {machine} · {route.path} {route.vendor}
-      {route.deliver?.length ? ` · 也送到 ${route.deliver.join("、")}` : ""}
     </span>
   );
+}
+
+function deliveryText(state: string) {
+  switch (state) {
+    case "connecting":
+      return "正在连上对方…";
+    case "sending":
+      return "正在送，字显示在对方那边";
+    case "done":
+      return "这次说的已送到";
+    default:
+      return "";
+  }
 }

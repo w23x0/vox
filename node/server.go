@@ -49,6 +49,9 @@ type ServerConn struct {
 	skew   time.Duration
 
 	redeliver func([]contract.Delegation) // 收到 redeliver 时调用，见 OnRedeliver
+	// OnDeliver 收调用中途的 deliver 消息（换收字方），在 Recv 里同步调用。nil 时收到这种消息按格式不对断开。
+	OnDeliver func([]contract.Delegation)
+	deliver   []contract.Delivery // done 里带的收字方最后情况，见 SetDeliveries
 }
 
 // Accept 在 conn 上做握手：发挑战、收 hello、验凭证和身份。失败时已把原因发给对方并关闭 conn。
@@ -240,14 +243,25 @@ func (s *ServerConn) Recv(ctx context.Context) (f contract.Frame, end bool, err 
 		case msgEnd:
 			return contract.Frame{}, true, nil
 		case msgRedeliver:
-			// 只在带了收字方的调用里有意义；格式不对、人数超限的忽略，不为续期失败断掉整个调用。
+			// 只在有收字方的调用里有意义（开始时带的，或中途用 deliver 加的，由 OnRedeliver 的处理判断）；
+			// 格式不对、人数超限的忽略，不为续期失败断掉整个调用。
 			var m redeliverMsg
-			if s.req.Op != OpCall || len(s.req.Deliver) == 0 || decodeJSON(msg[1:], &m) != nil || len(m.Deliver) > MaxDeliver {
+			if s.req.Op != OpCall || s.redeliver == nil || decodeJSON(msg[1:], &m) != nil || len(m.Deliver) > MaxDeliver {
 				continue
 			}
-			if s.redeliver != nil {
-				s.redeliver(m.Deliver)
+			s.redeliver(m.Deliver)
+		case msgDeliver:
+			var d deliverMsg
+			if s.OnDeliver == nil || s.req.Op != OpCall {
+				return contract.Frame{}, false, fmt.Errorf("%w：这条连接不接中途换收字方", ErrBadRequest)
 			}
+			if err := decodeJSON(msg[1:], &d); err != nil {
+				return contract.Frame{}, false, fmt.Errorf("%w：%v", ErrBadRequest, err)
+			}
+			if len(d.Deliver) > MaxDeliver {
+				return contract.Frame{}, false, fmt.Errorf("%w：收字方最多 %d 个", ErrBadRequest, MaxDeliver)
+			}
+			s.OnDeliver(d.Deliver)
 		default:
 			return contract.Frame{}, false, fmt.Errorf("%w：调用方发来未知消息 %d", ErrBadRequest, msg[0])
 		}
@@ -299,10 +313,13 @@ func (s *ServerConn) ServePing(ctx context.Context) error {
 	}
 }
 
+// SetDeliveries 记下 done 里要带给调用方的收字方最后情况（本机替它推字时）。在 Done 之前调用。
+func (s *ServerConn) SetDeliveries(d []contract.Delivery) { s.deliver = d }
+
 // Done 告诉调用方调用结束（附错误和累计用量），然后关闭连接。
 func (s *ServerConn) Done(err error, usage *contract.Usage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = sendJSON(ctx, s.conn, msgDone, doneMsg{Error: toWire(err), Usage: usage})
+	_ = sendJSON(ctx, s.conn, msgDone, doneMsg{Error: toWire(err), Usage: usage, Deliver: s.deliver})
 	cancel()
 	s.conn.Close()
 }

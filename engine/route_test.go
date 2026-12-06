@@ -76,6 +76,14 @@ func (p hopPrep) Route() contract.Route {
 }
 func (p hopPrep) Close() error { p.closed.Add(1); return nil }
 
+// hopUpdate 记最近一次中途换收字方交给远端的委托（hopPrep 实现 contract.DeliverUpdater）。
+var hopUpdate atomic.Value // []contract.Delegation
+
+func (p hopPrep) UpdateDeliver(_ context.Context, ds []contract.Delegation) error {
+	hopUpdate.Store(ds)
+	return nil
+}
+
 func init() { contract.Register("engine-test-hop", hop{}) }
 
 func hopProfile(cfg string) Profile {

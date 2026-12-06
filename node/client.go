@@ -30,10 +30,12 @@ type ClientCall struct {
 	conn  stream.Conn
 	sendM sync.Mutex
 	buf   []byte
+	ended bool // 已发过 end（sendM 保护）
 
-	done   bool
-	result error
-	usage  *contract.Usage
+	done    bool
+	result  error
+	usage   *contract.Usage
+	deliver []contract.Delivery
 
 	timingM sync.Mutex
 	timing  *Timing
@@ -140,6 +142,7 @@ func (c *ClientCall) Send(ctx context.Context, f contract.Frame) error {
 func (c *ClientCall) End(ctx context.Context) error {
 	c.sendM.Lock()
 	defer c.sendM.Unlock()
+	c.ended = true
 	return c.conn.Send(ctx, []byte{msgEnd})
 }
 
@@ -193,7 +196,7 @@ func (c *ClientCall) Recv(ctx context.Context) (contract.Frame, error) {
 			if err := decodeJSON(msg[1:], &d); err != nil {
 				c.done, c.result = true, err
 			} else {
-				c.done, c.result, c.usage = true, fromWire(d.Error), d.Usage
+				c.done, c.result, c.usage, c.deliver = true, fromWire(d.Error), d.Usage, d.Deliver
 			}
 			c.conn.Close()
 			return contract.Frame{}, io.EOF
@@ -209,6 +212,26 @@ func (c *ClientCall) Recv(ctx context.Context) (contract.Frame, error) {
 
 // Result 返回调用结束的原因和对方报的累计用量；Recv 返回 io.EOF 之后才有意义。
 func (c *ClientCall) Result() (*contract.Usage, error) { return c.usage, c.result }
+
+// Deliveries 是对方在 done 里报的每个收字方最后的情况（对方替本机推字时）；Recv 返回 io.EOF 之后才有意义。
+func (c *ClientCall) Deliveries() []contract.Delivery { return c.deliver }
+
+// UpdateDeliver 在调用进行中把收字方换成 ds（整组，见包注释）。对方不认（welcome 没带 updates）时返回
+// contract.ErrUnsupported，什么都不发。可以和 Send 并发。
+func (c *ClientCall) UpdateDeliver(ctx context.Context, ds []contract.Delegation) error {
+	if !c.Welcome.Updates {
+		return fmt.Errorf("%w：对方节点不支持中途换收字方", contract.ErrUnsupported)
+	}
+	if len(ds) > MaxDeliver {
+		return fmt.Errorf("%w：收字方最多 %d 个", ErrBadRequest, MaxDeliver)
+	}
+	if ds == nil {
+		ds = []contract.Delegation{}
+	}
+	c.sendM.Lock()
+	defer c.sendM.Unlock()
+	return sendJSON(ctx, c.conn, msgDeliver, deliverMsg{Deliver: ds})
+}
 
 // FirstText 返回对方报的「它收到第一帧输入 → 它的模型出第一个字」；对方还没报（或是不报的老版本）时 ok 为 false。
 // 可以和 Recv 并发调用。

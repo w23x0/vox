@@ -218,8 +218,10 @@ func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contrac
 	}
 	m.learn(call.Welcome.Spec)
 	p := &prepared{model: m, call: call, spec: m.Spec()}
-	if len(o.Deliver) > 0 && o.Renew != nil && call.Welcome.Renews {
+	if o.Renew != nil && call.Welcome.Renews {
+		// 开始时没带收字方也续：说话中途加的（UpdateDeliver）同样是短期委托。
 		p.ds, p.renew = o.Deliver, o.Renew
+		p.kick = make(chan struct{}, 1)
 	}
 	return p, nil
 }
@@ -238,8 +240,12 @@ type prepared struct {
 	model *model
 	call  *vnode.ClientCall
 	spec  contract.Spec
-	// ds 是交给对方的委托，renew 重新生成它们（见 renewLoop）；对方不接受中途换委托（老版本）时为空，委托到期就送不了了。
+	// ds 是交给对方的委托，renew 重新生成它们（见 renewLoop）；对方不接受中途换委托（老版本）时 renew 为空，委托到期就送不了了。
+	// 说话中途换了收字方（UpdateDeliver）时 ds 跟着换、ver 加一，kick 叫醒 renewLoop 按新的到期时间算。
+	mu    sync.Mutex
 	ds    []contract.Delegation
+	ver   int
+	kick  chan struct{}
 	renew func() ([]contract.Delegation, error)
 }
 
@@ -249,6 +255,25 @@ func (p *prepared) Spec() contract.Spec { return p.spec }
 func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
 
 func (p *prepared) Close() error { return p.call.Close() }
+
+// UpdateDeliver 说话中途把整组新的收字方交给对方（contract.DeliverUpdater）。对方是不支持中途换的老版本时
+// 返回 contract.ErrUnsupported，内核据此报「下次开始说话时生效」。
+func (p *prepared) UpdateDeliver(ctx context.Context, ds []contract.Delegation) error {
+	if err := p.call.UpdateDeliver(ctx, ds); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.ds = ds
+	p.ver++
+	p.mu.Unlock()
+	if p.kick != nil {
+		select {
+		case p.kick <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
 
 // FirstText 是对方自己量的「收到第一帧输入 → 出第一个字」（contract.Timed），不含两台之间的网络。
 func (p *prepared) FirstText() (time.Duration, bool) { return p.call.FirstText() }
@@ -347,6 +372,13 @@ func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 		}
 	}
 	usage, err := p.call.Result()
+	// 对方随 done 报回每个收字方最后送到没有（会话结束后推字还在收尾，那时的情况没法再走输出帧）：
+	// 照样作为送字情况交给本机内核，记进会话、发给订阅者。
+	for _, d := range p.call.Deliveries() {
+		if perr := c.Out.Put(ctx, contract.DeliveryFrame(d)); perr != nil {
+			break
+		}
+	}
 	if usage != nil && c.Report != nil {
 		c.Report(*usage)
 	}
@@ -358,18 +390,22 @@ func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 
 // renewLoop 在会话进行中续委托：交给对方的委托剩下一半有效期时就换发新的，对方换用新委托连收字方，字不断。
 // 续不上（连接断了等）、或新委托不比旧的晚到期（收字方签给本机的原凭证快到期了，往下分的委托不会比它长，
-// 那要收字方重签凭证，不是续期能解决的）时，按剩下时间的一半再试，旧的过期了就停。
+// 那要收字方重签凭证，不是续期能解决的）时，按剩下时间的一半再试，旧的过期了就等（中途换了收字方会再叫醒）。
 func (p *prepared) renewLoop(ctx context.Context) {
-	cur := expiry(p.ds)
 	for {
-		left := time.Until(cur)
-		if cur.IsZero() || left <= 0 {
-			return
+		p.mu.Lock()
+		cur, ver := expiry(p.ds), p.ver
+		p.mu.Unlock()
+		var wait <-chan time.Time
+		if left := time.Until(cur); !cur.IsZero() && left > 0 {
+			wait = time.After(max(left/2, minRenewWait))
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(max(left/2, minRenewWait)):
+		case <-p.kick:
+			continue
+		case <-wait:
 		}
 		ds, err := p.renew()
 		if err != nil {
@@ -382,7 +418,11 @@ func (p *prepared) renewLoop(ctx context.Context) {
 		if err := p.call.Redeliver(ctx, ds); err != nil {
 			continue
 		}
-		cur = next
+		p.mu.Lock()
+		if p.ver == ver { // 这期间中途换了收字方：以换后的为准，下一轮按它算
+			p.ds = ds
+		}
+		p.mu.Unlock()
 	}
 }
 

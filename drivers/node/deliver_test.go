@@ -62,13 +62,13 @@ func (b *inbox) wait(t *testing.T) delivered {
 }
 
 // node 起一个节点入口：本机 echo，可选收字（inbox）和放行（admit）。
-func startNode(t *testing.T, id *stream.Identity, echo string, in *inbox, admit func(vnode.Caller, vnode.Request) error) (string, *engine.Tenant) {
+func startNode(t *testing.T, id *stream.Identity, echo string, in *inbox, admit func(vnode.Caller, vnode.Request) error) (string, *nodegw.Server) {
 	t.Helper()
 	return startNodeWith(t, id, echo, in, admit, nil)
 }
 
 // startNodeWith 同 startNode，tweak 可以在开始服务前改节点入口的设置（时钟偏差、限频）。
-func startNodeWith(t *testing.T, id *stream.Identity, echo string, in *inbox, admit func(vnode.Caller, vnode.Request) error, tweak func(*nodegw.Server)) (string, *engine.Tenant) {
+func startNodeWith(t *testing.T, id *stream.Identity, echo string, in *inbox, admit func(vnode.Caller, vnode.Request) error, tweak func(*nodegw.Server)) (string, *nodegw.Server) {
 	t.Helper()
 	e := engine.New(nil)
 	t.Cleanup(func() { e.Shutdown(context.Background()) })
@@ -87,7 +87,7 @@ func startNodeWith(t *testing.T, id *stream.Identity, echo string, in *inbox, ad
 	}
 	h := httptest.NewServer(nodegw.Handler(srv))
 	t.Cleanup(h.Close)
-	return ws(h.URL), ten
+	return ws(h.URL), srv
 }
 
 func issueFor(t *testing.T, owner *stream.Identity, r stream.Rights, holder *stream.Identity) string {
@@ -106,6 +106,8 @@ type deliverWorld struct {
 	rURL, bURL string
 	bIn        *inbox
 	allowA     func(bool)
+	allowSend  func(bool) // 只关掉「可以给我送字」，A 照样能调 B 的模型
+	bSrv       *nodegw.Server
 	aTen       *engine.Tenant
 	recv       contract.Receiver
 	recvTokB   string
@@ -119,8 +121,9 @@ func newDeliverWorld(t *testing.T) *deliverWorld {
 	w.r, _ = ident(t, dir, "r")
 	w.b, _ = ident(t, dir, "b")
 	var mu sync.Mutex
-	allowed := true
+	allowed, send := true, true
 	w.allowA = func(v bool) { mu.Lock(); allowed = v; mu.Unlock() }
+	w.allowSend = func(v bool) { mu.Lock(); send = v; mu.Unlock() }
 	admit := func(c vnode.Caller, req vnode.Request) error {
 		// B 的名单：只认 A。送字、量到 B 的往返按「字是谁的」（Origin）判，调用按调用方本人判。
 		who := c.ID
@@ -128,14 +131,14 @@ func newDeliverWorld(t *testing.T) *deliverWorld {
 			who = c.Origin
 		}
 		mu.Lock()
-		ok := allowed && who == w.a.ID()
+		ok := allowed && who == w.a.ID() && (send || req.Op != vnode.OpDeliver)
 		mu.Unlock()
 		if !ok {
 			return errors.New("不在名单里")
 		}
 		return nil
 	}
-	w.bURL, _ = startNode(t, w.b, `{"delay_ms":10}`, w.bIn, admit)
+	w.bURL, w.bSrv = startNode(t, w.b, `{"delay_ms":10}`, w.bIn, admit)
 	w.rURL, _ = startNode(t, w.r, `{"delay_ms":10}`, nil, nil)
 
 	w.recvTokB = issueFor(t, w.b, stream.RightCall|stream.RightDeliver, w.a)
@@ -203,11 +206,10 @@ func TestDeliverThreeWays(t *testing.T) {
 		if d.err != nil || d.text != "你好"+c.profile || d.in.From != w.a.ID() || d.in.Via != c.via {
 			t.Fatalf("%s: B got %+v", c.profile, d)
 		}
-		if c.profile == "local" {
-			<-s.PushDone()
-			if errs := s.Deliveries(); len(errs) != 1 || errs[w.b.ID()] != nil {
-				t.Fatalf("local deliveries %v", errs)
-			}
+		// 三种走法，B 送到没有都回报到 A 的会话（别的机器调时随结束报回来）。
+		<-s.PushDone()
+		if ds := s.Deliveries(); len(ds) != 1 || ds[w.b.ID()].State != contract.DeliveryDone {
+			t.Fatalf("%s: deliveries %+v", c.profile, ds)
 		}
 	}
 }
@@ -222,11 +224,16 @@ func TestDeliverDenied(t *testing.T) {
 		t.Fatalf("local: %q %v", got, err)
 	}
 	<-s.PushDone()
-	if e := s.Deliveries()[w.b.ID()]; !errors.Is(e, vnode.ErrDenied) {
-		t.Fatalf("local push error %v", e)
+	if d := s.Deliveries()[w.b.ID()]; d.State != contract.DeliveryFailed || !strings.Contains(d.Error, vnode.ErrDenied.Error()) {
+		t.Fatalf("local push %+v", d)
 	}
-	if _, got, err := deliverTrip(t, w.aTen, "via-r", "hi", w.recv); err != nil || got != "hi" {
+	// 中继调：中继推给 B 被拒，原因回报到 A 的会话（以前只在中继那边）。
+	s, got, err = deliverTrip(t, w.aTen, "via-r", "hi", w.recv)
+	if err != nil || got != "hi" {
 		t.Fatalf("via-r: %q %v", got, err)
+	}
+	if d := s.Deliveries()[w.b.ID()]; d.State != contract.DeliveryFailed || !strings.Contains(d.Error, vnode.ErrDenied.Error()) {
+		t.Fatalf("via-r push %+v", d)
 	}
 	if _, _, err := deliverTrip(t, w.aTen, "via-b", "hi", w.recv); !errors.Is(err, vnode.ErrDenied) {
 		t.Fatalf("via-b: %v", err)

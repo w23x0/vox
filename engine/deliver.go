@@ -13,6 +13,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"sync"
@@ -217,19 +219,61 @@ func (t *Tenant) probeDeliver(route string, profiles []string, recv []contract.R
 	}()
 }
 
-// startPush：本机调时，会话开到每个收字方的推字连接，把文本和控制帧（错误帧除外，错误由各自的会话报）推过去。
-// 一个收字方连不上或中途断开只影响它自己，结果记在 Deliveries 里。
-func (s *Session) startPush() {
-	var wg sync.WaitGroup
-	for _, r := range s.push {
-		sub := s.out.Subscribe(queue.Reliable, pushBuf, contract.KindText, contract.KindControl)
-		wg.Go(func() { s.pushTo(r, sub) })
-	}
-	go func() { wg.Wait(); close(s.pushEnd) }()
+// 推字和送字情况（每个收字方送没送到）：
+//   - 本机调时，会话自己给每个收字方开一路推字（pushTo），一路连不上或中途断开只影响它自己。
+//   - 别的机器调时由那台推；那台的会话同样记每个收字方的情况，作为 CtlDeliver 控制帧经调用连接带回来，
+//     本机会话在 output.Put 里记下、照样发给本机的订阅者。所以不管谁推，发起方看到的都是每个收字方的实际情况。
+//   - 说话中途换收字方（SetDeliver）：本机调时直接开、停对应的那一路；别的机器调时把整组新委托交给那台。不换由谁调。
+
+// ErrSessionEnded：会话已经结束，不能再换收字方。
+var ErrSessionEnded = errors.New("engine: session has ended")
+
+// pushRun 是本机推给一个收字方的一路。
+type pushRun struct {
+	r   contract.Receiver
+	sub *hub.Subscription
 }
 
-// PushDone 在本机推字全部结束后关闭（每个收字方都确认收完、出错，或会话结束后过了 pushGrace）；
-// 之后 Deliveries 是最终结果。没有本机推字的会话 Start 之后立即关闭。Start 之前调用会一直等到 Start。
+// startDeliver 在 Start 时调用：每个收字方先记成「连接中」，本机调时开推。
+func (s *Session) startDeliver() {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	for _, r := range s.recv {
+		s.setDeliveryLocked(contract.Delivery{Node: r.Node(), State: contract.DeliveryConnecting})
+		if s.first == "" {
+			s.startRunLocked(r)
+		}
+	}
+}
+
+func (s *Session) startRunLocked(r contract.Receiver) {
+	if s.pushClosed {
+		return
+	}
+	run := &pushRun{r: r, sub: s.out.Subscribe(queue.Reliable, pushBuf, contract.KindText, contract.KindControl)}
+	if s.runs == nil {
+		s.runs = map[string]*pushRun{}
+	}
+	s.runs[r.Node()] = run
+	s.pushWG.Add(1)
+	go func() {
+		defer s.pushWG.Done()
+		s.pushTo(run)
+	}()
+}
+
+// waitPush 在会话结束、本机推字全部收尾后关闭 pushEnd（Open 时起一个）。
+func (s *Session) waitPush() {
+	<-s.done
+	s.pushMu.Lock()
+	s.pushClosed = true
+	s.pushMu.Unlock()
+	s.pushWG.Wait()
+	close(s.pushEnd)
+}
+
+// PushDone 在会话结束、本机推字全部收尾后关闭（每个收字方都确认收完、出错，或会话结束后过了 pushGrace）；
+// 之后 Deliveries 是最终结果。交给别的机器调时，那台在调用结束时报的最后情况也已经记下了。
 //
 // 会话的 Done 不等推字：字已经出完了，收字方确认慢不该拖住会话本身。
 func (s *Session) PushDone() <-chan struct{} { return s.pushEnd }
@@ -240,8 +284,9 @@ const pushGrace = 10 * time.Second
 // pushBuf：推字的缓冲（帧数）。文本小，收字方慢时宁可等也不丢。
 const pushBuf = 512
 
-func (s *Session) pushTo(r contract.Receiver, sub *hub.Subscription) {
-	defer sub.Close()
+func (s *Session) pushTo(run *pushRun) {
+	defer run.sub.Close()
+	r := run.r
 	// 不用会话 ctx：会话一结束它就取消了，而最后几个字和收尾还在路上。会话结束后再给 pushGrace，
 	// 收字方卡住也不会一直挂着。
 	ctx, cancel := context.WithCancel(s.t.ctx)
@@ -250,48 +295,225 @@ func (s *Session) pushTo(r contract.Receiver, sub *hub.Subscription) {
 	defer stop()
 	p, err := r.Open(ctx)
 	if err != nil {
-		s.setPushErr(r.Node(), err)
+		s.report(run, err)
 		return
 	}
-	for f := range sub.C() {
-		if f.IsControl(contract.CtlError) {
-			continue
-		}
-		if err := p.Push(ctx, f); err != nil {
-			s.setPushErr(r.Node(), err)
+	s.reportState(run, contract.DeliverySending, nil)
+	var gone <-chan struct{} // 收字方先结束了这一路（拒收、被移出名单）
+	w, _ := p.(contract.PushWatcher)
+	if w != nil {
+		gone = w.Done()
+	}
+	c := run.sub.C()
+	for {
+		select {
+		case f, ok := <-c:
+			if !ok {
+				if err := run.sub.Err(); err != nil { // 推得太慢被踢（hub.ErrSlowConsumer）
+					p.Close()
+					s.report(run, err)
+					return
+				}
+				// 会话结束，或说话中途被移出收字方：正常收尾，等收字方确认。
+				s.reportState(run, contract.DeliveryDone, p.Close())
+				return
+			}
+			// 错误由各自的会话报；送字情况是发起方的事，不推给收字方。
+			if f.IsControl(contract.CtlError) || f.IsControl(contract.CtlDeliver) {
+				continue
+			}
+			if err := p.Push(ctx, f); err != nil {
+				p.Close()
+				s.report(run, err)
+				return
+			}
+		case <-gone:
+			err := w.Err()
 			p.Close()
+			if err == nil {
+				err = errors.New("engine: 收字方结束了这一路")
+			}
+			s.report(run, err)
 			return
 		}
 	}
-	if err := sub.Err(); err != nil { // 推得太慢被踢（hub.ErrSlowConsumer）
-		s.setPushErr(r.Node(), err)
-		p.Close()
+}
+
+func (s *Session) report(run *pushRun, err error) {
+	s.reportState(run, contract.DeliveryFailed, err)
+}
+
+// reportState 记下一路的情况：err 不为 nil 时一律记成没送到。这一路已经被换掉（同一收字方又加了一路）时不记。
+func (s *Session) reportState(run *pushRun, st contract.DeliveryState, err error) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	n := run.r.Node()
+	if cur, ok := s.runs[n]; ok && cur != run {
 		return
 	}
-	s.setPushErr(r.Node(), p.Close())
+	d := contract.Delivery{Node: n, State: st}
+	if err != nil {
+		d.State, d.Error = contract.DeliveryFailed, err.Error()
+	}
+	s.setDeliveryLocked(d)
 }
 
-func (s *Session) setPushErr(node string, err error) {
-	s.pushMu.Lock()
-	defer s.pushMu.Unlock()
-	if s.pushErr == nil {
-		s.pushErr = map[string]error{}
+// setDeliveryLocked 记下一个收字方的情况，并作为 CtlDeliver 帧发给本机的订阅者（会话已结束时只记）。
+// 不经 output.Put：它不是模型的输出，不能算首帧延迟。
+func (s *Session) setDeliveryLocked(d contract.Delivery) {
+	if s.deliv == nil {
+		s.deliv = map[string]contract.Delivery{}
 	}
-	if _, had := s.pushErr[node]; !had || err != nil {
-		s.pushErr[node] = err
+	if old, ok := s.deliv[d.Node]; ok && old == d {
+		return
 	}
+	s.deliv[d.Node] = d
+	_ = s.out.Put(context.Background(), s.stamp(contract.DeliveryFrame(d)))
 }
 
-// Deliveries 返回本机推字的每个收字方的结果（键是机器 ID，nil 表示没出错）。只有本机调、且带了收字方时才有；
-// 交给别的机器调时由那台推，这里没有。还在推的收字方可能还没有条目，最终结果在 PushDone 之后。
-func (s *Session) Deliveries() map[string]error {
+// noteRemote 记下调模型的那台报回来的一个收字方的情况（output.Put 里截下的 CtlDeliver）。
+func (s *Session) noteRemote(d contract.Delivery) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
-	out := make(map[string]error, len(s.pushErr))
-	for k, v := range s.pushErr {
+	if s.deliv == nil {
+		s.deliv = map[string]contract.Delivery{}
+	}
+	s.deliv[d.Node] = d
+}
+
+// Deliveries 返回每个收字方现在的情况（键是机器 ID）。本机推的由会话自己记；别的机器推的是它报回来的。
+// 每次情况变化也作为 CtlDeliver 控制帧发给订阅者。最终结果在 PushDone 之后。
+func (s *Session) Deliveries() map[string]contract.Delivery {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	out := make(map[string]contract.Delivery, len(s.deliv))
+	for k, v := range s.deliv {
 		out[k] = v
 	}
 	return out
+}
+
+// SetDeliver 把这次会话的收字方换成 recv（说话中途在「送到」里开关），按机器 ID 比：新出现的开始推，不见了的停推，
+// 已有的不动。不换由谁调：本机调时本机开、停对应的那一路；别的机器调时把整组新委托交给那台（contract.DeliverUpdater）。
+// 那台不支持中途换时返回 contract.ErrUnsupported，新加的收字方记成没送到（下次开会话才生效），停推的那台照样会收到字。
+// 会话结束后返回 ErrSessionEnded。
+func (s *Session) SetDeliver(recv []contract.Receiver) error {
+	select {
+	case <-s.done:
+		return ErrSessionEnded
+	default:
+	}
+	seen := map[string]bool{}
+	var uniq []contract.Receiver
+	for _, r := range recv {
+		if !seen[r.Node()] {
+			seen[r.Node()] = true
+			uniq = append(uniq, r)
+		}
+	}
+	s.pushMu.Lock()
+	if s.pushClosed {
+		s.pushMu.Unlock()
+		return ErrSessionEnded
+	}
+	had := map[string]bool{}
+	for _, r := range s.recv {
+		had[r.Node()] = true
+	}
+	var added []string
+	for _, r := range uniq {
+		if !had[r.Node()] {
+			added = append(added, r.Node())
+		}
+	}
+	started := s.started.Load()
+	if s.first == "" {
+		s.recv = uniq
+		for n := range had {
+			if seen[n] {
+				continue
+			}
+			if run := s.runs[n]; run != nil {
+				delete(s.runs, n)
+				run.sub.Close() // 这一路读完已缓冲的字就正常收尾，收尾结果照样报（见 reportState）
+			} else {
+				s.setDeliveryLocked(contract.Delivery{Node: n, State: contract.DeliveryDone})
+			}
+		}
+		for _, r := range uniq {
+			if had[r.Node()] {
+				continue
+			}
+			s.setDeliveryLocked(contract.Delivery{Node: r.Node(), State: contract.DeliveryConnecting})
+			if started {
+				s.startRunLocked(r)
+			}
+		}
+		s.pushMu.Unlock()
+		return nil
+	}
+	s.pushMu.Unlock()
+
+	// 别的机器调：整组新委托交给它。生成不了委托的收字方直接记成没送到。
+	var (
+		ds   []contract.Delegation
+		sent []contract.Receiver
+	)
+	bad := map[string]error{}
+	for _, r := range uniq {
+		d, err := r.Delegate(s.first)
+		if err != nil {
+			bad[r.Node()] = err
+			continue
+		}
+		ds = append(ds, d)
+		sent = append(sent, r)
+	}
+	var err error
+	if up, ok := s.prep.(contract.DeliverUpdater); ok {
+		err = up.UpdateDeliver(s.ctx, ds)
+	} else {
+		err = fmt.Errorf("%w：调模型的那台不支持中途换收字方", contract.ErrUnsupported)
+	}
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	if err == nil {
+		// 那台换上了才算换了；老版本不认时这次会话照旧（那台手上还是原来那组），下次开始说话时生效。
+		s.recv = uniq
+		if s.rset != nil {
+			s.rset.set(sent)
+		}
+	}
+	for _, n := range added {
+		switch {
+		case bad[n] != nil:
+			s.setDeliveryLocked(contract.Delivery{Node: n, State: contract.DeliveryFailed, Error: bad[n].Error()})
+		case err != nil:
+			s.setDeliveryLocked(contract.Delivery{Node: n, State: contract.DeliveryFailed, Error: err.Error() + "（下次开始说话时生效）"})
+		default:
+			s.setDeliveryLocked(contract.Delivery{Node: n, State: contract.DeliveryConnecting})
+		}
+	}
+	return err
+}
+
+// remoteSet 是别的机器调时交给它推的那组收字方。中途换收字方成功后更新，续期（PrepareOptions.Renew）按它重新分委托，
+// 那台按「同一组」验续期。
+type remoteSet struct {
+	mu   sync.Mutex
+	recv []contract.Receiver
+}
+
+func (r *remoteSet) get() []contract.Receiver {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.recv
+}
+
+func (r *remoteSet) set(v []contract.Receiver) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.recv = v
 }
 
 func receiverIDs(recv []contract.Receiver) []string {

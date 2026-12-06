@@ -100,16 +100,16 @@ func TestDeliverDelegatesOnPrepare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.push) != 0 || s.Info().Node != "R" || len(s.Info().Deliver) != 1 || hopDeliver.Load() != 1 {
-		t.Fatalf("remote: push %v info %+v", s.push, s.Info())
+	if s.first != "R" || s.Info().Node != "R" || len(s.Info().Deliver) != 1 || hopDeliver.Load() != 1 {
+		t.Fatalf("remote: first %q info %+v", s.first, s.Info())
 	}
 	s.Cancel()
 	s, err = ten.Open(context.Background(), OpenOptions{Profile: "a", Mode: contract.Unary, Deliver: recv})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(s.push) != 1 || hopDeliver.Load() != 0 {
-		t.Fatalf("local: push %v", s.push)
+	if s.first != "" || len(s.recv) != 1 || hopDeliver.Load() != 0 {
+		t.Fatalf("local: first %q recv %v", s.first, s.recv)
 	}
 	s.Cancel()
 }

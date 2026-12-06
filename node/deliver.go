@@ -185,24 +185,110 @@ func (s *ServerConn) ServeDeliver(ctx context.Context, put func(contract.Frame) 
 	}
 }
 
-// NewPusher 把一条握手好的推字连接包成 contract.Pusher。
-func NewPusher(c *ClientCall) contract.Pusher { return &pusher{c: c} }
+// NewPusher 把一条握手好的推字连接包成 contract.Pusher。它在后台读收字方的回音：收字方先结束这一路
+// （被移出名单、关了「可以给我送字」、断开）时立刻知道原因（contract.PushWatcher），不用等下一个字推不出去。
+func NewPusher(c *ClientCall) contract.Pusher {
+	p := &pusher{c: c, done: make(chan struct{})}
+	go p.read()
+	return p
+}
 
 type pusher struct {
 	c    *ClientCall
+	done chan struct{} // 收字方结束了这一路（回了 done / 错误，或连接断了）
+	err  error         // done 关闭后只读
 	once sync.Once
-	err  error
+	cerr error
 }
 
-func (p *pusher) Push(ctx context.Context, f contract.Frame) error { return p.c.Send(ctx, f) }
+// read 读到 done 为止。收字方在送字连接上只会回 done（或拒绝时的错误），中途没有别的消息。
+func (p *pusher) read() {
+	defer close(p.done)
+	for {
+		_, err := p.c.Recv(context.Background())
+		if err == io.EOF {
+			_, p.err = p.c.Result()
+			if p.err == nil && !p.ended() {
+				p.err = fmt.Errorf("%w：收字方提前结束了这一路", ErrClosed)
+			}
+			return
+		}
+		if err != nil {
+			p.err = err
+			return
+		}
+	}
+}
+
+func (p *pusher) Done() <-chan struct{} { return p.done }
+
+// Err 是收字方结束这一路的原因；Done 关闭之前是 nil。
+func (p *pusher) Err() error {
+	select {
+	case <-p.done:
+		return p.err
+	default:
+		return nil
+	}
+}
+
+func (p *pusher) ended() bool {
+	p.c.sendM.Lock()
+	defer p.c.sendM.Unlock()
+	return p.c.ended
+}
+
+func (p *pusher) Push(ctx context.Context, f contract.Frame) error {
+	select {
+	case <-p.done:
+		return p.closedErr()
+	default:
+	}
+	if err := p.c.Send(ctx, f); err != nil {
+		// 多半是收字方刚断开：等一下回音，报它说的原因而不是笼统的写失败。
+		select {
+		case <-p.done:
+			return p.closedErr()
+		case <-time.After(time.Second):
+		}
+		return err
+	}
+	return nil
+}
+
+func (p *pusher) closedErr() error {
+	if p.err != nil {
+		return p.err
+	}
+	return fmt.Errorf("%w：收字方已结束这一路", ErrClosed)
+}
 
 func (p *pusher) Close() error {
 	p.once.Do(func() {
+		select {
+		case <-p.done: // 收字方已经先结束了
+			p.cerr = p.err
+			return
+		default:
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), deliverCloseTimeout)
 		defer cancel()
-		p.err = DeliverClose(ctx, p.c)
+		if err := p.c.End(ctx); err != nil {
+			p.c.Close()
+			<-p.done
+			p.cerr = err
+			return
+		}
+		select {
+		case <-p.done:
+			p.cerr = p.err
+		case <-ctx.Done():
+			p.c.Close()
+			<-p.done
+			p.cerr = fmt.Errorf("%w：等收字方确认超时", ErrClosed)
+		}
 	})
-	return p.err
+	return p.cerr
 }
 
 // deliverCloseTimeout：送完之后等收字方确认的上限。

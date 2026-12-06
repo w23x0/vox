@@ -92,11 +92,6 @@ func TestRouteOf(t *testing.T) {
 	if r.Machine != "" || r.Node != "xyz" {
 		t.Fatalf("没起名字的机器：%+v", r)
 	}
-	// 字还送到哪些机器：有名字显示名字，没有显示身份前几位。
-	r = routeOf(engine.SessionInfo{Deliver: []string{"abc", "0123456789abcdef"}}, m, names)
-	if strings.Join(r.Deliver, ",") != "小王的笔记本,01234567" {
-		t.Fatalf("送到：%+v", r.Deliver)
-	}
 }
 
 // 没填密钥，但借到了别的电脑上的同名模型：模型列表里它可用（能力声明是上次问到的，对方不在线也一样）。

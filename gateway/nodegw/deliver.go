@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,11 +70,11 @@ func (s *Server) serveDeliver(cctx, ctx context.Context, sc *node.ServerConn, c 
 
 // receivers 把调用里带来的委托变成内核的收字方。委托给的就是本机时（本机是 B），验过委托和名单后直接进 Inbox；
 // 否则本机是中继，按委托里给的办法连 B 去推：直连地址，或经常开节点牵线点对点（B 自己验凭证、来源证明和名单）。
+// 开始时有一个验不过就拒绝整个调用（发起方据此换路）。
 func (s *Server) receivers(c node.Caller, ds []contract.Delegation) ([]contract.Receiver, error) {
 	if len(ds) == 0 {
 		return nil, nil
 	}
-	self := s.Identity.ID()
 	var out []contract.Receiver
 	seen := map[string]bool{}
 	for _, d := range ds {
@@ -80,30 +82,133 @@ func (s *Server) receivers(c node.Caller, ds []contract.Delegation) ([]contract.
 			return nil, fmt.Errorf("%w：收字方 %s 重复", node.ErrBadRequest, short(d.Node))
 		}
 		seen[d.Node] = true
-		if d.Node == self {
-			if s.Inbox == nil {
-				return nil, fmt.Errorf("%w：本机不收别的机器推来的字", node.ErrDenied)
-			}
-			origin, g, err := node.CheckDelegation(s.Identity, d, c.Pub, s.Revoked, time.Now())
-			if err != nil {
-				return nil, err
-			}
-			if err := s.allowed(node.Caller{ID: c.ID, Pub: c.Pub, Grant: g, Origin: origin}, node.Request{Op: node.OpDeliver}); err != nil {
-				return nil, err
-			}
-			out = append(out, &localReceiver{
-				s: s, in: Inbound{From: origin, Via: self},
-				caller: node.Caller{ID: c.ID, Pub: c.Pub, Grant: g, Origin: origin}, notAfter: g.NotAfter,
-			})
-			continue
+		r, err := s.receiver(c, d)
+		if err != nil {
+			return nil, err
 		}
-		if !reachable(d) {
-			return nil, fmt.Errorf("%w：收字方 %s 既没有直连地址、也没有牵线入口和牵线凭证", node.ErrBadRequest, short(d.Node))
-		}
-		out = append(out, &relayReceiver{s: s, d: d})
+		out = append(out, r)
 	}
 	return out, nil
 }
+
+func (s *Server) receiver(c node.Caller, d contract.Delegation) (contract.Receiver, error) {
+	self := s.Identity.ID()
+	if d.Node == self {
+		if s.Inbox == nil {
+			return nil, fmt.Errorf("%w：本机不收别的机器推来的字", node.ErrDenied)
+		}
+		origin, g, err := node.CheckDelegation(s.Identity, d, c.Pub, s.Revoked, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		as := node.Caller{ID: c.ID, Pub: c.Pub, Grant: g, Origin: origin}
+		if err := s.allowed(as, node.Request{Op: node.OpDeliver}); err != nil {
+			return nil, err
+		}
+		return &localReceiver{s: s, in: Inbound{From: origin, Via: self}, caller: as, notAfter: g.NotAfter}, nil
+	}
+	if !reachable(d) {
+		return nil, fmt.Errorf("%w：收字方 %s 既没有直连地址、也没有牵线入口和牵线凭证", node.ErrBadRequest, short(d.Node))
+	}
+	return &relayReceiver{s: s, d: d}, nil
+}
+
+// callRecv 是一条调用当前的收字方。说话中途换（deliver）整组替换，续期（redeliver）按当前这组验。
+type callRecv struct {
+	s      *Server
+	caller node.Caller
+
+	mu     sync.Mutex
+	cur    []contract.Receiver
+	extras map[string]func() // 中途新加、要本机替它去连的收字方占的限额，去掉或调用结束时还
+}
+
+// update 是说话中途换收字方：已经在送的照旧（不重连）；新加的验不过、或超了限额时不拒绝整个调用（字已经在出了），
+// 换成一个开不了的收字方，由内核报「没送到」（带原因）回给发起方。重复的只留第一个。
+func (cr *callRecv) update(ds []contract.Delegation) []contract.Receiver {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	old := make(map[string]contract.Receiver, len(cr.cur))
+	for _, r := range cr.cur {
+		old[r.Node()] = r
+	}
+	out := make([]contract.Receiver, 0, len(ds))
+	keep := map[string]bool{}
+	for _, d := range ds {
+		if keep[d.Node] {
+			continue
+		}
+		keep[d.Node] = true
+		if r, ok := old[d.Node]; ok {
+			out = append(out, r)
+			continue
+		}
+		r, err := cr.s.receiver(cr.caller, d)
+		if _, relay := r.(*relayReceiver); err == nil && relay {
+			var rel func()
+			if rel, err = cr.s.Limiter.extra(cr.caller.ID, 1); err == nil {
+				if cr.extras == nil {
+					cr.extras = map[string]func(){}
+				}
+				cr.extras[d.Node] = rel
+			}
+		}
+		if err != nil {
+			r = failedReceiver{id: d.Node, err: err}
+		}
+		out = append(out, r)
+	}
+	for id, rel := range cr.extras {
+		if !keep[id] {
+			rel()
+			delete(cr.extras, id)
+		}
+	}
+	cr.cur = out
+	return out
+}
+
+func (cr *callRecv) current() []contract.Receiver {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	return cr.cur
+}
+
+// release 还掉中途新加的收字方占的限额（推字收完尾之后调）。
+func (cr *callRecv) release() {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	for id, rel := range cr.extras {
+		rel()
+		delete(cr.extras, id)
+	}
+}
+
+// failedReceiver 是中途换收字方时验不过的那一个：开的时候报出原因。
+type failedReceiver struct {
+	id  string
+	err error
+}
+
+func (r failedReceiver) Node() string                                  { return r.id }
+func (r failedReceiver) Open(context.Context) (contract.Pusher, error) { return nil, r.err }
+func (r failedReceiver) Ping(context.Context) (time.Duration, error)   { return 0, r.err }
+func (r failedReceiver) Delegate(string) (contract.Delegation, error) {
+	return contract.Delegation{}, errNoRedelegate
+}
+
+// deliveryList 把会话记的情况排成稳定顺序（按收字方 ID），随 done 带回发起方。
+func deliveryList(m map[string]contract.Delivery) []contract.Delivery {
+	out := make([]contract.Delivery, 0, len(m))
+	for _, d := range m {
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b contract.Delivery) int { return strings.Compare(a.Node, b.Node) })
+	return out
+}
+
+// pushDoneWait：会话结束后等推字收尾（收字方确认）的上限，超过就照当时的情况随 done 报回去。
+const pushDoneWait = 3 * time.Second
 
 // outbound 是这次请求要本机替调用方去连几个收字方（推字或量往返）；本机自己就是收字方的不算。
 func (s *Server) outbound(req node.Request) int {
@@ -151,6 +256,8 @@ func (s *Server) redeliver(c node.Caller, recv []contract.Receiver, ds []contrac
 				return
 			}
 			todo = append(todo, func() { r.renew(d) })
+		case failedReceiver:
+			// 中途加的时候就没验过，没有在送的连接可换，跳过。
 		default:
 			return
 		}
@@ -256,8 +363,19 @@ type localReceiver struct {
 func (r *localReceiver) Node() string { return r.s.Identity.ID() }
 
 func (r *localReceiver) Open(context.Context) (contract.Pusher, error) {
+	// 开这一路时再查一次：中途加回来的收字方要按当前名单放行。
+	if err := r.check(); err != nil {
+		return nil, err
+	}
 	put, end := r.s.Inbox(r.in)
-	return &localPusher{r: r, put: put, end: end}, nil
+	p := &localPusher{r: r, put: put, end: end, done: make(chan struct{})}
+	r.s.mu.Lock()
+	if r.s.locals == nil {
+		r.s.locals = map[*localPusher]struct{}{}
+	}
+	r.s.locals[p] = struct{}{}
+	r.s.mu.Unlock()
+	return p, nil
 }
 
 func (r *localReceiver) extend(na time.Time) {
@@ -291,29 +409,56 @@ func (r *localReceiver) Delegate(string) (contract.Delegation, error) {
 
 var errNoRedelegate = errors.New("nodegw: 替人调时不再把收字方转交给别的机器")
 
+// localPusher 每推一帧查一次（见 localReceiver）；没字可推时由 Recheck 查（cut），并实现 contract.PushWatcher，
+// 内核据此立刻报「没送到」回给 A，不用等下一个字。
 type localPusher struct {
 	r    *localReceiver
 	put  func(contract.Frame) error
 	end  func(error)
 	once sync.Once
+
+	mu   sync.Mutex
 	err  error // 被停下的原因（到期、移出名单）
+	done chan struct{}
 }
 
 func (p *localPusher) Push(_ context.Context, f contract.Frame) error {
-	if p.err != nil {
-		return p.err
+	if err := p.Err(); err != nil {
+		return err
 	}
 	if err := p.r.check(); err != nil {
-		p.err = err
-		p.once.Do(func() { p.end(err) })
+		p.cut(err)
 		return err
 	}
 	return p.put(f)
 }
 
-func (p *localPusher) Close() error {
-	p.once.Do(func() { p.end(nil) })
+func (p *localPusher) Done() <-chan struct{} { return p.done }
+
+func (p *localPusher) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.err
+}
+
+// cut 停下这一路（第一次的原因算数）。
+func (p *localPusher) cut(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err == nil {
+		p.err = err
+		close(p.done)
+	}
+}
+
+func (p *localPusher) Close() error {
+	p.once.Do(func() {
+		p.r.s.mu.Lock()
+		delete(p.r.s.locals, p)
+		p.r.s.mu.Unlock()
+		p.end(p.Err())
+	})
+	return p.Err()
 }
 
 // reachable：委托里有没有连得到 B 的办法。
@@ -370,7 +515,8 @@ func (r *relayReceiver) Open(ctx context.Context) (contract.Pusher, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &relayPusher{r: r, c: c, tok: d.Token}
+	p := &relayPusher{r: r, tok: d.Token, done: make(chan struct{})}
+	p.use(node.NewPusher(c))
 	r.mu.Lock()
 	r.p = p
 	latest := r.d
@@ -409,26 +555,71 @@ func (r *relayReceiver) Delegate(string) (contract.Delegation, error) {
 }
 
 // relayPusher 是替 A 推给 B 的那条连接，续期时换成用新委托连的新连接。
+//
+// 实现 contract.PushWatcher：底下那条连接被 B 断开（A 被移出名单、委托到期）时立刻停下，内核报「没送到」回给 A；
+// 续期换下来的旧连接由我们自己收尾，不算。
 type relayPusher struct {
 	r *relayReceiver
 
 	mu     sync.Mutex // Push、Close 和换连接互斥
-	c      *node.ClientCall
+	c      contract.Pusher
 	tok    string // c 用的委托
 	closed bool
+
+	stopMu sync.Mutex
+	err    error
+	done   chan struct{}
+}
+
+// use 换上一条连接（调用方持有 mu，或还没交出去），盯着它是不是被 B 断开。
+func (p *relayPusher) use(c contract.Pusher) {
+	p.c = c
+	w, ok := c.(contract.PushWatcher)
+	if !ok {
+		return
+	}
+	go func() {
+		<-w.Done()
+		p.mu.Lock()
+		current := p.c == c && !p.closed
+		p.mu.Unlock()
+		if current {
+			p.stop(w.Err())
+		}
+	}()
+}
+
+func (p *relayPusher) stop(err error) {
+	p.stopMu.Lock()
+	defer p.stopMu.Unlock()
+	if p.err == nil {
+		if err == nil {
+			err = errors.New("收字方结束了这一路")
+		}
+		p.err = err
+		close(p.done)
+	}
+}
+
+func (p *relayPusher) Done() <-chan struct{} { return p.done }
+
+func (p *relayPusher) Err() error {
+	p.stopMu.Lock()
+	defer p.stopMu.Unlock()
+	return p.err
 }
 
 func (p *relayPusher) Push(ctx context.Context, f contract.Frame) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.c.Send(ctx, f)
+	return p.c.Push(ctx, f)
 }
 
 func (p *relayPusher) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
-	return closeDeliver(p.c)
+	return p.c.Close()
 }
 
 // switchTo 换用委托 d：先连好 B（不占锁，推字照常走旧连接），再在推字间隙收掉旧连接、从新连接接着推。
@@ -452,8 +643,9 @@ func (p *relayPusher) switchTo(d contract.Delegation) {
 				return
 			}
 			old := p.c
-			p.c, p.tok = nc, d.Token
-			_ = closeDeliver(old)
+			p.tok = d.Token
+			p.use(node.NewPusher(nc))
+			_ = old.Close() // 等 B 确认收完旧连接上的字（node 的推字连接 Close 会等），再从新连接接着推
 			p.mu.Unlock()
 			return
 		}
@@ -475,12 +667,3 @@ func (p *relayPusher) wants(d contract.Delegation) bool {
 
 // switchTimeout：续期时连新连接的上限。
 const switchTimeout = 10 * time.Second
-
-func closeDeliver(c *node.ClientCall) error {
-	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-	defer cancel()
-	return node.DeliverClose(ctx, c)
-}
-
-// closeTimeout：送完之后等收字方确认的上限（同 node 包里推字连接的）。
-const closeTimeout = 5 * time.Second

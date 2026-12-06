@@ -301,14 +301,21 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 
 func (t *Tenant) prepare(ctx context.Context, name string, bm boundModel, o OpenOptions) (contract.Prepared, time.Duration, error) {
 	po := contract.PrepareOptions{Mode: o.Mode, Params: o.Params, Thread: o.Thread}
-	if sp := specOf(bm.model); sp != nil && sp.Node != "" && len(o.Deliver) > 0 {
+	if sp := specOf(bm.model); sp != nil && sp.Node != "" {
 		// 经别的机器调：字由那台推，把每个收字方的委托交给它。
-		ds, err := delegations(o.Deliver, sp.Node)
-		if err != nil {
-			return nil, 0, err
+		if len(o.Deliver) > 0 {
+			ds, err := delegations(o.Deliver, sp.Node)
+			if err != nil {
+				return nil, 0, err
+			}
+			po.Deliver = ds
 		}
-		po.Deliver = ds
-		po.Renew = func() ([]contract.Delegation, error) { return delegations(o.Deliver, sp.Node) }
+		// 续期按那台手上现在的那组重新分：说话中途换过收字方（Session.SetDeliver）就跟着变，开始时没带、中途加的也续。
+		rs := o.rset
+		if rs == nil {
+			rs = &remoteSet{recv: o.Deliver}
+		}
+		po.Renew = func() ([]contract.Delegation, error) { return delegations(rs.get(), sp.Node) }
 	}
 	pr, ok := bm.model.(contract.Preparer)
 	if !ok {

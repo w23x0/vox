@@ -61,8 +61,9 @@ type Server struct {
 	// Skew 是验凭证时允许的时钟偏差，到期断开按同一个值；0 用 stream.DefaultSkew。
 	Skew time.Duration
 
-	mu    sync.Mutex
-	calls map[*activeCall]struct{}
+	mu     sync.Mutex
+	calls  map[*activeCall]struct{}
+	locals map[*localPusher]struct{} // 本机替人调、收字方就是本机的推字，Recheck 一并检查
 
 	peersMu sync.Mutex
 	peers   map[string]*node.Peer // 「收字方 ID + 牵线入口」→ 点对点链路
@@ -121,6 +122,20 @@ func (s *Server) Recheck() int {
 	for _, c := range calls {
 		if err := s.allowed(c.caller, c.req); err != nil {
 			c.cut(err)
+			n++
+		}
+	}
+	// 本机是收字方、字由本机替 A 调出来（X = B）：不走推字连接，每推一帧会自己查，但没字可推时要靠这里，
+	// 名单里关掉 A 的「可以给我送字」、委托到期都立刻断，内核报成「没送到」回给 A。
+	s.mu.Lock()
+	locals := make([]*localPusher, 0, len(s.locals))
+	for p := range s.locals {
+		locals = append(locals, p)
+	}
+	s.mu.Unlock()
+	for _, p := range locals {
+		if err := p.r.check(); err != nil {
+			p.cut(err)
 			n++
 		}
 	}
@@ -239,12 +254,14 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	audio := sess.Subscribe(queue.Realtime, audioBuf, contract.KindAudio)
 	other := sess.Subscribe(queue.Reliable, otherBuf, contract.KindText, contract.KindImage, contract.KindControl)
 	info := sess.Info()
+	// 这次调用当前的收字方：说话中途换（deliver，整组替换，验不过的那一个报「没送到」、不断开调用）
+	// 和续期（redeliver，按当前这组验）都按它来。开始时没带收字方的调用也认，中途可以加。
+	cr := &callRecv{s: s, caller: caller, cur: recv}
+	sc.OnDeliver = func(ds []contract.Delegation) { _ = sess.SetDeliver(cr.update(ds)) }
+	sc.OnRedeliver(func(ds []contract.Delegation) { s.redeliver(caller, cr.current(), ds) })
 	w := node.Welcome{
 		Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security},
-		Delivering: len(recv) > 0, Renews: len(recv) > 0,
-	}
-	if len(recv) > 0 {
-		sc.OnRedeliver(func(ds []contract.Delegation) { s.redeliver(caller, recv, ds) })
+		Delivering: len(recv) > 0, Renews: true, Updates: true,
 	}
 	if spec, ok := sess.Spec(); ok {
 		w.Spec = &spec
@@ -268,6 +285,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		<-sess.Done()
 		<-sess.PushDone() // 会话结束后推字还会收个尾（engine.pushGrace），收完才算不再替它连着收字方
 		release()
+		cr.release()
 	}()
 
 	go func() {
@@ -334,6 +352,15 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	err = sess.Err()
 	if cause := context.Cause(pctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		err = cause // 被 Recheck 断开：告诉对方是撤销还是被拒，而不是笼统的「取消」
+	}
+	// 每个收字方最后送到没有，随 done 报给发起方。推字在会话结束后还要收尾（等收字方确认），等一会儿；
+	// 等不到的照当时的情况报（多半还是「在送」，发起方据此知道没等到确认）。
+	if len(sess.Deliveries()) > 0 {
+		select {
+		case <-sess.PushDone():
+		case <-time.After(pushDoneWait):
+		}
+		sc.SetDeliveries(deliveryList(sess.Deliveries()))
 	}
 	sc.Done(err, up)
 	return nil

@@ -67,6 +67,16 @@ func NewLimiter(l Limits) *Limiter {
 // begin 是调用方 caller 开一条连接，这条连接要本机替它连 outbound 个收字方。超限时返回 node.ErrBusy
 // （对方会换路：A 的内核把这条候选记一次失败，改由本机或别的机器调）。成功时返回的 release 在连接结束时调一次。
 func (l *Limiter) begin(caller string, outbound int) (release func(), err error) {
+	return l.take(caller, outbound, true)
+}
+
+// extra 是调用进行中又要本机替调用方连 outbound 个收字方（说话中途在「送到」里加的）：只算收字方的个数和速度，
+// 不算一条新连接。
+func (l *Limiter) extra(caller string, outbound int) (release func(), err error) {
+	return l.take(caller, outbound, false)
+}
+
+func (l *Limiter) take(caller string, outbound int, call bool) (release func(), err error) {
 	if l == nil {
 		return func() {}, nil
 	}
@@ -80,7 +90,7 @@ func (l *Limiter) begin(caller string, outbound int) (release func(), err error)
 	}
 	l.refill(p, now)
 	switch {
-	case l.l.Calls > 0 && p.calls >= l.l.Calls:
+	case call && l.l.Calls > 0 && p.calls >= l.l.Calls:
 		err = fmt.Errorf("%w：这台机器同时开着的连接到上限（%d）", node.ErrBusy, l.l.Calls)
 	case outbound > 0 && l.l.Outbound > 0 && p.out+outbound > l.l.Outbound:
 		err = fmt.Errorf("%w：替这台机器连着的收字方到上限（%d）", node.ErrBusy, l.l.Outbound)
@@ -93,7 +103,9 @@ func (l *Limiter) begin(caller string, outbound int) (release func(), err error)
 		l.forget(caller, p)
 		return nil, err
 	}
-	p.calls++
+	if call {
+		p.calls++
+	}
 	p.out += outbound
 	l.out += outbound
 	if l.l.OutboundRate > 0 {
@@ -104,7 +116,9 @@ func (l *Limiter) begin(caller string, outbound int) (release func(), err error)
 		once.Do(func() {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			p.calls--
+			if call {
+				p.calls--
+			}
 			p.out -= outbound
 			l.out -= outbound
 			l.refill(p, l.now())

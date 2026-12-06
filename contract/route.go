@@ -158,3 +158,57 @@ type DeliverProber interface {
 type LatencyHint interface {
 	FirstTextHint() (d time.Duration, ok bool)
 }
+
+// CtlDeliver（"deliver"）：内核 → 订阅者，一个收字方的送字情况变了（「A 说的话到 B 看到的字」），Data 是 JSON 的 Delivery。
+// 调模型的那台是别的机器时，由它的会话发、经调用连接带回发起方的会话，所以发起方看到的总是每个收字方实际的情况，
+// 不管字是本机推、中继推，还是收字方自己调。推字时不把它推给收字方（别的收字方的情况不归它知道）。
+const CtlDeliver = "deliver"
+
+// DeliveryState 是一个收字方的送字情况。
+type DeliveryState string
+
+const (
+	// DeliveryConnecting：正在连收字方（还没握手完）。
+	DeliveryConnecting DeliveryState = "connecting"
+	// DeliverySending：连上了，字在往那边推。
+	DeliverySending DeliveryState = "sending"
+	// DeliveryDone：推完了（会话结束、收字方确认收完），或说话中途被移出收字方、正常断开。
+	DeliveryDone DeliveryState = "done"
+	// DeliveryFailed：没送到（连不上、被拒、中途断开），Error 是原因。
+	DeliveryFailed DeliveryState = "failed"
+)
+
+// Delivery 是 CtlDeliver 的载荷：一个收字方现在的情况。
+type Delivery struct {
+	Node  string        `json:"node"` // 收字方的机器 ID
+	State DeliveryState `json:"state"`
+	Error string        `json:"error,omitempty"`
+}
+
+// DeliveryFrame 把一个收字方的情况做成 CtlDeliver 控制帧。
+func DeliveryFrame(d Delivery) Frame {
+	b, _ := json.Marshal(d)
+	return Control(CtlDeliver, b)
+}
+
+// ParseDelivery 读 CtlDeliver 控制帧；不是这种帧或内容不对时 ok 为 false。
+func ParseDelivery(f Frame) (d Delivery, ok bool) {
+	if !f.IsControl(CtlDeliver) || json.Unmarshal(f.Data, &d) != nil || d.Node == "" {
+		return Delivery{}, false
+	}
+	return d, true
+}
+
+// DeliverUpdater 是 Prepared 的可选接口：会话中途换收字方（说话中途在「送到」里开关），不换由谁调。
+// ds 是整组新的收字方（交给那台的委托），那台按机器 ID 比：新出现的开始推，不见了的停推。
+// 对方不支持（老版本）时返回 ErrUnsupported，这时只能下次开会话再生效。
+type DeliverUpdater interface {
+	UpdateDeliver(ctx context.Context, ds []Delegation) error
+}
+
+// PushWatcher 是 Pusher 的可选接口：收字方先结束了这一路（拒收、被移出名单、断开）时 Done 关闭，Err 是原因。
+// 内核据此在没有字可推的时候也能立刻知道没送到，而不是等下一个字推不出去。
+type PushWatcher interface {
+	Done() <-chan struct{}
+	Err() error
+}

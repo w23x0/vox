@@ -41,6 +41,15 @@
 //
 //	调用方 → 服务端  redeliver  {"deliver": [...]}，可以发多次
 //
+// call 进行中，调用方可以发 deliver 换这次的收字方（说话中途在「送到」里开关）：内容是整组新的收字方，
+// 服务端按机器 ID 比，新出现的开始推，不见了的停推，不换由谁调。服务端在 welcome 里带 updates 表示认这条消息，
+// 调用方只在对方认时发（老服务端收到不认识的消息会断开调用）。
+//
+//	调用方 → 服务端  deliver    {"deliver": [Delegation…]}
+//
+// 被调的那台推字时，每个收字方的情况（连上、没送到及原因）作为 deliver 控制帧夹在输出帧里回来
+// （contract.CtlDeliver），done 里再带一份最后的情况，发起方据此告诉用户每个收字方送没送到。
+//
 // op 为 "describe" 时只回 welcome（带能力声明），不开会话。
 // op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
 // 调用方据此把对方的模型一次都配成自己的上游（桌面 App 的「经别的电脑」）。
@@ -77,6 +86,7 @@ const (
 	msgPing      byte = 10
 	msgPong      byte = 11
 	msgRedeliver byte = 12 // 调用进行中换委托（JSON），见包注释
+	msgDeliver   byte = 13 // 调用中途换收字方（JSON deliverMsg），只在 welcome 带 updates 时发
 )
 
 // maxPingPayload 是 ping 内容的上限：只用来配对往返，不该拿它传东西。
@@ -163,6 +173,13 @@ type Welcome struct {
 	Down map[string]int64 `json:"down,omitempty"`
 	// Renews：call 带了 deliver 时，服务端接受调用进行中的 redeliver（换委托）。老版本没有，调用方就不续。
 	Renews bool `json:"renews,omitempty"`
+	// Updates：call 进行中服务端认 deliver 消息（中途换收字方）。老版本没有，调用方就不发。
+	Updates bool `json:"updates,omitempty"`
+}
+
+// deliverMsg 是调用中途换收字方的消息内容。
+type deliverMsg struct {
+	Deliver []contract.Delegation `json:"deliver"`
 }
 
 // redeliverMsg 是 redeliver 的内容。
@@ -212,6 +229,8 @@ const (
 type doneMsg struct {
 	Error *wireError      `json:"error,omitempty"`
 	Usage *contract.Usage `json:"usage,omitempty"`
+	// Deliver 是服务端推字的每个收字方最后的情况（会话结束后才定下来的那部分在这里带回去）。
+	Deliver []contract.Delivery `json:"deliver,omitempty"`
 }
 
 // wireError 是线上的错误。上游错误带上分类和厂商错误码，调用方那边还原成 contract.UpstreamError，
