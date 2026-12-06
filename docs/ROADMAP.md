@@ -118,6 +118,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 9. **全局热键**（Wayland 下走 xdg-desktop-portal GlobalShortcuts）。
 10. **MCP 控制**。
 11. **Windows 平台**：音频采集、虚拟麦克风、悬浮窗都要另做一套。Discord 语音依赖它。
+    - **暂缓（用户 2026-12-06 定）**：手上没有 Windows，本地虚拟机太重不用。等有 Windows 机器接进 T3 Code（Linked environments）后，通过它做验证再开工。
 
 ### P3 —— 跨机器与中继
 12. ~~WebRTC 完整化~~（已完成；TURN 兜底归到第 13 项的官方中继）。
