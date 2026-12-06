@@ -28,6 +28,16 @@
 //	调用方 → 服务端  ping       任意内容（≤ 64 字节）
 //	服务端 → 调用方  pong       原样返回
 //
+// ping 的 hello 可以带 profile：凭证能调它时，welcome 里附上本节点调它出第一个字的表现（Latency）。
+// 本节点能替人把字直接送到流上时 welcome 带 relay；它记得的、凭证链挂在调用方凭证之下的听众
+// （调用方往下分了「只能量」的凭证给他们）最近 ping 本节点量到的往返，放在 listeners 里报回去。
+// 往返是服务端量的：相邻两次 ping 的间隔（调用方收到 pong 立刻发下一个），取中位数。
+//
+// call 的 hello 可以带 deliver（「B 直接看 A 的字」）：调用方给了一条流的地址和一张绑定本节点、
+// 能往那条流里发的凭证，本节点开会话之后把输出直接写进那条流（流托管在本节点的流入口，见 StreamPath），
+// 听的人在本节点订阅，字不经过调用方。本节点做不了时回 no_deliver；接下了 welcome 里带 delivering。
+// 输出照样也回给调用方。
+//
 // op 为 "describe" 时只回 welcome（带能力声明），不开会话。
 // op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
 // 调用方据此把对方的模型一次都配成自己的上游（桌面 App 的「经别的电脑」）。
@@ -43,6 +53,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/stream"
@@ -64,6 +75,19 @@ const (
 	msgPing      byte = 10
 	msgPong      byte = 11
 )
+
+// StreamPath 是能代送的节点托管字幕流的入口（stream 协议，WebSocket）：调用方的所有者链路和听的人都连这里。
+// 和调用入口（/v1/node）同在一个地址下，见 StreamURL。
+const StreamPath = "/v1/node/stream"
+
+// StreamURL 由节点调用入口的地址（ws(s)://主机/…/v1/node）得到同一个节点的流入口地址。
+func StreamURL(callURL string) (string, error) {
+	base, ok := strings.CutSuffix(strings.TrimRight(callURL, "/"), "/v1/node")
+	if !ok {
+		return "", fmt.Errorf("node: %q 不是节点调用入口（应以 /v1/node 结尾）", callURL)
+	}
+	return base + StreamPath, nil
+}
 
 // maxPingPayload 是 ping 内容的上限：只用来配对往返，不该拿它传东西。
 const maxPingPayload = 64
@@ -92,6 +116,15 @@ type Request struct {
 	Thread  string          `json:"thread,omitempty"`
 	// Target 是 connect 要连的节点（机器 ID）。
 	Target string `json:"target,omitempty"`
+	// Deliver 是 call 时请本节点把输出直接写进的流（见包注释）。
+	Deliver *Deliver `json:"deliver,omitempty"`
+}
+
+// Deliver 是「把输出直接写进这条流」的请求。
+type Deliver struct {
+	Stream string `json:"stream"` // 流地址（stream.Addr 的文本形式）
+	Token  string `json:"token"`  // 流所有者签给本节点（绑定本节点）的凭证：要能发布；加密流还要能订阅，好拿到密钥
+	Sealed bool   `json:"sealed,omitempty"`
 }
 
 type helloMsg struct {
@@ -108,6 +141,8 @@ type helloMsg struct {
 	Target  string          `json:"target,omitempty"`
 	// Timing：调用方想要服务端报「第一个字」的时间（msgTiming）。老服务端不认这个字段，照常工作。
 	Timing bool `json:"timing,omitempty"`
+	// Deliver 见 Request.Deliver。老服务端不认，会照常开会话、welcome 里不带 delivering，调用方据此知道它没接。
+	Deliver *Deliver `json:"deliver,omitempty"`
 }
 
 // Timing 是服务端（真正调模型的那台）自己量到的一次调用的时间。
@@ -133,8 +168,21 @@ type Welcome struct {
 	Proof []byte `json:"proof"`
 	// Profiles 只在 list 时有：凭证能调的 profile。
 	Profiles []Profile `json:"profiles,omitempty"`
-	// Latency 只在 describe 时有，且这台调过这个 profile 才有。
+	// Latency 在 describe、带 profile 的 ping 时有，且这台调过这个 profile 才有。
 	Latency *Latency `json:"latency,omitempty"`
+	// Delivering：call 带了 deliver 且本节点接下了。
+	Delivering bool `json:"delivering,omitempty"`
+	// Relay（ping 时）：本节点能代送（有流入口）。
+	Relay bool `json:"relay,omitempty"`
+	// Listeners（ping 时）：调用方往下分过凭证的听众最近量到的到本节点的往返。
+	Listeners []ListenerRTT `json:"listeners,omitempty"`
+}
+
+// ListenerRTT 是一个听众到本节点的往返时间（服务端量的）。
+type ListenerRTT struct {
+	ID    string `json:"id"` // 听众的机器 ID
+	RTTUS int64  `json:"rtt_us"`
+	Age   int64  `json:"age_s"` // 量到距今多少秒
 }
 
 // Profile 是 list 回的一个 profile。
@@ -201,6 +249,7 @@ var (
 	ErrOffline        = errors.New("node: 要连的节点不在线")
 	ErrClosed         = errors.New("node: 连接已断开")
 	ErrRemote         = errors.New("node: 对方出错")
+	ErrNoDeliver      = contract.ErrNoDelivery // 对方不能把字直接送到流上（没开流入口，或是不认 deliver 的老版本）
 )
 
 // 错误码和错误值的对应。凭证类错误沿用 stream 的错误值，调用方能直接 errors.Is(err, stream.ErrRevoked)。
@@ -222,6 +271,7 @@ var errorCodes = []struct {
 	{"busy", ErrBusy},
 	{"no_route", ErrNoRoute},
 	{"offline", ErrOffline},
+	{"no_deliver", ErrNoDeliver},
 	{"unsupported", contract.ErrUnsupported},
 	{"bad_input", contract.ErrBadInput},
 	{"thread_not_found", contract.ErrThreadNotFound},

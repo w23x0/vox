@@ -33,6 +33,9 @@ type OpenOptions struct {
 	// Lent：这次是替别的机器调（节点入口填）。只用本机自己的模型，不再经任何机器转：
 	// 路由只由发起的那台选，见 Tenant.Lendable。
 	Lent bool
+	// Deliver 非空时请调模型的那台把输出直接写进发起方的字幕流（「B 直接看 A 的字」，见 node.Delivery）：
+	// 只在能代送的、经别的机器调的候选里选，按整段延迟（发起方 → 那台 → 每个听的人）排。输出照样也回到本会话。
+	Deliver *contract.Delivery
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。

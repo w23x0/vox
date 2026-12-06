@@ -128,7 +128,23 @@ type model struct {
 	spec contract.Spec // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
 	link *streamrtc.Link
 	// 测试用：不经网络直接拿连接。
-	dialHook func(ctx context.Context) (stream.Conn, error)
+	dialHook   func(ctx context.Context) (stream.Conn, error)
+	streamHook func(ctx context.Context) (stream.Conn, error) // 对方的流入口
+}
+
+// canDeliver：直连的节点才可能代送（听的人要能连到它的流入口）。
+func (m *model) canDeliver() bool { return m.cfg.URL != "" || m.streamHook != nil }
+
+// dialStream 连对方的流入口（代送时所有者链路走它）。
+func (m *model) dialStream(ctx context.Context) (stream.Conn, error) {
+	if m.streamHook != nil {
+		return m.streamHook(ctx)
+	}
+	u, err := vnode.StreamURL(m.cfg.URL)
+	if err != nil {
+		return nil, err
+	}
+	return streamws.Dial(ctx, u)
 }
 
 // Spec 返回对方 profile 的能力声明。Node 永远是对方的机器 ID：路线的第一跳就是它。
@@ -152,13 +168,13 @@ func (m *model) learn(s *contract.Spec) {
 func (m *model) refresh() {
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
-	conn, err := m.dial(ctx)
-	if err != nil {
-		return
-	}
-	if w, err := vnode.Describe(ctx, conn, m.dialOpts(), m.cfg.Profile); err == nil {
-		m.learn(w.Spec)
-	}
+	_ = m.withConn(ctx, func(conn stream.Conn) error {
+		w, err := vnode.Describe(ctx, conn, m.dialOpts(), m.cfg.Profile)
+		if err == nil {
+			m.learn(w.Spec)
+		}
+		return err
+	})
 }
 
 func (m *model) dialOpts() vnode.DialOptions {
@@ -166,46 +182,89 @@ func (m *model) dialOpts() vnode.DialOptions {
 }
 
 // dial 拿一条到对方的连接：直连就新开一条 WebSocket；牵线就在点对点链路上开一条新通道（链路没有或断了先建）。
-func (m *model) dial(ctx context.Context) (stream.Conn, error) {
+// reused 表示用的是之前建好的点对点链路（它可能已经死了而还没被判定断开，见 withConn）。
+func (m *model) dial(ctx context.Context) (c stream.Conn, reused bool, err error) {
 	if m.dialHook != nil {
-		return m.dialHook(ctx)
+		c, err = m.dialHook(ctx)
+		return c, false, err
 	}
 	if m.cfg.URL != "" {
-		return streamws.Dial(ctx, m.cfg.URL)
+		c, err = streamws.Dial(ctx, m.cfg.URL)
+		return c, false, err
 	}
-	l, err := m.peer(ctx)
+	l, reused, err := m.peer(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	// 对方重启过（或网络换了）而链路还没被判定断开时，在旧链路上开通道会一直等不到打开。
+	if !reused {
+		c, err = l.Open(ctx)
+		return c, false, err
+	}
+	// 对方重启过（或网络换了）而链路还没被判定断开时，在旧链路上开通道可能一直等不到打开。
 	// 给它几秒，不行就丢掉旧链路重新牵线一次。
 	octx, cancel := context.WithTimeout(ctx, linkOpenTimeout)
-	c, err := l.Open(octx)
+	c, err = l.Open(octx)
 	cancel()
 	if err == nil || ctx.Err() != nil {
-		return c, err
+		return c, err == nil, err
 	}
+	m.dropLink(l)
+	if l, _, err = m.peer(ctx); err != nil {
+		return nil, false, err
+	}
+	c, err = l.Open(ctx)
+	return c, false, err
+}
+
+// withConn 拿一条连接交给 fn（握手在 fn 里做）。旧链路上通道常常能「打开」（发起方不等对方确认），
+// 握手却读不到东西或马上断：对方已经不是建链时那个进程了。这种情况丢掉旧链路、重新牵线再试一次；
+// 对方明确回的错误（RemoteError）和本机取消不重试。
+func (m *model) withConn(ctx context.Context, fn func(stream.Conn) error) error {
+	c, reused, err := m.dial(ctx)
+	if err != nil {
+		return err
+	}
+	err = fn(c)
+	var re *vnode.RemoteError
+	if err == nil || !reused || ctx.Err() != nil || errors.As(err, &re) {
+		return err
+	}
+	m.mu.Lock()
+	l := m.link
+	m.mu.Unlock()
+	if l != nil {
+		m.dropLink(l)
+	}
+	if c, _, err = m.dial(ctx); err != nil {
+		return err
+	}
+	return fn(c)
+}
+
+// dropLink 关掉一条判定为死了的链路；已经被别的会话换掉的不动。
+func (m *model) dropLink(l *streamrtc.Link) {
+	m.mu.Lock()
+	if m.link == l {
+		m.link = nil
+	}
+	m.mu.Unlock()
 	l.Close()
-	if l, err = m.peer(ctx); err != nil {
-		return nil, err
-	}
-	return l.Open(ctx)
 }
 
 // linkOpenTimeout：在已有链路上开一条通道的上限。活着的链路上只要一个往返。
 const linkOpenTimeout = 3 * time.Second
 
-func (m *model) peer(ctx context.Context) (*streamrtc.Link, error) {
+func (m *model) peer(ctx context.Context) (l *streamrtc.Link, reused bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock() // 建链期间别的会话等着用同一条，不各建各的
 	if m.link != nil {
 		select {
 		case <-m.link.Done():
 		default:
-			return m.link, nil
+			return m.link, true, nil
 		}
 	}
-	l, err := streamrtc.DialLink(ctx, m.rtc, func(ctx context.Context, offer []byte) ([]byte, error) {
+	l, err = streamrtc.DialLink(ctx, m.rtc, func(ctx context.Context, offer []byte) ([]byte, error) {
 		conn, err := streamws.Dial(ctx, m.cfg.Rendezvous)
 		if err != nil {
 			return nil, fmt.Errorf("node: 连常开节点：%w", err)
@@ -213,26 +272,55 @@ func (m *model) peer(ctx context.Context) (*streamrtc.Link, error) {
 		return vnode.Connect(ctx, conn, vnode.DialOptions{Identity: m.id, Token: m.cfg.SignalToken}, m.target, offer)
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	m.link = l
-	return l, nil
+	return l, false, nil
 }
 
 // Prepare 连上对方、握手、让对方开好会话。之后的 Run 只搬帧。
+//
+// 带 Deliver 时请对方把输出直接写进发起方的流：给对方签一张绑定它的写流凭证放进请求，对方接下之后
+// 连它的流入口跑所有者链路（验听的人、包密钥、撤销），直到这次调用结束。经常开节点牵线（点对点）的机器
+// 这期不代送：它们是用户自己的机器，没有对听的人开放的流入口。
 func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contract.Prepared, error) {
-	conn, err := m.dial(ctx)
-	if err != nil {
-		return nil, err
+	var dreq *vnode.Deliver
+	if o.Deliver != nil {
+		if !m.canDeliver() {
+			return nil, fmt.Errorf("%w：经常开节点牵线（点对点）的机器不代送", contract.ErrNoDelivery)
+		}
+		tok, err := o.Deliver.Token(m.target)
+		if err != nil {
+			return nil, err
+		}
+		dreq = &vnode.Deliver{Stream: o.Deliver.Stream, Token: tok, Sealed: o.Deliver.Sealed}
 	}
-	call, err := vnode.Open(ctx, conn, m.dialOpts(), vnode.Request{
-		Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread,
+	var call *vnode.ClientCall
+	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
+		call, err = vnode.Open(ctx, conn, m.dialOpts(), vnode.Request{
+			Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread, Deliver: dreq,
+		})
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	m.learn(call.Welcome.Spec)
-	p := &prepared{model: m, call: call, spec: m.Spec()}
+	p := &prepared{model: m, call: call, spec: m.Spec(), stopOwner: func() {}}
+	if dreq != nil {
+		if !call.Welcome.Delivering {
+			call.Close()
+			return nil, fmt.Errorf("%w：对方没接下（不认 deliver 的老版本）", contract.ErrNoDelivery)
+		}
+		sc, err := m.dialStream(ctx)
+		if err != nil {
+			call.Close()
+			return nil, fmt.Errorf("node: 连对方的流入口：%w", err)
+		}
+		octx, cancel := context.WithCancel(context.Background())
+		p.stopOwner = cancel
+		go func() { _ = o.Deliver.Owner(octx, sc) }()
+	}
 	return p, nil
 }
 
@@ -247,9 +335,10 @@ func (m *model) Run(ctx context.Context, c contract.Call) error {
 }
 
 type prepared struct {
-	model *model
-	call  *vnode.ClientCall
-	spec  contract.Spec
+	model     *model
+	call      *vnode.ClientCall
+	spec      contract.Spec
+	stopOwner context.CancelFunc // 代送时断开所有者链路
 }
 
 func (p *prepared) Spec() contract.Spec { return p.spec }
@@ -257,7 +346,10 @@ func (p *prepared) Spec() contract.Spec { return p.spec }
 // Route 是对方报的那一段：替人调只用它自己的模型，所以一般是 direct；老版本节点可能又经别的节点转，报那一段的等级。
 func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
 
-func (p *prepared) Close() error { return p.call.Close() }
+func (p *prepared) Close() error {
+	p.stopOwner()
+	return p.call.Close()
+}
 
 // FirstText 是对方自己量的「收到第一帧输入 → 出第一个字」（contract.Timed），不含两台之间的网络。
 func (p *prepared) FirstText() (time.Duration, bool) { return p.call.FirstText() }
@@ -268,18 +360,44 @@ const pingRounds = 5
 // Ping 量本机到对方的往返时间（contract.Pinger）：走和调用一样的路（直连就是新开一条 WebSocket，
 // 牵线就是点对点链路上的一条新通道），所以量到的就是调用时帧要走的那段。取中位数。
 func (m *model) Ping(ctx context.Context) (time.Duration, error) {
-	conn, err := m.dial(ctx)
-	if err != nil {
-		return 0, err
-	}
-	r, err := vnode.Ping(ctx, conn, m.dialOpts(), pingRounds)
+	var r vnode.PingResult
+	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
+		r, err = vnode.Ping(ctx, conn, m.dialOpts(), pingRounds)
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
 	return r.Median(), nil
 }
 
+// Probe 量往返，顺带拿对方报的：能不能代送、发起方分过凭证的听众到对方的往返、对方调这个 profile 出第一个字的表现
+// （contract.Prober）。对方是不认 ping 带 profile 的老版本时去掉 profile 再量一次。
+func (m *model) Probe(ctx context.Context) (contract.ProbeReport, error) {
+	var r vnode.PingResult
+	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
+		r, err = vnode.PingProfile(ctx, conn, m.dialOpts(), pingRounds, m.cfg.Profile)
+		return err
+	})
+	if errors.Is(err, vnode.ErrBadRequest) {
+		err = m.withConn(ctx, func(conn stream.Conn) (err error) {
+			r, err = vnode.Ping(ctx, conn, m.dialOpts(), pingRounds)
+			return err
+		})
+	}
+	if err != nil {
+		return contract.ProbeReport{}, err
+	}
+	rep := contract.ProbeReport{RTT: r.Median(), Relay: r.Relay && m.canDeliver(), Listeners: r.Listeners}
+	if r.Latency != nil {
+		rep.Model = time.Duration(r.Latency.FirstTextMS) * time.Millisecond
+		rep.ModelSamples = r.Latency.Samples
+	}
+	return rep, nil
+}
+
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {
+	defer p.stopOwner() // 对方先写完字再发 done（见 nodegw），所以调用结束时所有者链路可以断了
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { p.call.Close() }) // 本机取消 → 断开 → 对方取消会话

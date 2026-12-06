@@ -26,12 +26,14 @@
 // 节点互通（别的 Vox 节点调本机的模型、本机经别的节点调模型），见 docs/dev/：
 //
 //	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的凭证就能调 -tenant 租户的 profile
+//	vox -addr 0.0.0.0:8787 -node -relay            # 再当中继：调本机模型的人可以请本机把字直接送给听的人
+//	                                               # （开 /v1/node/stream，听的人在这里订阅）
 //	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
 //	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
 //
-// /v1/node 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
+// /v1/node、/v1/node/stream 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
 package main
 
 import (
@@ -73,7 +75,7 @@ type options struct {
 	origins, iceURLs                    []string
 
 	identity, revocations string
-	node, signal          bool
+	node, signal, relay   bool
 	register, registerTok string
 }
 
@@ -104,6 +106,7 @@ func main() {
 	flag.StringVar(&o.revocations, "revocations", "", "撤销名单文件（vox token revoke 写的）；缺省和身份文件同目录的 revoked")
 	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：别的 Vox 节点凭本机签的凭证调 -tenant 租户的 profile")
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
+	flag.BoolVar(&o.relay, "relay", false, "当中继：别的机器调本机模型时可以请本机把字直接送给听的人（开 "+node.StreamPath+"）；需要 -node")
 	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等别人点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
 	flag.Parse()
@@ -120,6 +123,9 @@ func run(log *slog.Logger, o options) error {
 	addr, cfgPath, defTenant, tokenFile, origins, iceURLs := o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs
 	if o.register != "" && !o.node {
 		return errors.New("-register 需要同时开 -node（挂上常开节点是为了让别人调本机）")
+	}
+	if o.relay && !o.node {
+		return errors.New("-relay 需要同时开 -node（代送是替调本机模型的人做的）")
 	}
 	if tokenFile == "" {
 		p, err := gateway.DefaultTokenPath()
@@ -179,6 +185,10 @@ func run(log *slog.Logger, o options) error {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
 			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
+			if o.relay {
+				nodeSrv.Streams = nodegw.NewStreamHost(id)
+				extra = append(extra, entry.Route{Method: "GET", Path: node.StreamPath, Handler: nodegw.StreamHandler(nodeSrv), Public: true})
+			}
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
 		if o.signal {
