@@ -91,7 +91,7 @@ func TestGuard(t *testing.T) {
 		}
 	}
 	w := do("OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://discord.com", "Access-Control-Request-Method": "POST"})
-	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type" {
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, X-Vox-Protocol" {
 		t.Errorf("preflight Allow-Headers %q", got)
 	}
 }

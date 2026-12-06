@@ -127,10 +127,12 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
+			// 让网页读得到自家协议的版本和会话 ID（默认只暴露几个简单响应头）。
+			h.Set("Access-Control-Expose-Headers", "X-Vox-Protocol, X-Vox-Session")
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				// 预检不带令牌（浏览器规定预检不发 Authorization），所以在令牌检查之前应答。
 				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Vox-Protocol")
 				h.Set("Access-Control-Max-Age", "600")
 				// Chromium（Discord 桌面版即是）从公网页面访问 127.0.0.1 时会额外要求这个头，
 				// 否则预检通过了请求也发不出去。

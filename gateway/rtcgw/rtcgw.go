@@ -13,6 +13,9 @@
 // 另有 RTCP 收发报告和 TWCC 反馈（让浏览器的带宽估计有数据可用）。都用 Pion 自带的拦截器。
 //
 // 控制/文本：客户端创建的 DataChannel，消息为 gateway.JSONFrame。
+//
+// 属于自家网关协议（试验性，版本见 gateway.ProtocolVersion）：响应带 X-Vox-Protocol 头，
+// 请求带了不兼容的 X-Vox-Protocol / ?vox_protocol= 时回 400。
 package rtcgw
 
 import (
@@ -137,6 +140,10 @@ func newAPI(cfg Config) (*webrtc.API, error) {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	gateway.WithProtocol(http.HandlerFunc(g.offer)).ServeHTTP(w, r)
+}
+
+func (g *Gateway) offer(w http.ResponseWriter, r *http.Request) {
 	t, err := g.resolve(r)
 	if err != nil {
 		http.Error(w, err.Error(), gateway.HTTPStatus(err))

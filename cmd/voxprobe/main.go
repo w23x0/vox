@@ -3,7 +3,8 @@
 //	voxprobe -addr 127.0.0.1:8080 ws    # WebSocket 拥有者 + 一个旁听者
 //	voxprobe -addr 127.0.0.1:8080 rtc   # WebRTC：RTP 音频 + DataChannel 文本
 //
-// 令牌从 -token-file 读（缺省和 vox 一样是 ~/.config/vox/token）。
+// 令牌从 -token-file 读（缺省和 vox 一样是 ~/.config/vox/token）。每个请求都带 X-Vox-Protocol 头，
+// 声明按本仓库的自家协议版本写（gateway.ProtocolVersion）；服务端版本对不上时请求回 400，探针直接失败。
 //
 // ws 的音频载荷是任意字节、标成 opus——WebSocket 入口不解码，正好验证它确实原样透传。
 // rtc 发真的 Opus（1 kHz 正弦）：WebRTC 网关在边界上转码，回来的音频解码后检查正弦的幅度和信噪比。
@@ -88,6 +89,7 @@ type bearer struct {
 func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context()) // RoundTripper 不该改调用方的请求
 	r.Header.Set("Authorization", "Bearer "+b.token)
+	r.Header.Set(gateway.ProtocolHeader, gateway.ProtocolVersion)
 	return b.next.RoundTrip(r)
 }
 
@@ -136,11 +138,12 @@ func (t *tally) String() string {
 // ---------- WebSocket ----------
 
 func probeWS(ctx context.Context, addr string) error {
-	owner, _, err := websocket.Dial(ctx, "ws://"+addr+"/v1/ws?profile=echo&mode=duplex", nil)
+	owner, resp, err := websocket.Dial(ctx, "ws://"+addr+"/v1/ws?profile=echo&mode=duplex", nil)
 	if err != nil {
 		return err
 	}
 	defer owner.CloseNow()
+	fmt.Printf("server vox protocol: %s\n", resp.Header.Get(gateway.ProtocolHeader))
 	id, err := readSessionID(ctx, owner)
 	if err != nil {
 		return err

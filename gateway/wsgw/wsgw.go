@@ -6,6 +6,9 @@
 // 消息：二进制消息 = gateway.EncodeBinary 帧（音频/图片）；文本消息 = gateway.JSONFrame（文本/控制）。
 // 建立后服务端先发一个 "session" 控制帧；客户端发 "end" 控制帧表示输入结束。
 // 拥有者断开会取消会话；旁听者断开只是退订。
+//
+// 属于自家网关协议（试验性，版本见 gateway.ProtocolVersion）：握手响应带 X-Vox-Protocol 头，
+// 客户端可用 ?vox_protocol=<版本> 声明自己按哪个版本写的，不兼容时握手回 400。
 package wsgw
 
 import (
@@ -45,7 +48,7 @@ func New(resolve gateway.Resolver, origins []string) http.Handler {
 	for i, o := range origins {
 		pats[i] = gateway.NormalizeOrigin(o) // 带 "://"，库会连 scheme 一起比
 	}
-	return &server{resolve: resolve, accept: &websocket.AcceptOptions{OriginPatterns: pats}}
+	return gateway.WithProtocol(&server{resolve: resolve, accept: &websocket.AcceptOptions{OriginPatterns: pats}})
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
