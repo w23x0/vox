@@ -13,7 +13,7 @@ import (
 )
 
 // 悬浮字幕窗：一个透明、置顶、鼠标点穿、不抢焦点的窗口，把字幕叠在全屏视频/游戏上面。
-// 它只是字幕样式（captionstyle.Style）的一个承载方：外观全部由样式数据决定，页面按样式画。
+// 它只是字幕样式（captionstyle.Style）的一个承载方：外观和显示行为全部由样式数据决定，页面用共享显示引擎按样式画。
 //
 // 实现方式：复用 Wails 的 webview 窗口（字幕用 HTML/CSS 画，和主窗口同一份前端），
 // 在它第一次显示（map）之前用 gtk-layer-shell 把它变成 wlr-layer-shell 的 overlay 层表面。
@@ -91,6 +91,9 @@ func (s *VoxService) overlaySupportLocked() OverlaySupport {
 
 // DefaultCaptionStyle 返回默认字幕样式，界面「恢复默认」用。
 func (s *VoxService) DefaultCaptionStyle() captionstyle.Style { return captionstyle.Default() }
+
+// CaptionPresets 返回显示行为预设，设置页按它列出可选的预设。
+func (s *VoxService) CaptionPresets() []captionstyle.Preset { return captionstyle.Presets() }
 
 // OverlayConfig 返回当前生效的设置，悬浮窗页面加载时用。
 func (s *VoxService) OverlayConfig() OverlayConfig {

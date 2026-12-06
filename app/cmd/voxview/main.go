@@ -7,7 +7,8 @@
 // 接口：
 //
 //	GET  /                   回放页面（frontend/viewer-dist，由 npm run build:viewer 生成）
-//	GET  /api/style          默认字幕样式（captionstyle.Default()，各变体在它上面画）
+//	GET  /api/style          默认字幕样式（captionstyle.Default()，各预设在它的外观上画）
+//	GET  /api/presets        显示行为预设（captionstyle.Presets()）
 //	GET  /api/recordings     -dir 下所有 .jsonl 的相对路径
 //	GET  /rec/<路径>          录制与音频文件（支持 Range，音频可拖动）
 //	GET  /api/ratings/<轮次>  读取打分（还没有时返回 null）
@@ -60,6 +61,7 @@ func run(addr, dir, web string) error {
 	mux.Handle("GET /", http.FileServer(http.Dir(web)))
 	mux.Handle("GET /rec/", http.StripPrefix("/rec/", http.FileServer(http.Dir(dir))))
 	mux.HandleFunc("GET /api/style", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, captionstyle.Default()) })
+	mux.HandleFunc("GET /api/presets", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, captionstyle.Presets()) })
 	mux.HandleFunc("GET /api/recordings", func(w http.ResponseWriter, _ *http.Request) {
 		list, err := recordings(dir)
 		if err != nil {
