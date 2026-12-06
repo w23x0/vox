@@ -30,6 +30,9 @@ type OpenOptions struct {
 	Thread string
 	// Caller 原样记进 SessionInfo.Caller。
 	Caller string
+	// Lent：这次是替别的机器调（节点入口填）。只用本机自己的模型，不再经任何机器转：
+	// 路由只由发起的那台选，见 Tenant.Lendable。
+	Lent bool
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。

@@ -254,7 +254,7 @@ type prepared struct {
 
 func (p *prepared) Spec() contract.Spec { return p.spec }
 
-// Route 是对方报的那一段：它自己直连厂商就是 direct，它又经别的节点转就是那一段的等级。
+// Route 是对方报的那一段：替人调只用它自己的模型，所以一般是 direct；老版本节点可能又经别的节点转，报那一段的等级。
 func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
 
 func (p *prepared) Close() error { return p.call.Close() }

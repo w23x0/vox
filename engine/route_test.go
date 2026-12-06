@@ -266,7 +266,7 @@ func TestCustomSelector(t *testing.T) {
 	}
 }
 
-// 候选可以藏起来：列表里只有路线；别的机器来调时不经它自己转回去。
+// 候选可以藏起来：列表里只有路线。别的机器来调时只用本机自己的模型，不再经任何机器转。
 func TestHiddenCandidatesAndCaller(t *testing.T) {
 	e := New(nil)
 	hidden := func(cfg string) Profile { p := hopProfile(cfg); p.Hidden = true; return p }
@@ -277,6 +277,8 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 		"only":    hidden(`{"node":"peer"}`),
 		"o":       {Route: &RouteConfig{Candidates: []string{"only"}}},
 		"plain":   hopProfile(`{"node":"peer"}`),
+		"m@other": hidden(`{"node":"other"}`),
+		"x":       {Route: &RouteConfig{Candidates: []string{"m@other", "m@local"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -285,20 +287,23 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 	for _, p := range ten.Profiles() {
 		names = append(names, p.Name)
 	}
-	if len(names) != 3 || names[0] != "m" || names[1] != "o" || names[2] != "plain" {
+	if len(names) != 4 || names[0] != "m" || names[1] != "o" || names[2] != "plain" || names[3] != "x" {
 		t.Fatalf("列表 = %v，应只有路线和普通 profile", names)
 	}
 	names = nil
-	for _, p := range ten.ProfilesFor("peer") {
+	for _, p := range ten.Lendable() {
 		names = append(names, p.Name)
+		if p.Route != nil && (len(p.Route.Candidates) != 1 || p.Route.Candidates[0].Node != "") {
+			t.Fatalf("借出的 %s 只该报本机候选：%+v", p.Name, p.Route.Candidates)
+		}
 	}
-	if len(names) != 1 || names[0] != "m" {
-		t.Fatalf("给 peer 看的列表 = %v，应只有 m（o、plain 只能经 peer 自己）", names)
+	if len(names) != 2 || names[0] != "m" || names[1] != "x" {
+		t.Fatalf("借出列表 = %v，应只有 m、x（o、plain 只能经别的机器）", names)
 	}
 
 	// 本机调：路线按配置顺序先试经 peer 的。
 	open := func(profile, caller string) (SessionInfo, error) {
-		s, err := ten.Open(context.Background(), OpenOptions{Profile: profile, Mode: contract.Unary, Caller: caller})
+		s, err := ten.Open(context.Background(), OpenOptions{Profile: profile, Mode: contract.Unary, Caller: caller, Lent: caller != ""})
 		if err != nil {
 			return SessionInfo{}, err
 		}
@@ -309,9 +314,11 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 	if info, err := open("m", ""); err != nil || info.Node != "peer" {
 		t.Fatalf("本机调 m：%+v %v", info, err)
 	}
-	// peer 来调：跳过经 peer 的候选。
-	if info, err := open("m", "peer"); err != nil || info.Node != "" || info.Via != "m@local" {
-		t.Fatalf("peer 调 m：%+v %v", info, err)
+	// 别的机器来调：只用本机候选，经谁转都不行（不只是经调用方自己）。
+	for _, p := range []string{"m", "x"} {
+		if info, err := open(p, "peer"); err != nil || info.Node != "" || info.Via != "m@local" {
+			t.Fatalf("peer 调 %s：%+v %v", p, info, err)
+		}
 	}
 	for _, p := range []string{"o", "plain"} {
 		if _, err := open(p, "peer"); !errors.Is(err, ErrNoRoute) {

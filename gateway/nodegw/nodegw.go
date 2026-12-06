@@ -179,7 +179,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return s.list(cctx, sc, ten, caller)
 	}
 	sess, err := ten.Open(cctx, engine.OpenOptions{
-		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID,
+		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID, Lent: true,
 	})
 	if err != nil {
 		sc.Reject(wireErr(err))
@@ -265,27 +265,28 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 
 func (s *Server) describe(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant, req node.Request) error {
 	defer sc.Close()
-	for _, p := range ten.Profiles() {
+	for _, p := range ten.Lendable() {
 		if p.Name != req.Profile {
 			continue
 		}
-		r, _ := ten.ProfileRoute(p.Name)
-		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: r})
+		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: lentRoute})
 	}
 	sc.Reject(node.ErrUnknownProfile)
 	return node.ErrUnknownProfile
 }
 
-// list 回这张凭证能调的 profile：凭证限了范围的只列范围内的；只能经调用方自己转回去的不列（调不成）。
+// lentRoute：替别的机器调只用本机自己的模型，对调用方来说这一段就是直连厂商。
+var lentRoute = contract.Route{Security: contract.SecurityDirect}
+
+// list 回这张凭证能调的 profile：凭证限了范围的只列范围内的；只列本机自己能调的（替别人调不再转，见 engine.Tenant.Lendable）。
 func (s *Server) list(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant, c node.Caller) error {
 	defer sc.Close()
 	var out []node.Profile
-	for _, p := range ten.ProfilesFor(c.ID) {
+	for _, p := range ten.Lendable() {
 		if c.Grant != nil && !c.Grant.AllowsScope(p.Name) {
 			continue
 		}
-		r, _ := ten.ProfileRoute(p.Name)
-		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: r})
+		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: lentRoute})
 	}
 	return sc.Welcome(ctx, node.Welcome{Profiles: out})
 }

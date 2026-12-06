@@ -202,8 +202,8 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 		if !ok {
 			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q", ErrUnknownProfile, name)
 		}
-		if s := specOf(bm.model); s != nil && o.Caller != "" && s.Node == o.Caller {
-			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q goes back through the caller %s", ErrNoRoute, name, o.Caller)
+		if s := specOf(bm.model); s != nil && o.Lent && s.Node != "" {
+			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q goes through machine %s; calls from other machines only use this machine's own models", ErrNoRoute, name, s.Node)
 		}
 		p, d, err := t.prepare(ctx, name, bm, o)
 		return name, bm, p, d, err
@@ -218,14 +218,15 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 		if sec < rc.MinSecurity {
 			continue
 		}
-		if o.Caller != "" && node == o.Caller {
-			// 别的机器来调，不能再经它自己转回去：两台机器互相借同一个模型时会来回兜圈子，直到准备超时。
+		if o.Lent && node != "" {
+			// 替别的机器调只用本机自己的模型（自己的密钥、免费模型），不再转给别的机器：
+			// 路由只由发起的那台选；转出去等于替它选路、把它的内容交给它没允许过的机器，还会兜圈子。
 			continue
 		}
 		cands = append(cands, Candidate{Profile: c, Node: node, Security: sec, CandidateStats: t.stats.get(c)})
 	}
 	if len(cands) == 0 {
-		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: no candidate meets security %s without going back through the caller", ErrNoRoute, name, rc.MinSecurity)
+		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: no candidate meets security %s (calls from other machines only use this machine's own models)", ErrNoRoute, name, rc.MinSecurity)
 	}
 	var errs []error
 	for _, c := range t.e.selector.Order(name, cands) {
@@ -239,7 +240,7 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 			continue
 		}
 		if r := t.routeOf(bm.model, p); r.Security < rc.MinSecurity {
-			// 远端自己又经别人的节点转了一手，整条路线不够安全。
+			// 远端自己又经别人的节点转了一手（现在的节点替人调不再转，防的是老版本或别的实现），整条路线不够安全。
 			if p != nil {
 				p.Close()
 			}
@@ -292,29 +293,21 @@ func (t *Tenant) routeInfo(rc RouteConfig) *RouteInfo {
 	return ri
 }
 
-// ProfileRoute 报告一个 profile 会经过哪里、安全等级多少（不开会话，给远端问能力时用）。
-// 路线 profile 事先不知道会选哪个候选，按满足最低等级的候选里最弱的那个报（往保守里说）。
-func (t *Tenant) ProfileRoute(name string) (contract.Route, bool) {
+// lendable：别的机器来调时能用的部分。普通 profile 要不经别的机器；路线只留本机候选，一个都没有就不能借。
+func (t *Tenant) lendable(name string) (bool, []string) {
 	if bm, ok := t.models[name]; ok {
-		return t.routeOf(bm.model, nil), true
+		s := specOf(bm.model)
+		return s == nil || s.Node == "", nil
 	}
 	rc, ok := t.routes[name]
 	if !ok {
-		return contract.Route{}, false
+		return false, nil
 	}
-	r := contract.Route{Security: contract.SecurityDirect}
-	any := false
+	var local []string
 	for _, c := range rc.Candidates {
-		var node string
-		if s := specOf(t.models[c].model); s != nil {
-			node = s.Node
-		}
-		if sec := t.hopSecurity(node); sec >= rc.MinSecurity {
-			r.Security, any = min(r.Security, sec), true
+		if s := specOf(t.models[c].model); s == nil || s.Node == "" {
+			local = append(local, c)
 		}
 	}
-	if !any {
-		r.Security = contract.SecurityUnknown
-	}
-	return r, true
+	return len(local) > 0, local
 }

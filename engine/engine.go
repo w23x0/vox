@@ -255,27 +255,30 @@ func (t *Tenant) Profiles() []ProfileInfo {
 	return out
 }
 
-// ProfilesFor 是给一台别的机器（caller 是它的机器 ID）看的列表：去掉只能经它自己转回去的 profile，
-// 它来调也调不成（见 pick）。caller 为空时同 Profiles。
-func (t *Tenant) ProfilesFor(caller string) []ProfileInfo {
-	all := t.Profiles()
-	if caller == "" {
-		return all
-	}
-	out := all[:0]
-	for _, pi := range all {
-		if pi.Route == nil {
-			if pi.Spec == nil || pi.Spec.Node != caller {
-				out = append(out, pi)
-			}
+// Lendable 是给别的机器看的列表：替别的机器调只用本机自己的模型（见 pick），
+// 所以只列不经别的机器就能调的；路线只报本机候选，Spec 也取自本机候选。
+// 本机候选都是直连厂商，路线安全等级是 direct。
+func (t *Tenant) Lendable() []ProfileInfo {
+	var out []ProfileInfo
+	for _, pi := range t.Profiles() {
+		ok, local := t.lendable(pi.Name)
+		if !ok {
 			continue
 		}
-		for _, c := range pi.Route.Candidates {
-			if c.Node != caller {
-				out = append(out, pi)
-				break
+		if pi.Route != nil {
+			ri := &RouteInfo{MinSecurity: pi.Route.MinSecurity}
+			pi.Spec = nil
+			for _, c := range pi.Route.Candidates {
+				if slices.Contains(local, c.Profile) {
+					ri.Candidates = append(ri.Candidates, c)
+					if pi.Spec == nil {
+						pi.Spec = specOf(t.models[c.Profile].model)
+					}
+				}
 			}
+			pi.Route = ri
 		}
+		out = append(out, pi)
 	}
 	return out
 }
