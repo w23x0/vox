@@ -1,14 +1,13 @@
 package main
 
-// App 自己开内核接口：和 cmd/vox 同一套入口、同一个本机令牌，外部程序（Vencord 插件、dictate 这类）
-// 连 App 就能用 App 里配好的模型，不用另起一个 vox 进程、也不用再填一遍密钥。
+// App 自己开内核接口：和 cmd/vox 同一套入口（gateway/entry）、同一个本机令牌，外部程序（Vencord 插件、dictate 这类）
+// 连 App 就能用 App 里配好的模型，不用另起一个 vox 进程、也不用再填一遍密钥。默认开着、只听 127.0.0.1。
 //
-// 默认开着、只听 127.0.0.1：别的机器连不进来。白名单这一期只做界面和存储，
-// 真正按机器身份放行要等内核的节点入口（gateway/nodegw，跨机器调模型那一项）合进来后接到它的准入检查上。
+// 别的机器借用本机的模型走另一个入口：节点入口（app/nodeentry），单独的端口、默认关，
+// 只放行名单里的机器，且对方要出示本机签给它的凭证。本机令牌不会因此暴露到网络上。
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,17 +16,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/w23x0/Vox/app/nodeentry"
+	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
-	"github.com/w23x0/Vox/gateway/compatgw"
-	"github.com/w23x0/Vox/gateway/httpgw"
-	"github.com/w23x0/Vox/gateway/rtcgw"
-	"github.com/w23x0/Vox/gateway/wsgw"
+	"github.com/w23x0/Vox/gateway/entry"
 	"github.com/w23x0/Vox/stream"
 )
 
@@ -35,31 +32,23 @@ import (
 // 两个同时开时后开的那个会因端口被占而起不来，界面上会提示。
 const apiAddr = "127.0.0.1:8080"
 
-// Machine 是白名单里的一台机器。ID 是对方的机器身份（stream.Identity.ID()，Ed25519 公钥）。
-type Machine struct {
-	ID    string    `json:"id"`
-	Name  string    `json:"name"`
-	Added time.Time `json:"added"`
-}
-
 // apiFile 是接口设置在磁盘上的样子（$XDG_CONFIG_HOME/vox/app-api.json，权限 0600）。
-// 存后端而不是前端 localStorage：白名单决定谁能用你的模型额度，不该放在网页存储里。
+// 存后端而不是前端 localStorage：名单决定谁能用你的模型额度，不该放在网页存储里。
+// 节点入口的设置（开关、端口、名单和签出的凭证）平铺在同一个文件里，老文件的 allow 字段照样能读。
 type apiFile struct {
-	Disabled bool      `json:"disabled,omitempty"` // 默认开，所以存「关」
-	Allow    []Machine `json:"allow,omitempty"`
+	Disabled bool `json:"disabled,omitempty"` // 本机接口默认开，所以存「关」
+	nodeentry.Settings
 }
 
-// APIStatus 是给「接口」设置页看的状态。令牌本身不给前端：复制令牌由后端直接写剪贴板。
+// APIStatus 是给「接口」设置页看的状态。令牌和凭证本身不给前端：复制由后端直接写剪贴板。
 type APIStatus struct {
-	Enabled   bool      `json:"enabled"`
-	Listening bool      `json:"listening"`
-	Addr      string    `json:"addr"`
-	TokenFile string    `json:"tokenFile"`
-	Error     string    `json:"error,omitempty"` // 开不起来的原因（端口被占等）
-	MachineID string    `json:"machineId"`       // 本机的机器身份，给别的机器加白名单用
-	Allow     []Machine `json:"allow"`
-	// Enforced 表示白名单是否已经真正生效。现在总是 false：只有本机能连，名单先存着。
-	Enforced bool `json:"enforced"`
+	Enabled   bool             `json:"enabled"`
+	Listening bool             `json:"listening"`
+	Addr      string           `json:"addr"`
+	TokenFile string           `json:"tokenFile"`
+	Error     string           `json:"error,omitempty"` // 开不起来的原因（端口被占等）
+	MachineID string           `json:"machineId"`       // 本机的机器身份，给别的机器加名单用
+	Node      nodeentry.Status `json:"node"`            // 节点入口：别的机器连进来借本机的模型
 }
 
 type apiState struct {
@@ -71,6 +60,8 @@ type apiState struct {
 	token     string
 	tokenFile string
 	machineID string
+	// node 是节点入口；启动时就建好（机器身份读不到时它报不可用），之后不换，读它不用拿 mu。
+	node *nodeentry.Host
 }
 
 func apiConfigPath() (string, error) {
@@ -111,33 +102,68 @@ func saveAPIFile(path string, f apiFile) error {
 	return os.Rename(tmp, path)
 }
 
-// startAPI 在启动时读设置、准备令牌和机器身份，默认把接口开起来。任何一步失败都只记在状态里，不影响 App 其余部分。
+// startAPI 在启动时读设置、准备令牌和机器身份，默认把本机接口开起来；节点入口按存的设置开。
+// 任何一步失败都只记在状态里，不影响 App 其余部分。
 func (s *VoxService) startAPI() {
 	a := &s.api
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if p, err := apiConfigPath(); err != nil {
-		a.err = err.Error()
-		return
-	} else {
-		a.path = p
-	}
-	cfg, err := loadAPIFile(a.path)
-	if err != nil {
-		a.err = err.Error()
-		return
-	}
-	a.cfg = cfg
+	var id *stream.Identity
+	var revocations string
 	if p, err := stream.DefaultIdentityPath(); err == nil {
-		if id, err := stream.LoadOrCreateIdentity(p); err == nil {
+		if id, err = stream.LoadOrCreateIdentity(p); err == nil {
 			a.machineID = id.ID()
+			// 和 vox 命令行用同一个撤销名单（vox token revoke 写的那个）：同一个机器身份签出的凭证，在哪边撤销都算。
+			revocations = filepath.Join(filepath.Dir(p), "revoked")
 		} else {
 			log.Printf("机器身份：%v", err)
 		}
 	}
-	if !a.cfg.Disabled {
+	p, err := apiConfigPath()
+	if err == nil {
+		a.path = p
+		a.cfg, err = loadAPIFile(p)
+	}
+	if err != nil {
+		a.err = err.Error()
+		a.path = "" // 设置读不出来时不写，免得把用户的文件覆盖成空的
+	}
+	a.node = nodeentry.New(nodeentry.Options{
+		Identity:    id,
+		Revocations: revocations,
+		Tenant:      s.currentTenant,
+		Settings:    a.cfg.Settings,
+		Save:        a.saveNode,
+	})
+	if err == nil && !a.cfg.Disabled {
 		a.listenLocked(s)
 	}
+}
+
+// currentTenant 给节点入口用：每次调用现取，换密钥重建租户后用新的。
+func (s *VoxService) currentTenant() (*engine.Tenant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tenant == nil {
+		return nil, errors.New("主人还没在 App 里填任何厂商的密钥")
+	}
+	return s.tenant, nil
+}
+
+// saveNode 把节点入口的设置并进设置文件。由 nodeentry 在改设置时调用（它持有自己的锁，这里只拿 a.mu）。
+func (a *apiState) saveNode(ns nodeentry.Settings) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.path == "" {
+		return errors.New("接口设置不可用：" + a.err)
+	}
+	next := a.cfg
+	next.Settings = ns
+	if err := saveAPIFile(a.path, next); err != nil {
+		return err
+	}
+	a.cfg = next
+	return nil
 }
 
 // listenLocked 开接口。调用方持有 a.mu。
@@ -195,41 +221,20 @@ func (a *apiState) closeLocked() {
 	a.srv = nil
 }
 
-// apiHandler 组装入口，和 cmd/vox 里的一样（那边改了入口这里要跟着改，见 ROADMAP 已知问题）。
+// apiHandler 组装本机接口：和 cmd/vox 同一套（gateway/entry）。
 // 所有请求都落在 App 的租户 "local" 上：换密钥会重建这个租户，按 ID 每次现查，所以总是用最新的。
 func apiHandler(s *VoxService, token string) (http.Handler, error) {
-	resolve := gateway.HeaderResolver(s.eng, tenantID)
-	rtc, err := rtcgw.New(resolve, rtcgw.Config{})
-	if err != nil {
-		return nil, err
-	}
-	origins := gateway.DefaultOrigins
-	compat := compatgw.New(resolve, origins)
-	mux := http.NewServeMux()
-	mux.Handle("/", httpgw.New(resolve))
-	for _, p := range compatgw.Paths {
-		mux.Handle(p, compat)
-	}
-	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins))
-	mux.Handle("POST /v1/rtc/offer", rtc)
-	return gateway.Guard(mux, gateway.GuardConfig{
-		Token:   token,
-		Origins: origins,
-		Public:  func(r *http.Request) bool { return r.URL.Path == "/healthz" },
-		Deny: func(w http.ResponseWriter, r *http.Request, code int, msg string) {
-			if compatgw.Owns(r.URL.Path) {
-				compatgw.Deny(w, r, code, msg)
-				return
-			}
-			gateway.DenyJSON(w, r, code, msg)
-		},
-	}), nil
+	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token})
 }
 
 func (s *VoxService) closeAPI() {
 	s.api.mu.Lock()
-	defer s.api.mu.Unlock()
 	s.api.closeLocked()
+	n := s.api.node
+	s.api.mu.Unlock()
+	if n != nil {
+		n.Close()
+	}
 }
 
 func (a *apiState) statusLocked() APIStatus {
@@ -240,29 +245,33 @@ func (a *apiState) statusLocked() APIStatus {
 		TokenFile: a.tokenFile,
 		Error:     a.err,
 		MachineID: a.machineID,
-		Allow:     slices.Clone(a.cfg.Allow),
 	}
 }
 
 // APIStatus 返回接口状态。
 func (s *VoxService) APIStatus() APIStatus {
 	s.api.mu.Lock()
-	defer s.api.mu.Unlock()
-	return s.api.statusLocked()
+	st := s.api.statusLocked()
+	s.api.mu.Unlock()
+	if s.api.node != nil {
+		st.Node = s.api.node.Status()
+	}
+	return st
 }
 
 // SetAPIEnabled 打开或关闭接口，并记住选择。
 func (s *VoxService) SetAPIEnabled(on bool) (APIStatus, error) {
 	a := &s.api
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.path == "" {
-		return a.statusLocked(), errors.New("接口设置不可用：" + a.err)
+		a.mu.Unlock()
+		return s.APIStatus(), errors.New("接口设置不可用：" + a.err)
 	}
 	next := a.cfg
 	next.Disabled = !on
 	if err := saveAPIFile(a.path, next); err != nil {
-		return a.statusLocked(), fmt.Errorf("保存接口设置失败：%w", err)
+		a.mu.Unlock()
+		return s.APIStatus(), fmt.Errorf("保存接口设置失败：%w", err)
 	}
 	a.cfg = next
 	a.closeLocked()
@@ -270,7 +279,8 @@ func (s *VoxService) SetAPIEnabled(on bool) (APIStatus, error) {
 	if on {
 		a.listenLocked(s)
 	}
-	return a.statusLocked(), nil
+	a.mu.Unlock()
+	return s.APIStatus(), nil
 }
 
 // CopyAPIToken 把本机令牌写进剪贴板。令牌不经过前端。
@@ -293,58 +303,61 @@ func (s *VoxService) CopyAPIToken() error {
 	return nil
 }
 
-// AddAllowedMachine 把一台机器加进白名单。id 是对方「接口」页上显示的机器身份。
+// nodeCall 把节点入口的操作结果包成整页状态。
+func (s *VoxService) nodeCall(f func(*nodeentry.Host) (nodeentry.Status, error)) (APIStatus, error) {
+	if s.api.node == nil {
+		return s.APIStatus(), errors.New("节点入口还没准备好")
+	}
+	_, err := f(s.api.node)
+	return s.APIStatus(), err
+}
+
+// SetNodeOpen 打开或关闭节点入口（别的机器连进来借本机模型的入口）。关闭时进行中的会话一并断开。
+func (s *VoxService) SetNodeOpen(on bool) (APIStatus, error) {
+	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.SetOpen(on) })
+}
+
+// SetNodePort 换节点入口的端口。
+func (s *VoxService) SetNodePort(port int) (APIStatus, error) {
+	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.SetPort(port) })
+}
+
+// AddAllowedMachine 把一台机器加进名单，并给它签一张只有它能用的凭证（用 CopyMachineToken 复制给对方）。
+// id 是对方「接口」页上显示的机器身份。
 func (s *VoxService) AddAllowedMachine(id, name string) (APIStatus, error) {
 	id, name = strings.TrimSpace(id), strings.TrimSpace(name)
-	if err := checkMachineID(id); err != nil {
-		return s.APIStatus(), err
-	}
-	if name == "" {
-		return s.APIStatus(), errors.New("请给这台机器起个名字，方便以后认出来")
-	}
-	return s.editAllow(func(list []Machine) ([]Machine, error) {
-		if id == s.api.machineID {
-			return nil, errors.New("这是本机的身份，本机本来就能连")
-		}
-		if slices.ContainsFunc(list, func(m Machine) bool { return m.ID == id }) {
-			return nil, errors.New("这台机器已经在名单里了")
-		}
-		return append(list, Machine{ID: id, Name: name, Added: time.Now()}), nil
-	})
+	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.Add(id, name) })
 }
 
-// RemoveAllowedMachine 从白名单里删掉一台机器。
+// RemoveAllowedMachine 把一台机器移出名单：撤销签给它的凭证，并断开它正在进行的会话。
 func (s *VoxService) RemoveAllowedMachine(id string) (APIStatus, error) {
-	return s.editAllow(func(list []Machine) ([]Machine, error) {
-		return slices.DeleteFunc(list, func(m Machine) bool { return m.ID == id }), nil
-	})
+	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.Remove(id) })
 }
 
-func (s *VoxService) editAllow(f func([]Machine) ([]Machine, error)) (APIStatus, error) {
-	a := &s.api
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.path == "" {
-		return a.statusLocked(), errors.New("接口设置不可用：" + a.err)
+// RenewMachineToken 给名单里的一台机器重新签凭证，旧的作废。
+func (s *VoxService) RenewMachineToken(id string) (APIStatus, error) {
+	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.Renew(id) })
+}
+
+// CopyMachineToken 把签给某台机器的凭证写进剪贴板，主人再发给对方。凭证不经过前端。
+func (s *VoxService) CopyMachineToken(id string) error {
+	if s.api.node == nil {
+		return errors.New("节点入口还没准备好")
 	}
-	list, err := f(slices.Clone(a.cfg.Allow))
+	tok, err := s.api.node.Token(id)
 	if err != nil {
-		return a.statusLocked(), err
+		return err
 	}
-	next := a.cfg
-	next.Allow = list
-	if err := saveAPIFile(a.path, next); err != nil {
-		return a.statusLocked(), fmt.Errorf("保存白名单失败：%w", err)
-	}
-	a.cfg = next
-	return a.statusLocked(), nil
-}
-
-// checkMachineID 检查机器身份的格式：Ed25519 公钥（32 字节）的 base64url，无填充，和 stream.Identity.ID() 一致。
-func checkMachineID(id string) error {
-	b, err := base64.RawURLEncoding.DecodeString(id)
-	if err != nil || len(b) != 32 {
-		return errors.New("机器身份格式不对：应是对方「接口」页上显示的那一串（43 个字符）")
+	if !s.app.Clipboard.SetText(tok) {
+		return errors.New("写入剪贴板失败")
 	}
 	return nil
+}
+
+// machineName 给面板显示路线用：名单里起过名字的机器显示名字，否则返回空（面板显示身份前几位）。
+func (s *VoxService) machineName(id string) string {
+	if s.api.node == nil {
+		return ""
+	}
+	return s.api.node.Name(id)
 }

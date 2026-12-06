@@ -63,7 +63,7 @@ type Status struct {
 
 // Route 告诉用户模型是谁在调，来自内核会话信息（engine.SessionInfo 的 Node / Security）。
 type Route struct {
-	Machine string `json:"machine"` // 调模型的机器："本机"，或对方的机器身份（界面再换成名单里的名字）
+	Machine string `json:"machine"` // 调模型的机器："本机"，或名单里给对方起的名字；没起过名字时为空，界面显示 Node 的前几位
 	Node    string `json:"node,omitempty"`
 	// Security 是整条路线的安全等级（direct / own / other / unknown），Path 是它给人看的说法。
 	Security contract.Security `json:"security"`
@@ -73,10 +73,14 @@ type Route struct {
 }
 
 // routeOf 把内核的会话信息翻成给人看的路线。m 是选中的模型，提供厂商和模型的显示名。
-func routeOf(info engine.SessionInfo, m Model) *Route {
+// name 把机器身份换成用户在名单里起的名字（可为 nil；返回空 = 没起过名字，界面显示身份的前几位）。
+func routeOf(info engine.SessionInfo, m Model, name func(string) string) *Route {
 	r := &Route{Machine: "本机", Node: info.Node, Security: info.Security, Vendor: m.VendorName, Model: m.Title}
 	if info.Node != "" {
-		r.Machine = info.Node
+		r.Machine = ""
+		if name != nil {
+			r.Machine = name(info.Node)
+		}
 	}
 	switch info.Security {
 	case contract.SecurityDirect:
@@ -101,6 +105,8 @@ type Caption struct {
 type Callbacks struct {
 	Status  func(Status)
 	Caption func(Caption)
+	// MachineName 把机器身份换成名单里起的名字，用来显示是哪台机器调的模型；可为 nil。
+	MachineName func(id string) string
 }
 
 // Pipeline 是一条运行中的流水线。
@@ -342,7 +348,7 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 		return false, err
 	}
 	defer sess.Cancel()
-	p.route = routeOf(sess.Info(), p.model) // 重连可能换路线（内核按延迟和安全等级重新选），每次都更新
+	p.route = routeOf(sess.Info(), p.model, p.cb.MachineName) // 重连可能换路线（内核按延迟和安全等级重新选），每次都更新
 	// 先订阅再 Start，保证不漏掉第一帧。音频按 Realtime（跟不上就丢旧的），字幕/控制按 Reliable。
 	audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)
 	textSub := sess.Subscribe(queue.Reliable, 1024, contract.KindText, contract.KindControl)

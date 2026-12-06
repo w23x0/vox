@@ -322,6 +322,7 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 			s.feedVRChat(c)
 			s.app.Event.Emit(eventCaption, c)
 		},
+		MachineName: s.machineName,
 	})
 	if errors.Is(err, audio.ErrDisconnected) { // 刚好在检查之后断开
 		return errNoAudio(err)

@@ -55,3 +55,22 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 ## 租户
 
 令牌只回答「能不能用这个实例」，不决定租户。租户由 `X-Vox-Tenant` 头选，缺省是 `-tenant`（默认 `local`）；指向不存在的租户回 401。多租户配置见 [README.md](README.md#配置)。每个租户各自的令牌等做中继时再说。
+
+## 别的机器：机器身份 + 凭证
+
+别的 Vox 节点调本机的模型走节点入口 `/v1/node`，不用本机令牌（令牌只给本机程序），鉴权在节点协议里：对方出示本机签给它的调用凭证，并证明自己就是凭证绑定的那台机器。凭证过期、被撤销、绑定的不是它都会被拒；撤销对进行中的会话也生效（一秒内断开）。机器身份和凭证的格式见 `stream` 包，节点协议见 `node` 包。
+
+- **内核命令行**：`vox -node` 开 `/v1/node`（和其余入口同一个端口），持本机签的凭证就能调。签发 / 撤销：`vox token issue -holder <对方 vox id> …`、`vox token revoke <凭证>`。
+- **桌面 App**：「接口」页的「让别的电脑借用」。节点入口是单独的端口（默认 8787，所有地址），默认关；本机接口照旧只听 127.0.0.1。放行要同时满足：凭证有效，且对方的机器身份**此刻**在名单里。把对方的机器身份加进名单时 App 签一张只有那台机器能用的凭证（90 天，「复制凭证」发给对方）；移出名单 = 撤销凭证 + 立即断开它的会话。App 和 `vox` 命令行共用机器身份（`~/.config/vox/identity`）和撤销名单（同目录的 `revoked`），在哪边撤销都算。
+
+对方用 `node` driver 把你当上游（目前要用 `vox` 命令行配置；App 里还不能配「经别的机器」）：
+
+```json
+{"tenants":[{"id":"local","profiles":{
+  "borrowed":{"driver":"node","config":{
+    "url":"ws://192.168.1.20:8787/v1/node",
+    "token":"vt1.…",
+    "profile":"dashscope/livetranslate"}}}}]}
+```
+
+`url` 是「接口」页列出的地址之一，`token` 是复制来的凭证，`profile` 是 App「模型」页里的模型名。直连是明文 WebSocket，没有通道绑定，跨不可信网络时防不了中间人。

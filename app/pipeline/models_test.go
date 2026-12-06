@@ -68,12 +68,23 @@ func TestModelsAndPick(t *testing.T) {
 // 路线来自内核的会话信息：本机直连、经自己的机器、经别人的节点要说清楚。
 func TestRouteOf(t *testing.T) {
 	m := Model{VendorName: "阿里云百炼", Title: "实时翻译"}
-	r := routeOf(engine.SessionInfo{Security: contract.SecurityDirect}, m)
+	names := func(id string) string {
+		if id == "abc" {
+			return "小王的笔记本"
+		}
+		return ""
+	}
+	r := routeOf(engine.SessionInfo{Security: contract.SecurityDirect}, m, names)
 	if r.Machine != "本机" || r.Path != "直连" || r.Vendor != "阿里云百炼" {
 		t.Fatalf("本机直连：%+v", r)
 	}
-	r = routeOf(engine.SessionInfo{Node: "abc", Security: contract.SecurityOther}, m)
-	if r.Machine != "abc" || !strings.Contains(r.Path, "别人") {
+	r = routeOf(engine.SessionInfo{Node: "abc", Security: contract.SecurityOther}, m, names)
+	if r.Machine != "小王的笔记本" || r.Node != "abc" || !strings.Contains(r.Path, "别人") {
 		t.Fatalf("经别人的节点：%+v", r)
+	}
+	// 名单里没有的机器：不编名字，界面显示身份前几位。
+	r = routeOf(engine.SessionInfo{Node: "xyz", Security: contract.SecurityOwn}, m, names)
+	if r.Machine != "" || r.Node != "xyz" {
+		t.Fatalf("没起名字的机器：%+v", r)
 	}
 }
