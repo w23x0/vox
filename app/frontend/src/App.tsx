@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { RefreshCw, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AudioStatus, KeyStatus, Options, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
+import type { AudioStatus, HotkeyStatus, KeyStatus, Options, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
 import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Caption, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Choice } from "@/components/choice";
 import OverlaySettings from "./OverlaySettings";
 import VRChatSettings from "./VRChatSettings";
+import HotkeySettings from "./HotkeySettings";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -58,6 +59,7 @@ type Settings = {
   mic: string;
   overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
   vrchat?: VRChatConfig; // 同上；从没存过时取 Go 的默认设置
+  hotkeys?: boolean; // 用户启用过全局热键：启动时自动重新绑定（桌面记得按键，一般不再弹框）
 };
 const defaults: Settings = {
   listenSrc: "auto",
@@ -104,6 +106,7 @@ export default function App() {
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
   const overlay = useOverlay(settings.overlay, (o) => update({ overlay: o }));
   const vrchat = useVRChat(settings.vrchat, (v) => update({ vrchat: v }));
+  const hotkeys = useHotkeys(!!settings.hotkeys, (on) => update({ hotkeys: on }));
 
   useEffect(() => {
     VoxService.Options().then(setOptions);
@@ -141,6 +144,7 @@ export default function App() {
           <TabsTrigger value="translate">翻译</TabsTrigger>
           <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
           <TabsTrigger value="vrchat">VRChat</TabsTrigger>
+          <TabsTrigger value="hotkeys">热键</TabsTrigger>
         </TabsList>
         <TabsContent value="translate" className="grid min-h-0 grid-cols-2 gap-3">
           <Panel
@@ -182,6 +186,9 @@ export default function App() {
         <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
           <VRChatSettings {...vrchat} />
         </TabsContent>
+        <TabsContent value="hotkeys" className="min-h-0 overflow-y-auto">
+          <HotkeySettings {...hotkeys} />
+        </TabsContent>
       </Tabs>
     </div>
   );
@@ -214,7 +221,68 @@ function useOverlay(saved: SavedOverlay, onSaved: (c: SavedOverlay) => void) {
     onSaved(next);
     push(next);
   };
+
+  // 全局热键「显示 / 隐藏悬浮字幕」：等同于在设置页拨开关。
+  const latest = useRef({ cfg, support, change });
+  latest.current = { cfg, support, change };
+  useEffect(
+    () =>
+      onHotkey("toggle-overlay", () => {
+        const { cfg, support, change } = latest.current;
+        if (cfg && support?.supported) change({ ...cfg, enabled: !cfg.enabled });
+      }),
+    [],
+  );
   return { support, cfg, error, change };
+}
+
+// onHotkey 订阅一个全局热键动作的按下，返回取消订阅函数。
+function onHotkey(action: string, fn: () => void) {
+  return Events.On(AppEvents.Hotkey, (ev) => {
+    if (ev.data.action === action && ev.data.pressed) fn();
+  });
+}
+
+// 全局热键：上次启用过就在启动时自动重新绑定。绑定要等桌面对话框，期间 busy。
+function useHotkeys(saved: boolean, onSaved: (on: boolean) => void) {
+  const [status, setStatus] = useState<HotkeyStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const enable = () => {
+    setError("");
+    setBusy(true);
+    VoxService.EnableHotkeys()
+      .then((st) => {
+        setStatus(st);
+        onSaved(true);
+      })
+      .catch((e) => {
+        setError(errMsg(e));
+        onSaved(false);
+      })
+      .finally(() => setBusy(false));
+  };
+
+  useEffect(() => {
+    const off = Events.On(AppEvents.Hotkeys, (ev) => setStatus(ev.data));
+    VoxService.HotkeyStatus().then((st) => {
+      setStatus(st);
+      if (saved && st.supported && !st.enabled) enable();
+    });
+    return off;
+  }, []);
+
+  const disable = () => {
+    setError("");
+    VoxService.DisableHotkeys().then(setStatus);
+    onSaved(false);
+  };
+  const configure = () => {
+    setError("");
+    VoxService.ConfigureHotkeys().catch((e) => setError(errMsg(e)));
+  };
+  return { status, busy, error, enable, disable, configure };
 }
 
 // VRChat 聊天框输出：和悬浮字幕一样，启动时就把保存的设置推给 Go，之后每改一项推一次并保存。
@@ -376,6 +444,21 @@ function Panel(p: PanelProps) {
       target: p.dst,
     }).catch((e) => setError(errMsg(e)));
   };
+
+  // 全局热键「开始 / 停止」：和点按钮完全一样，缺条件时把原因显示在面板里。
+  const latest = useRef({ active, start, p });
+  latest.current = { active, start, p };
+  useEffect(
+    () =>
+      onHotkey(`toggle-${p.kind}`, () => {
+        const { active, start, p } = latest.current;
+        if (active) VoxService.Stop(p.kind);
+        else if (!p.keyReady) setError("请先填写阿里云百炼 API Key");
+        else if (p.kind === Kind.Listen && !p.device) setError("请先选择要抓的程序");
+        else start();
+      }),
+    [p.kind],
+  );
 
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {

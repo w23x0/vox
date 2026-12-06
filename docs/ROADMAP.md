@@ -114,7 +114,12 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
    - 两家的实时翻译都只给追加的文本片段、不给句子边界，driver 按句末标点 + 1.5 秒静默分句（`drivers/internal/caption`）；效果要在观看平台上看一次。
    - OpenAI 实时翻译上游不报用量（目录按输入音频秒数计价），计费钩子会得到 `ErrNoUsage`；开了原文转写的实时对话，转写模型那份用量也没计。
    - 协议跟进：重录 `drivers/testdata/sdk_capture.py`（openai-python / google-genai 升级后），`go test` 会指出我们和新 SDK 的差异。
-9. **全局热键**（Wayland 下走 xdg-desktop-portal GlobalShortcuts）。
+9. **全局热键**（分支 `t3/global-shortcuts-portal`，待合并）：走 xdg-desktop-portal 的 GlobalShortcuts（纯 Go D-Bus，`app/shortcuts`），设置页新增「热键」页。
+   - 动作：开始 / 停止「听进来」、开始 / 停止「说出去」（虚拟麦克风输出）、显示 / 隐藏悬浮字幕。按下时主窗口调和按钮同一套处理函数。不预设按键，第一次启用时桌面弹框让用户选；之后每次启动静默重新绑定（桌面记得按键，不再弹框）。portal 版本 ≥ 2 时设置页可点「更改按键」（ConfigureShortcuts），否则提示去系统设置改。
+   - 降级：没有 session bus、没有 portal、portal 不带 GlobalShortcuts、非 Linux 时，设置页显示「当前桌面不支持全局热键」，启动不受影响。
+   - portal 只认有同名 `.desktop` 文件的 app id，发行 tar 包没有：用户点「启用」时若系统里没有，就写一个 `~/.local/share/applications/io.github.w23x0.vox.desktop`（带 `X-Vox-Generated` 标记，只改自己写的），启动器里会因此出现 Vox。
+   - 验证：协议层用私有 dbus-daemon + 假 portal（`go test`）；真 KDE 在 bwrap 隔离的无头 KWin + xdg-desktop-portal-kde 里跑（`app/shortcuts/sandbox_kde.sh`）：app id 注册、建会话、绑定、记住按键后再绑不弹框、ListShortcuts、ConfigureShortcuts 调用、ShortcutsChanged、模拟触发收到 Activated。绕过了两步：选键对话框无人能点，改用 kglobalaccel 的 `setForeignShortcut` 直接写入按键；按键用 kglobalaccel 的 `invokeShortcut` 模拟（只发按下，Deactivated 没测到）。
+   - 待做：GNOME portal 没测（用户决定不测）；整个 App 没在沙盒里跑过热键链路（Go 事件 → 前端 → 开始/停止），只测了各段；用户在真 KDE 上点一次「启用」看对话框；按住说话暂不做（流水线没有「保持连接但静音」的能力，靠开始 / 停止会丢掉连接期间的话）；对话框没传父窗口和激活令牌，Wayland 上可能弹在后面；发行包应自带 `.desktop` 和图标。
 10. **MCP 控制**。
 11. **Windows 平台**：音频采集、虚拟麦克风、悬浮窗都要另做一套。Discord 语音依赖它。
     - **暂缓（用户 2026-12-06 定）**：手上没有 Windows，本地虚拟机太重不用。等有 Windows 机器接进 T3 Code（Linked environments）后，通过它做验证再开工。
