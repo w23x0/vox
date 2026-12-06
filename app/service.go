@@ -44,6 +44,7 @@ type VoxService struct {
 	running   map[pipeline.Kind]*pipeline.Pipeline
 
 	ov  overlayState // 悬浮字幕窗（overlay.go）
+	hk  hotkeyState  // 全局热键（hotkeys.go）
 	vrc vrchatState  // VRChat 聊天框输出（vrchat.go）
 
 	rec *captionfeed.Recorder // 命令行 -record：录字幕快照（开发用），nil = 不录
@@ -54,6 +55,7 @@ type VoxService struct {
 // 音频服务（PipeWire / PulseAudio）连不上不算启动失败：窗口照常出来，界面提示「音频服务不可用」，
 // audio 层在后台一直重连，连上后通过 audio 事件告诉界面。
 func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	s.startHotkeys() // 后台探测 portal，不支持也不影响启动
 	s.sys = audio.OpenBackground()
 	if err := s.sys.Status(); err != nil {
 		log.Printf("音频服务暂不可用，后台继续重连：%v", err)
@@ -81,6 +83,7 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 // ServiceShutdown 在退出时调用（关窗口、Ctrl+C、SIGTERM 都会走到）：停流水线、关内核、卸载虚拟麦克风。
 func (s *VoxService) ServiceShutdown() error {
 	defer s.closeVRChat() // 关掉亮着的 typing 指示
+	defer s.closeHotkeys()
 	if s.rec != nil {
 		defer func() {
 			if err := s.rec.Close(); err != nil {
