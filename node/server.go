@@ -21,6 +21,8 @@ type AcceptOptions struct {
 	Revoked func(stream.TokenID) bool
 	// Now 给测试注入时间；nil 用 time.Now。
 	Now func() time.Time
+	// Skew 是验凭证时允许的时钟偏差；0 用 stream.DefaultSkew。到期断开也按同一个值（见 ServerConn.Expires）。
+	Skew time.Duration
 }
 
 // Caller 是验证通过的调用方。
@@ -44,6 +46,9 @@ type ServerConn struct {
 	trans  []byte // 服务端要签的握手内容
 	buf    []byte
 	timing bool // 调用方要 msgTiming
+	skew   time.Duration
+
+	redeliver func([]contract.Delegation) // 收到 redeliver 时调用，见 OnRedeliver
 }
 
 // Accept 在 conn 上做握手：发挑战、收 hello、验凭证和身份。失败时已把原因发给对方并关闭 conn。
@@ -140,7 +145,11 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		return nil, err
 	}
 	// 先验签名链和权限，再验身份证明：凭证不对的请求不值得做后面的事。
-	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: now(), Revoked: o.Revoked})
+	skew := o.Skew
+	if skew == 0 {
+		skew = stream.DefaultSkew
+	}
+	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: now(), Revoked: o.Revoked, Skew: skew})
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +185,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		caller.Origin = origin
 	}
 	return &ServerConn{
-		conn: conn, req: req, addr: addr, id: o.Identity, timing: h.Timing && h.Op == OpCall,
+		conn: conn, req: req, addr: addr, id: o.Identity, timing: h.Timing && h.Op == OpCall, skew: skew,
 		caller: caller,
 		trans:  transcript(roleNode, challenge, h.Nonce, binding),
 	}, nil
@@ -188,9 +197,17 @@ func (s *ServerConn) Request() Request { return s.req }
 // Caller 返回验证过的调用方。
 func (s *ServerConn) Caller() Caller { return s.caller }
 
+// Expires 是这条调用该断开的时间：凭证到期再加上验证时容忍的时钟偏差（否则「刚过期、还在容忍范围内」的凭证
+// 会握手成功、立刻又被断开）。
+func (s *ServerConn) Expires() time.Time { return s.caller.Grant.NotAfter.Add(s.skew) }
+
+// OnRedeliver 设置收到 redeliver（调用进行中换委托）时的处理，在 Recv 里同步调用。要在 Welcome 里报 Renews 才会收到；
+// 没设时收到 redeliver 照样忽略，不断开调用。
+func (s *ServerConn) OnRedeliver(fn func([]contract.Delegation)) { s.redeliver = fn }
+
 // Welcome 接受请求。NotAfter 和签名由这里填。
 func (s *ServerConn) Welcome(ctx context.Context, w Welcome) error {
-	w.NotAfter = s.caller.Grant.NotAfter.Add(stream.DefaultSkew).Unix()
+	w.NotAfter = s.Expires().Unix()
 	w.Proof = stream.HolderProof(s.id, s.addr, s.trans)
 	return sendJSON(ctx, s.conn, msgWelcome, w)
 }
@@ -222,6 +239,15 @@ func (s *ServerConn) Recv(ctx context.Context) (f contract.Frame, end bool, err 
 			return f, false, nil
 		case msgEnd:
 			return contract.Frame{}, true, nil
+		case msgRedeliver:
+			// 只在带了收字方的调用里有意义；格式不对、人数超限的忽略，不为续期失败断掉整个调用。
+			var m redeliverMsg
+			if s.req.Op != OpCall || len(s.req.Deliver) == 0 || decodeJSON(msg[1:], &m) != nil || len(m.Deliver) > MaxDeliver {
+				continue
+			}
+			if s.redeliver != nil {
+				s.redeliver(m.Deliver)
+			}
 		default:
 			return contract.Frame{}, false, fmt.Errorf("%w：调用方发来未知消息 %d", ErrBadRequest, msg[0])
 		}

@@ -56,6 +56,10 @@ type Server struct {
 	RTC streamrtc.Config
 	// PeerIdle 是那些点对点链路闲置多久关掉；0 用 PeerIdle 常量。
 	PeerIdle time.Duration
+	// Limiter 限每台调用方的连接数、替它连收字方的个数和速度（见 limit.go）。nil 不限；cmd/vox 和 App 用 DefaultLimits。
+	Limiter *Limiter
+	// Skew 是验凭证时允许的时钟偏差，到期断开按同一个值；0 用 stream.DefaultSkew。
+	Skew time.Duration
 
 	mu    sync.Mutex
 	calls map[*activeCall]struct{}
@@ -152,7 +156,7 @@ func (s *Server) Active() []ActiveCall {
 
 // Serve 处理一条连接（一次调用或一次能力查询），返回时连接已关闭。
 func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
-	sc, err := node.Accept(ctx, conn, node.AcceptOptions{Identity: s.Identity, Revoked: s.Revoked})
+	sc, err := node.Accept(ctx, conn, node.AcceptOptions{Identity: s.Identity, Revoked: s.Revoked, Skew: s.Skew})
 	if err != nil {
 		return err
 	}
@@ -178,7 +182,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	// 加上和验证时一样的时钟偏差容忍，否则「刚过期、还在容忍范围内」的凭证会握手成功、会话却立刻被掐掉。
 	pctx, cut := context.WithCancelCause(ctx)
 	defer cut(nil)
-	cctx, cancel := context.WithDeadline(pctx, caller.Grant.NotAfter.Add(stream.DefaultSkew))
+	cctx, cancel := context.WithDeadline(pctx, sc.Expires())
 	defer cancel()
 	live := &activeCall{caller: caller, req: req, cut: cut}
 	s.track(live)
@@ -188,6 +192,18 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		sc.Reject(err)
 		return err
 	}
+	// 限频、限连接数：按出示凭证的那台算（中继替 A 推字时算中继，A 让本机替它去连收字方时算 A）。
+	release, err := s.Limiter.begin(caller.ID, s.outbound(req))
+	if err != nil {
+		sc.Reject(err)
+		return err
+	}
+	handedOff := false // 调用开始推字之后，连接数等推字也结束再还
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	if req.Op == node.OpPing {
 		// 量往返不碰租户里的任何东西，Welcome 之后只回 pong。凭证和 Admit 照样过了上面那关。
 		// 带了收字方时先量本机到它们的往返，放在 welcome 里（发起方按整段延迟选由谁调）。
@@ -223,7 +239,13 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	audio := sess.Subscribe(queue.Realtime, audioBuf, contract.KindAudio)
 	other := sess.Subscribe(queue.Reliable, otherBuf, contract.KindText, contract.KindImage, contract.KindControl)
 	info := sess.Info()
-	w := node.Welcome{Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security}, Delivering: len(recv) > 0}
+	w := node.Welcome{
+		Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security},
+		Delivering: len(recv) > 0, Renews: len(recv) > 0,
+	}
+	if len(recv) > 0 {
+		sc.OnRedeliver(func(ds []contract.Delegation) { s.redeliver(caller, recv, ds) })
+	}
 	if spec, ok := sess.Spec(); ok {
 		w.Spec = &spec
 	}
@@ -241,6 +263,12 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	sess.Start()
+	handedOff = true
+	go func() {
+		<-sess.Done()
+		<-sess.PushDone() // 会话结束后推字还会收个尾（engine.pushGrace），收完才算不再替它连着收字方
+		release()
+	}()
 
 	go func() {
 		for {

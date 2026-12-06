@@ -185,7 +185,8 @@ func run(log *slog.Logger, o options) error {
 			if !ok {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
-			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
+			// 限连接数、限替别人连收字方的个数和速度（常开节点被当中继时防滥用），见 nodegw.DefaultLimits。
+			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked, Limiter: nodegw.NewLimiter(nodegw.DefaultLimits)}
 			for _, u := range iceURLs { // 替 A 推字、收字方在路由器后面时经牵线点对点连它
 				nodeSrv.RTC.ICEServers = append(nodeSrv.RTC.ICEServers, webrtcICE(u))
 			}

@@ -64,6 +64,12 @@ func (b *inbox) wait(t *testing.T) delivered {
 // node 起一个节点入口：本机 echo，可选收字（inbox）和放行（admit）。
 func startNode(t *testing.T, id *stream.Identity, echo string, in *inbox, admit func(vnode.Caller, vnode.Request) error) (string, *engine.Tenant) {
 	t.Helper()
+	return startNodeWith(t, id, echo, in, admit, nil)
+}
+
+// startNodeWith 同 startNode，tweak 可以在开始服务前改节点入口的设置（时钟偏差、限频）。
+func startNodeWith(t *testing.T, id *stream.Identity, echo string, in *inbox, admit func(vnode.Caller, vnode.Request) error, tweak func(*nodegw.Server)) (string, *engine.Tenant) {
+	t.Helper()
 	e := engine.New(nil)
 	t.Cleanup(func() { e.Shutdown(context.Background()) })
 	ten, err := e.AddTenant(engine.TenantConfig{ID: "t", Profiles: map[string]engine.Profile{
@@ -75,6 +81,9 @@ func startNode(t *testing.T, id *stream.Identity, echo string, in *inbox, admit 
 	srv := &nodegw.Server{Tenant: ten, Identity: id, Admit: admit}
 	if in != nil {
 		srv.Inbox = in.fn
+	}
+	if tweak != nil {
+		tweak(srv)
 	}
 	h := httptest.NewServer(nodegw.Handler(srv))
 	t.Cleanup(h.Close)

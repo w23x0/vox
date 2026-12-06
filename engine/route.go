@@ -308,6 +308,7 @@ func (t *Tenant) prepare(ctx context.Context, name string, bm boundModel, o Open
 			return nil, 0, err
 		}
 		po.Deliver = ds
+		po.Renew = func() ([]contract.Delegation, error) { return delegations(o.Deliver, sp.Node) }
 	}
 	pr, ok := bm.model.(contract.Preparer)
 	if !ok {

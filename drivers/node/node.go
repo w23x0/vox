@@ -218,6 +218,9 @@ func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contrac
 	}
 	m.learn(call.Welcome.Spec)
 	p := &prepared{model: m, call: call, spec: m.Spec()}
+	if len(o.Deliver) > 0 && o.Renew != nil && call.Welcome.Renews {
+		p.ds, p.renew = o.Deliver, o.Renew
+	}
 	return p, nil
 }
 
@@ -235,6 +238,9 @@ type prepared struct {
 	model *model
 	call  *vnode.ClientCall
 	spec  contract.Spec
+	// ds 是交给对方的委托，renew 重新生成它们（见 renewLoop）；对方不接受中途换委托（老版本）时为空，委托到期就送不了了。
+	ds    []contract.Delegation
+	renew func() ([]contract.Delegation, error)
 }
 
 func (p *prepared) Spec() contract.Spec { return p.spec }
@@ -300,6 +306,9 @@ func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { p.call.Close() }) // 本机取消 → 断开 → 对方取消会话
 	defer stop()
+	if p.renew != nil {
+		go p.renewLoop(ctx)
+	}
 	go func() {
 		for {
 			select {
@@ -345,4 +354,52 @@ func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 		return ctx.Err()
 	}
 	return err
+}
+
+// renewLoop 在会话进行中续委托：交给对方的委托剩下一半有效期时就换发新的，对方换用新委托连收字方，字不断。
+// 续不上（连接断了等）、或新委托不比旧的晚到期（收字方签给本机的原凭证快到期了，往下分的委托不会比它长，
+// 那要收字方重签凭证，不是续期能解决的）时，按剩下时间的一半再试，旧的过期了就停。
+func (p *prepared) renewLoop(ctx context.Context) {
+	cur := expiry(p.ds)
+	for {
+		left := time.Until(cur)
+		if cur.IsZero() || left <= 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(max(left/2, minRenewWait)):
+		}
+		ds, err := p.renew()
+		if err != nil {
+			continue
+		}
+		next := expiry(ds)
+		if !next.After(cur) {
+			continue // 凭证时间按秒记，刚续过时可能还没往后挪；原凭证快到期时一直挪不动，等旧的过期就停
+		}
+		if err := p.call.Redeliver(ctx, ds); err != nil {
+			continue
+		}
+		cur = next
+	}
+}
+
+// minRenewWait：两次续期尝试之间至少隔多久（快到期时别连着刷）。
+const minRenewWait = 200 * time.Millisecond
+
+// expiry 是一批委托里最早到期的时间；有一张看不懂就返回零值（不续）。
+func expiry(ds []contract.Delegation) time.Time {
+	var out time.Time
+	for _, d := range ds {
+		tok, err := stream.ParseToken(d.Token)
+		if err != nil {
+			return time.Time{}
+		}
+		if na := tok.NotAfter(); out.IsZero() || na.Before(out) {
+			out = na
+		}
+	}
+	return out
 }

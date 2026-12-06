@@ -133,6 +133,7 @@ func New(o Options) *Host {
 			Identity:   o.Identity,
 			Admit:      h.admit,
 			Inbox:      o.Inbox,
+			Limiter:    nodegw.NewLimiter(nodegw.DefaultLimits),
 		}
 		if o.Revocations != "" {
 			h.srv.Revoked = nodegw.NewRevocationFile(o.Revocations).Revoked

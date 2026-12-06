@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -140,6 +141,20 @@ func (c *ClientCall) End(ctx context.Context) error {
 	c.sendM.Lock()
 	defer c.sendM.Unlock()
 	return c.conn.Send(ctx, []byte{msgEnd})
+}
+
+// Redeliver 在调用进行中换上新的委托（见包注释的 redeliver）。只在 Welcome.Renews 时可用。
+func (c *ClientCall) Redeliver(ctx context.Context, ds []contract.Delegation) error {
+	if !c.Welcome.Renews {
+		return fmt.Errorf("%w：对方节点不接受中途换委托", ErrBadRequest)
+	}
+	b, err := json.Marshal(redeliverMsg{Deliver: ds})
+	if err != nil {
+		return err
+	}
+	c.sendM.Lock()
+	defer c.sendM.Unlock()
+	return c.conn.Send(ctx, append([]byte{msgRedeliver}, b...))
 }
 
 // Recv 读下一帧输出。调用结束时返回 io.EOF，结果见 Result。不可并发调用。

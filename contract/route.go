@@ -70,6 +70,9 @@ type PrepareOptions struct {
 	Thread string
 	// Deliver 是要远端把这次调用的字直接推过去的收字方（见 Delegation）。不认的远端必须报错，不能悄悄只回给发起方。
 	Deliver []Delegation
+	// Renew 重新生成 Deliver（同一批收字方、新签的委托）。委托是短期的，比它长的会话要在过期前续上：
+	// 模型在会话进行中按委托的到期时间自己调它，把新委托交给远端。没有收字方时为 nil。
+	Renew func() ([]Delegation, error)
 }
 
 // Preparer 是 Model 的可选接口：在读调用方的任何输入之前，先把上游准备好（连上远端节点、

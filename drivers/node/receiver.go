@@ -6,6 +6,7 @@ package node
 //   - 本机调时：Open 连上收字方、握手 op deliver，内核把字推过去。
 //   - 别的机器调时：Delegate 把凭证往下分成只能送字、短期、绑定那台的一张，加上本机签的来源证明，交给那台去推。
 //     收字方只能牵线连到时，委托里再带一张往下分的牵线凭证（只能连收字方、绑定那台），那台经同一个常开节点点对点连过去。
+//     会话比委托长时，过了一半有效期再 Delegate 一次，把新委托交给那台（见 prepared.renewLoop）。
 
 import (
 	"context"
@@ -28,6 +29,8 @@ type ReceiverConfig struct {
 	Token       string   `json:"token"` // 收字方签给本机的凭证，要有送字权限
 	Identity    string   `json:"identity,omitempty"`
 	ICEServers  []string `json:"ice_servers,omitempty"`
+	// DelegateTTL 是交给别的机器的委托的有效期；0 用 engine.DeliverTTL。只给测试用（配置文件里不认）。
+	DelegateTTL time.Duration `json:"-"`
 }
 
 // NewReceiver 检查配置并返回收字方；不连网（连不上是开会话时的事）。
@@ -66,10 +69,17 @@ func NewReceiver(c ReceiverConfig) (contract.Receiver, error) {
 		target: stream.EncodeID(addr.Owner),
 	}
 	m.peer.RTC = rtcConfig(c.ICEServers)
-	return &receiver{m: m}, nil
+	ttl := c.DelegateTTL
+	if ttl == 0 {
+		ttl = engine.DeliverTTL
+	}
+	return &receiver{m: m, ttl: ttl}, nil
 }
 
-type receiver struct{ m *model }
+type receiver struct {
+	m   *model
+	ttl time.Duration
+}
 
 func (r *receiver) Node() string { return r.m.target }
 
@@ -88,12 +98,12 @@ func (r *receiver) Open(ctx context.Context) (contract.Pusher, error) {
 func (r *receiver) Ping(ctx context.Context) (time.Duration, error) { return r.m.Ping(ctx) }
 
 func (r *receiver) Delegate(x string) (contract.Delegation, error) {
-	d, err := vnode.Delegate(r.m.id, r.m.cfg.Token, r.m.cfg.URL, x, engine.DeliverTTL)
+	d, err := vnode.Delegate(r.m.id, r.m.cfg.Token, r.m.cfg.URL, x, r.ttl)
 	if err != nil || r.m.cfg.Rendezvous == "" || x == r.m.target {
 		return d, err // 交给收字方自己调时字不走网，不用牵线
 	}
 	// 收字方只能牵线连到：把本机的牵线凭证往下分一张只能连它的给 x，x 经同一个常开节点点对点连过去。
-	sig, err := vnode.DelegateSignal(r.m.cfg.SignalToken, r.m.target, x, engine.DeliverTTL)
+	sig, err := vnode.DelegateSignal(r.m.cfg.SignalToken, r.m.target, x, r.ttl)
 	if err != nil {
 		return contract.Delegation{}, fmt.Errorf("node: 收字方：%w", err)
 	}

@@ -33,7 +33,10 @@ type rvWorld struct {
 	rModel     contract.Model
 }
 
-func newRVWorld(t *testing.T) *rvWorld {
+func newRVWorld(t *testing.T) *rvWorld { t.Helper(); return newRVWorldWith(t, 0, nil) }
+
+// newRVWorldWith：ttl 是 A 交出去的委托有效期（0 用默认），tweak 改 B、R 的节点入口（可为 nil）。
+func newRVWorldWith(t *testing.T, ttl time.Duration, tweak func(*nodegw.Server)) *rvWorld {
 	t.Helper()
 	dir := t.TempDir()
 	w := &rvWorld{bIn: newInbox()}
@@ -76,6 +79,9 @@ func newRVWorld(t *testing.T) *rvWorld {
 		}
 		return nil
 	}}
+	if tweak != nil {
+		tweak(bSrv)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go bSrv.Register(ctx, nodegw.RegisterOptions{URL: w.signalURL, Token: issueFor(t, w.s, stream.RightSignal, w.b), RTC: streamrtc.Config{Settings: loopback}})
@@ -88,12 +94,15 @@ func newRVWorld(t *testing.T) *rvWorld {
 	}
 	// R：A 直连它借模型；它替 A 推字时经 S 牵线连 B。
 	rSrv := &nodegw.Server{Tenant: newTenant("r"), Identity: w.r, RTC: streamrtc.Config{Settings: loopback}}
+	if tweak != nil {
+		tweak(rSrv)
+	}
 	rh := httptest.NewServer(nodegw.Handler(rSrv))
 	t.Cleanup(rh.Close)
 
 	w.sigTokA = issueFor(t, w.s, stream.RightSignal, w.a)
 	tokB := issueFor(t, w.b, stream.RightCall|stream.RightDeliver, w.a)
-	recv, err := NewReceiver(ReceiverConfig{Rendezvous: w.signalURL, SignalToken: w.sigTokA, Token: tokB, Identity: w.aPath})
+	recv, err := NewReceiver(ReceiverConfig{Rendezvous: w.signalURL, SignalToken: w.sigTokA, Token: tokB, Identity: w.aPath, DelegateTTL: ttl})
 	if err != nil {
 		t.Fatal(err)
 	}

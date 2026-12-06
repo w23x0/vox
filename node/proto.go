@@ -35,6 +35,12 @@
 // 要调模型的那台把这次的字推给哪些收字方（contract.Delegation）；ping 时被量的那台先量自己到这些收字方的往返，
 // 放在 welcome 的 down 里回来，发起方据此按整段延迟选由谁调。
 //
+// call 带了 deliver、服务端在 welcome 里报 renews 时，调用方可以在调用进行中发 redeliver 换上新的委托（同一批收字方，
+// 只是凭证换成新签的）：交给中继的委托是短期的，比它长的会话要在过期前续上，中继换用新委托连收字方，字不断。
+// 服务端不认、或不是同一批收字方时忽略这条（不断会话：推字失败不拖垮会话）。老服务端不报 renews，调用方就不发。
+//
+//	调用方 → 服务端  redeliver  {"deliver": [...]}，可以发多次
+//
 // op 为 "describe" 时只回 welcome（带能力声明），不开会话。
 // op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
 // 调用方据此把对方的模型一次都配成自己的上游（桌面 App 的「经别的电脑」）。
@@ -70,6 +76,7 @@ const (
 	msgTiming    byte = 9
 	msgPing      byte = 10
 	msgPong      byte = 11
+	msgRedeliver byte = 12 // 调用进行中换委托（JSON），见包注释
 )
 
 // maxPingPayload 是 ping 内容的上限：只用来配对往返，不该拿它传东西。
@@ -154,6 +161,13 @@ type Welcome struct {
 	Delivering bool `json:"delivering,omitempty"`
 	// Down 只在 ping 带了 deliver 时有：服务端量到的自己到每个收字方（机器 ID）的往返，微秒；量不到的不列。
 	Down map[string]int64 `json:"down,omitempty"`
+	// Renews：call 带了 deliver 时，服务端接受调用进行中的 redeliver（换委托）。老版本没有，调用方就不续。
+	Renews bool `json:"renews,omitempty"`
+}
+
+// redeliverMsg 是 redeliver 的内容。
+type redeliverMsg struct {
+	Deliver []contract.Delegation `json:"deliver"`
 }
 
 // Profile 是 list 回的一个 profile。
@@ -215,7 +229,7 @@ var (
 	ErrBadRequest     = errors.New("node: 请求格式不对")
 	ErrUnknownProfile = errors.New("node: 对方没有这个 profile")
 	ErrDenied         = errors.New("node: 对方拒绝了这次调用")
-	ErrBusy           = errors.New("node: 对方太忙（会话数到上限）")
+	ErrBusy           = errors.New("node: 对方太忙（到上限）")
 	ErrNoRoute        = errors.New("node: 对方没有能用的路线")
 	ErrOffline        = errors.New("node: 要连的节点不在线")
 	ErrClosed         = errors.New("node: 连接已断开")
