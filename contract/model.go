@@ -52,9 +52,59 @@ type Sink interface {
 }
 
 // Usage 是 driver 上报的用量，供计费/配额钩子使用。
+//
+// 字段和模型目录（catalog.Meter）的计价项一一对应，这样不管厂商按 token、按秒还是按字符收费，
+// 计费钩子都能直接查价算钱。规矩只有两条：
+//
+//   - 只填上游真实返回的数。拿不到的留 0，不要估算（比如别拿音频字节数折算秒数冒充上游计量）。
+//   - InputTokens / OutputTokens 是总数；token 细分（Cache*、*Audio*、*Image*、Reasoning）是总数里的一部分，
+//     上游单独报了才填。算钱时细分会从总数里拆出来按各自单价计，剩下的按普通输入/输出 token 计。
+//
+// 零值字段即「没有这项用量」，所以只报 token 的老 driver 不用改。
 type Usage struct {
-	InputTokens  int64
-	OutputTokens int64
+	InputTokens  int64 `json:"input_tokens,omitempty"`  // 全部输入 token（含下面的输入细分）
+	OutputTokens int64 `json:"output_tokens,omitempty"` // 全部输出 token（含下面的输出细分）
+
+	// —— token 细分（属于上面的总数）——
+	CacheReadTokens   int64 `json:"cache_read_tokens,omitempty"`   // 命中缓存的输入 token
+	CacheWriteTokens  int64 `json:"cache_write_tokens,omitempty"`  // 写入缓存的输入 token
+	InputAudioTokens  int64 `json:"input_audio_tokens,omitempty"`  // 输入音频 token
+	InputImageTokens  int64 `json:"input_image_tokens,omitempty"`  // 输入图片（含视频帧）token
+	OutputAudioTokens int64 `json:"output_audio_tokens,omitempty"` // 输出音频 token
+	ReasoningTokens   int64 `json:"reasoning_tokens,omitempty"`    // 思考 token
+
+	// —— 不按 token 计的用量 ——
+	InputAudioSeconds  float64 `json:"input_audio_seconds,omitempty"`  // 输入音频时长（秒），实时 ASR/翻译常用
+	OutputAudioSeconds float64 `json:"output_audio_seconds,omitempty"` // 输出音频时长（秒）
+	InputVideoSeconds  float64 `json:"input_video_seconds,omitempty"`
+	OutputVideoSeconds float64 `json:"output_video_seconds,omitempty"`
+	SessionSeconds     float64 `json:"session_seconds,omitempty"` // 会话时长（秒），按连接时长收费的模型用
+	InputChars         int64   `json:"input_chars,omitempty"`     // 输入字符数（按厂商口径，如阿里云一个汉字算 2），TTS 常用
+	OutputChars        int64   `json:"output_chars,omitempty"`
+	Images             int64   `json:"images,omitempty"`   // 输出图片张数
+	Requests           int64   `json:"requests,omitempty"` // 按次计费的请求数
+}
+
+// Add 返回逐项相加的结果。Report 是增量上报，累计时用它。
+func (u Usage) Add(o Usage) Usage {
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.CacheReadTokens += o.CacheReadTokens
+	u.CacheWriteTokens += o.CacheWriteTokens
+	u.InputAudioTokens += o.InputAudioTokens
+	u.InputImageTokens += o.InputImageTokens
+	u.OutputAudioTokens += o.OutputAudioTokens
+	u.ReasoningTokens += o.ReasoningTokens
+	u.InputAudioSeconds += o.InputAudioSeconds
+	u.OutputAudioSeconds += o.OutputAudioSeconds
+	u.InputVideoSeconds += o.InputVideoSeconds
+	u.OutputVideoSeconds += o.OutputVideoSeconds
+	u.SessionSeconds += o.SessionSeconds
+	u.InputChars += o.InputChars
+	u.OutputChars += o.OutputChars
+	u.Images += o.Images
+	u.Requests += o.Requests
+	return u
 }
 
 // Call 是一次交互的全部输入输出。
@@ -77,7 +127,8 @@ type Call struct {
 	// Out 接收模型输出。不可并发调用（和 io.Writer 惯例一样，driver 自己串行化），
 	// Seq 由内核统一编号，driver 不用管；TS 由 driver 设置，留 0 则内核按墙钟补。
 	Out Sink
-	// Report 上报用量，可多次调用（增量）。永不为 nil。
+	// Report 上报用量，可多次调用，每次报的是增量（内核用 Usage.Add 累计）。永不为 nil。
+	// 必须在 Run 返回前调用；出错或被取消时，已经确定的用量也要先报上来再返回。
 	Report func(Usage)
 }
 

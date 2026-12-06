@@ -2,7 +2,7 @@
 //
 // 用途：
 //   - 兼容接口的 /v1/models 列模型；
-//   - 计费/额度钩子查价格（contract.Usage 只有 token 数，按秒、按字符计价的实时语音类要另报用量，见 Price）；
+//   - 计费/额度钩子查价格（contract.Usage 按计价项拆开报用量，见 QuantityOf / Price.CostUsage）；
 //   - App 显示「这个模型能干什么」（Kind、Realtime、输入输出模态、能力标记）。
 //
 // 数据来自三层，由 Build 合并成一份精简快照（snapshot.json），go:embed 进二进制，离线可用：

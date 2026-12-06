@@ -180,9 +180,9 @@ func (r *responsesReply) object(status string, output []any, u *contract.Usage, 
 	if u != nil {
 		o["usage"] = map[string]any{
 			"input_tokens":          u.InputTokens,
-			"input_tokens_details":  map[string]int64{"cached_tokens": 0},
+			"input_tokens_details":  map[string]int64{"cached_tokens": u.CacheReadTokens},
 			"output_tokens":         u.OutputTokens,
-			"output_tokens_details": map[string]int64{"reasoning_tokens": 0},
+			"output_tokens_details": map[string]int64{"reasoning_tokens": u.ReasoningTokens},
 			"total_tokens":          u.InputTokens + u.OutputTokens,
 		}
 	}

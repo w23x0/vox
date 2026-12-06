@@ -23,6 +23,7 @@ package dashscope
 // 输入结束发 session.finish，读到 session.finished 才算正常结束（之前的译文都会送达）。
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -209,11 +210,8 @@ type liveEvent struct {
 		ID string `json:"id"`
 	} `json:"item"`
 	Response struct {
-		Status string `json:"status"`
-		Usage  *struct {
-			InputTokens  int64 `json:"input_tokens"`
-			OutputTokens int64 `json:"output_tokens"`
-		} `json:"usage"`
+		Status string     `json:"status"`
+		Usage  *liveUsage `json:"usage"`
 	} `json:"response"`
 	Error *struct {
 		Type    string `json:"type"`
@@ -226,6 +224,54 @@ type liveEvent struct {
 	Message string `json:"message"`
 }
 
+// liveUsage 是 response.done 里的 response.usage。
+//
+// 字段以百炼文档「Qwen-LiveTranslate-Realtime 服务端事件」（2026-11 版）为准：
+// 会话截至当前响应的累计值（每次 response.done 都是累计，不是本次增量）；
+//
+//	input_tokens_details   text_tokens（固定系统提示，不计费）、audio_tokens、video_tokens（图片输入）
+//	output_tokens_details  text_tokens、audio_tokens
+//
+// 官方 SDK 只把 usage 原样透传（examples/…/realtime_translation.py 直接打印），不解析字段；
+// 它的测试样例 tests/test_audio_ws_integration.py 写成单数的 input_token_details / output_token_details
+// （OpenAI Realtime 的拼法），两种拼法都认。
+type liveUsage struct {
+	InputTokens  int64             `json:"input_tokens"`
+	OutputTokens int64             `json:"output_tokens"`
+	InDetails    *liveUsageDetails `json:"input_tokens_details"`
+	InDetailsS   *liveUsageDetails `json:"input_token_details"`
+	OutDetails   *liveUsageDetails `json:"output_tokens_details"`
+	OutDetailsS  *liveUsageDetails `json:"output_token_details"`
+}
+
+type liveUsageDetails struct {
+	TextTokens  int64 `json:"text_tokens"`
+	AudioTokens int64 `json:"audio_tokens"`
+	VideoTokens int64 `json:"video_tokens"`
+}
+
+func (u *liveUsage) toContract() contract.Usage {
+	cu := contract.Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens}
+	if d := cmp.Or(u.InDetails, u.InDetailsS); d != nil {
+		cu.InputAudioTokens, cu.InputImageTokens = d.AudioTokens, d.VideoTokens
+	}
+	if d := cmp.Or(u.OutDetails, u.OutDetailsS); d != nil {
+		cu.OutputAudioTokens = d.AudioTokens
+	}
+	return cu
+}
+
+// usageDelta 是两次累计值之差。只涉及 liveUsage 能填的几个字段。
+func usageDelta(cur, prev contract.Usage) contract.Usage {
+	return contract.Usage{
+		InputTokens:       cur.InputTokens - prev.InputTokens,
+		OutputTokens:      cur.OutputTokens - prev.OutputTokens,
+		InputAudioTokens:  cur.InputAudioTokens - prev.InputAudioTokens,
+		InputImageTokens:  cur.InputImageTokens - prev.InputImageTokens,
+		OutputAudioTokens: cur.OutputAudioTokens - prev.OutputAudioTokens,
+	}
+}
+
 // liveReceiver 持有接收侧的状态。只在接收 goroutine 里用，不需要锁。
 type liveReceiver struct {
 	m    *liveModel
@@ -235,7 +281,7 @@ type liveReceiver struct {
 	refs map[string]string // 译文消息项 ID → 对应原文（识别）消息项 ID
 	text map[string]string // 3.8 增量累加中的文本，按消息项 ID
 
-	usedIn, usedOut int64 // response.done 给的是累计用量，这里记上次值以便上报增量
+	used contract.Usage // response.done 给的是累计用量，这里记上次值以便上报增量
 }
 
 func (r *liveReceiver) next(ctx context.Context) (liveEvent, error) {
@@ -344,8 +390,9 @@ func (r *liveReceiver) handle(ctx context.Context, ev liveEvent) error {
 
 	case "response.done":
 		if u := ev.Response.Usage; u != nil {
-			r.call.Report(contract.Usage{InputTokens: u.InputTokens - r.usedIn, OutputTokens: u.OutputTokens - r.usedOut})
-			r.usedIn, r.usedOut = u.InputTokens, u.OutputTokens
+			cur := u.toContract()
+			r.call.Report(usageDelta(cur, r.used))
+			r.used = cur
 		}
 
 	case "session.finished":

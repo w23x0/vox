@@ -61,7 +61,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - **OpenAI 兼容接口 + 本机鉴权**（分支 feat/compat-chat-completions，已合并）：`/v1/chat/completions`（含 SSE、include_usage）+ `/v1/models`；`model` = Vox profile 名。阿里云 + 官方 openai Python SDK 实测。顺手修了错误帧 seq（输出序号从 1 起，0 = 未编号）和空输入 400。
 - **兼容接口（续）+ 目录接入 `/v1/models`**（分支 feat/compat-more）：`openaigw` 改名 `gateway/compatgw`，三种格式共用一条「请求 → 契约 Call → 响应」通路（`compat.go`），各格式只写解析和写回。`/v1/responses`（含流式事件；`previous_response_id` → `Call.Thread` → 409「请用完整历史重放」，`store` 一律回 false）、`/v1/messages`（Anthropic，含 SSE；令牌认 Bearer 和 `x-api-key`）。会改变语义的参数（tools、多候选、logprobs、图片、thinking/reasoning、json_schema 输出……）一律 400，Chat Completions 也补上了这层拦截。`/v1/models` 按 profile 的 `Spec.Upstream`（新增契约字段，dashscope 按地域填 `alibaba-cn/…` / `alibaba/…`）查目录，附上下文、最大输出、模态、价格（含分档）、发布日期、状态。官方 openai / anthropic Python SDK 实测：鉴权失败、不支持参数、previous_response_id、未知模型、`/v1/models` 全过；**成功路径因阿里云账号欠费（Arrearage）未能真测**，只用 echo 验证了两个 SDK 能解析非流式和流式事件结构。
 - **音频稳定性**（分支 fix/audio-robustness，已合并）：单实例锁（Wails SingleInstance）+ 虚拟设备按主人清理；PipeWire 断线自动重连并重建设备与采集，中断时流水线显示「音频服务中断，正在恢复」，30 秒未恢复就报错停止；修了重启后流被接错设备的时序问题。在私有 PipeWire 沙盒真测（`VOX_AUDIO_SANDBOX=1` 才跑，`-p 1` 串行）。
-- **模型目录**（`catalog/`）：models.dev + LiteLLM 合并成 230KB 嵌入快照（18 家 588 个模型），叠 50 条按阿里云官方计价页核对过的实时模型补充表（2026-12-06）；`go generate` 重新生成。价格按计价项分开（token / 字符 / 秒 / 会话时长 / 张 / 次），`CostUsage` 遇到未定价的计价项报错而不是记 0。尚未接入 `/v1/models` 和计费钩子。
+- **模型目录**（`catalog/`）：models.dev + LiteLLM 合并成 230KB 嵌入快照（18 家 588 个模型），叠 50 条按阿里云官方计价页核对过的实时模型补充表（2026-12-06）；`go generate` 重新生成。价格按计价项分开（token / 字符 / 秒 / 会话时长 / 张 / 次），`CostUsage` 遇到未定价的计价项报错而不是记 0。
 - **字幕录制 + 观看平台**（分支 feat/caption-ux-platform，已合并）：字幕快照正式格式 `app/captionfeed`（jsonl：首行头 + 每行 `{t, stream, id, role, ref?, text, final}`，不含显示信息）；`voxpipe -file` 把音频文件直接喂给 driver 录制，App 加开发参数 `-record`；`app/view.sh` 起本地回放页（只听 127.0.0.1），9 个第一轮变体并排同步播放，打分存 `app/recordings/ratings/round-1.json`。样例 `app/recordings/samples/game-night`（qwen3.8，87 秒两路）。
 
 - **兼容接口补齐**（分支 feat/compat-more，已合并）：`gateway/openaigw` 改名 `gateway/compatgw`，三种格式共用一层转换。新增 OpenAI Responses（`previous_response_id` → 409 请重放，`store` 回 false）、Anthropic Messages（SSE，`x-api-key` 与 Bearer 都认本机令牌）；`/v1/models` 带目录里的上下文、模态、价格（契约新增 `Spec.Upstream`）。tools、图片、reasoning 等不支持的参数一律 400，不再悄悄透传。
@@ -69,6 +69,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 开发机：Ubuntu 26.04，KDE Plasma 6 Wayland，PipeWire 1.6；Go 1.27.4 在 `~/.local/go`。
 
+- **计费钩子**（分支 t3/billing-usage-hooks）：`contract.Usage` 的字段和目录计价项一一对应（token 总数 + 缓存/音频/图片/思考细分、音视频秒数、会话秒数、字符、张、次），老 driver 不用改。每次调用结束（正常、出错、取消、没启动就回收）`Hooks.SessionEnd` 的 `Stats` 带累计用量和按目录算好的 `Cost`；算不出时 `Cost.Err` 是 `catalog.ErrNotPriced`（没有上游 / 目录没有 / 没价格 / 有用量的计价项没定价）或 `engine.ErrNoUsage`（driver 没报用量），不记 0。`engine.New(hooks, engine.WithCatalog(c))` 可换目录。dashscope：兼容接口填缓存命中、思考 token；实时翻译按文档取累计用量的音频 token 细分（输入 text_tokens 文档写明不计费，补充表记 Input 0）。兼容接口三种格式的 usage 从新结构取。**只对照了官方 SDK 源码和文档样例**，阿里云欠费没能真测；整条链路用 echo（配置里写死上游和用量）+ 官方 openai / anthropic SDK 真测。
 - **WebRTC 音频**（已合并）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`；`-tags noopus` / `CGO_ENABLED=0` 时退化成桩）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。发布包动态链接 libopus（`release.yml` 已改）。
 ---
 
@@ -87,7 +88,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 ### P1 —— 杠杆最大：让现有生态直接接入内核
 4. **对外兼容接口（续）**：Chat Completions、Responses、Anthropic Messages 已完成（后两者成功路径待阿里云续费后真测）；接着 OpenAI Realtime 格式的 WebSocket。
 5. ~~本机最小鉴权~~（已完成，见「已完成」）。
-6. **模型目录接入**：`/v1/models` 已接；还差计费钩子（`contract.Usage` 要扩出按秒 / 按字符的用量）。
+6. ~~模型目录接入~~：`/v1/models` 和计费钩子都已接（分支 t3/billing-usage-hooks，见「已完成」）。
 7. **VRChat OSC**：已完成（见「已完成」），待用户在真 VRChat 里看一次。**OBS 字幕页**暂缓：用户目前没有这个使用场景。
 
 8. **字幕显示体验**（用户确认必须做：不管接什么插件，最后都是给人看的）。优先于渲染器选型。
@@ -142,6 +143,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 - 阿里云约 60 秒没有语义结果就断开，靠退避重连兜底；长时间运行未验证。
 - 3.5 模型（指定源语言时用）免费额度已用完。
 - 上游返回 4xx 仍映射成 502（如阿里云欠费 Arrearage 是上游 400，客户端看到 502）；兼容接口的 finish_reason / stop_reason / status 一律是「正常结束」（driver 拿不到上游真实原因，被 max_tokens 截断也报 stop / end_turn / completed）；流式输出到一半出错的路径没实测到。
+- 计费钩子的 dashscope 用量字段没真测：续费后跑一次实时翻译，看 `response.done` 的 usage 是否和文档一致（复数 `*_tokens_details`、累计值、输入 text_tokens 是否真不计费）。流式对话中途取消时上游的 usage 还没回来，记为 `ErrNoUsage`（上游可能已计费）。
 - **阿里云账号欠费**（2026-12-06 发现并复核，所有调用回 Arrearage，App 的实时翻译也会受影响，需用户续费），Responses / Messages 的成功路径（含多轮）还没真测；续费后跑一遍 SDK 脚本即可。
 - 兼容接口只传文本：`/v1/models` 列出的 input_modalities 是上游模型的能力，带图片的请求目前回 400。
 - Anthropic 格式的 `/v1/models`、`/v1/messages/count_tokens` 没做；浏览器里的 Anthropic SDK 要的 CORS 头（anthropic-version 等）也没放行。

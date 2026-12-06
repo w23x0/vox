@@ -60,9 +60,9 @@ type Session struct {
 
 	// 本会话累计用量。钩子是给计费/指标的全局观测点，而网关有时需要把用量回给
 	// 这次调用的发起者（比如 OpenAI 兼容响应里的 usage），所以会话自己也记一份。
-	usageIn  atomic.Int64
-	usageOut atomic.Int64
-	usageSet atomic.Bool // driver 是否上报过；没上报和"用了 0 个"要区分开
+	usageMu  sync.Mutex
+	usage    contract.Usage
+	usageSet bool // driver 是否上报过；没上报和"用了 0 个"要区分开
 }
 
 // Open 创建会话但不启动。ctx 是调用方（通常是网关连接）的生命周期：
@@ -99,7 +99,7 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
-			Mode: o.Mode, Started: time.Now(),
+			Mode: o.Mode, Upstream: upstreamOf(bm.model), Started: time.Now(),
 		},
 		ctx: sctx,
 		cancel: func() {
@@ -193,7 +193,9 @@ func (s *Session) Err() error { return s.err }
 // Usage 返回本会话累计的用量；driver 从没上报过时 ok 为 false。
 // Done 关闭后读到的才是最终值。
 func (s *Session) Usage() (u contract.Usage, ok bool) {
-	return contract.Usage{InputTokens: s.usageIn.Load(), OutputTokens: s.usageOut.Load()}, s.usageSet.Load()
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	return s.usage, s.usageSet
 }
 
 // Start 启动模型。只有第一次调用有效。
@@ -211,9 +213,10 @@ func (s *Session) Start() {
 			In:     in,
 			Out:    (*output)(s),
 			Report: func(u contract.Usage) {
-				s.usageIn.Add(u.InputTokens)
-				s.usageOut.Add(u.OutputTokens)
-				s.usageSet.Store(true)
+				s.usageMu.Lock()
+				s.usage = s.usage.Add(u)
+				s.usageSet = true
+				s.usageMu.Unlock()
 				s.t.e.hooks.Usage(s.info, u)
 			},
 		})
@@ -277,12 +280,17 @@ func (s *Session) finish(err error) {
 		s.t.mu.Unlock()
 
 		s.err = err
+		// 走到这里时 Run 已经返回（或从没启动），不会再有 Report，读到的就是最终用量。
+		usage, reported := s.Usage()
 		s.t.e.hooks.SessionEnd(s.info, Stats{
-			Duration:    time.Since(s.info.Started),
-			FirstOutput: time.Duration(s.firstOut.Load()),
-			FramesIn:    s.framesIn.Load(),
-			FramesOut:   s.framesOu.Load(),
-			InDropped:   s.audioIn.Dropped(),
+			Duration:      time.Since(s.info.Started),
+			FirstOutput:   time.Duration(s.firstOut.Load()),
+			FramesIn:      s.framesIn.Load(),
+			FramesOut:     s.framesOu.Load(),
+			InDropped:     s.audioIn.Dropped(),
+			Usage:         usage,
+			UsageReported: reported,
+			Cost:          s.t.e.cost(s.info.Upstream, usage, reported),
 		}, err)
 		close(s.done) // close 建立 happens-before：Done 之后读 s.err 是安全的
 		s.t.e.sessions.Done()

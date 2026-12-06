@@ -96,11 +96,18 @@ func (r *messagesReply) message(content []any, stop any, u map[string]int64) map
 	}
 }
 
+// messagesUsage 按 Anthropic 的口径写 usage：input_tokens 不含缓存读写，
+// 三者之和才是全部输入（OpenAI 的 prompt_tokens 则是含缓存的总数）。
 func messagesUsage(u *contract.Usage) map[string]int64 {
 	if u == nil {
-		return map[string]int64{"input_tokens": 0, "output_tokens": 0}
+		u = &contract.Usage{}
 	}
-	return map[string]int64{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens}
+	return map[string]int64{
+		"input_tokens":                max(u.InputTokens-u.CacheReadTokens-u.CacheWriteTokens, 0),
+		"cache_creation_input_tokens": u.CacheWriteTokens,
+		"cache_read_input_tokens":     u.CacheReadTokens,
+		"output_tokens":               u.OutputTokens,
+	}
 }
 
 func (r *messagesReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage) {

@@ -60,18 +60,37 @@ func parseInputs(raw []string, to, speakTo string) []fileInput {
 	return ins
 }
 
-// usageHooks 把每个会话的 token 用量累加起来，结束时打印，方便估算花费。
+// usageHooks 把每个会话的用量和费用累加起来，结束时打印。
 type usageHooks struct {
 	engine.NopHooks
-	mu      sync.Mutex
-	in, out int64
+	mu       sync.Mutex
+	usage    contract.Usage
+	cost     float64
+	currency string
+	costErr  error // 有一路算不出费用，总价就不可信
 }
 
-func (h *usageHooks) Usage(_ engine.SessionInfo, u contract.Usage) {
+func (h *usageHooks) SessionEnd(_ engine.SessionInfo, st engine.Stats, _ error) {
 	h.mu.Lock()
-	h.in += u.InputTokens
-	h.out += u.OutputTokens
-	h.mu.Unlock()
+	defer h.mu.Unlock()
+	h.usage = h.usage.Add(st.Usage)
+	if st.Cost.Err != nil {
+		h.costErr = st.Cost.Err
+		return
+	}
+	h.cost += st.Cost.Amount
+	h.currency = st.Cost.Currency
+}
+
+func (h *usageHooks) summary() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	u := h.usage
+	s := fmt.Sprintf("用量 input %d（音频 %d）/ output %d（音频 %d）tokens", u.InputTokens, u.InputAudioTokens, u.OutputTokens, u.OutputAudioTokens)
+	if h.costErr != nil {
+		return s + "，费用算不出：" + h.costErr.Error()
+	}
+	return s + fmt.Sprintf("，约 %.4f %s", h.cost, h.currency)
 }
 
 func runFiles(ins []fileInput, model, from, recPath string, tts bool) error {
@@ -199,9 +218,7 @@ func runFiles(ins []fileInput, model, from, recPath string, tts bool) error {
 			}
 		}
 	}
-	hooks.mu.Lock()
-	fmt.Printf("录好：%s（用量 input %d / output %d tokens）\n", recPath, hooks.in, hooks.out)
-	hooks.mu.Unlock()
+	fmt.Printf("录好：%s（%s）\n", recPath, hooks.summary())
 	return nil
 }
 

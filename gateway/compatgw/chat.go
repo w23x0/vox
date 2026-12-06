@@ -166,10 +166,19 @@ func (r *chatReply) abort(e *events, err error) {
 	e.send("", map[string]any{"error": openAIErrorBody(status, code, err.Error())})
 }
 
-func chatUsage(u contract.Usage) map[string]int64 {
-	return map[string]int64{
+// chatUsage 按 OpenAI 的口径写 usage：prompt_tokens / completion_tokens 是总数，details 是其中的细分。
+func chatUsage(u contract.Usage) map[string]any {
+	return map[string]any{
 		"prompt_tokens":     u.InputTokens,
 		"completion_tokens": u.OutputTokens,
 		"total_tokens":      u.InputTokens + u.OutputTokens,
+		"prompt_tokens_details": map[string]int64{
+			"cached_tokens": u.CacheReadTokens,
+			"audio_tokens":  u.InputAudioTokens,
+		},
+		"completion_tokens_details": map[string]int64{
+			"reasoning_tokens": u.ReasoningTokens,
+			"audio_tokens":     u.OutputAudioTokens,
+		},
 	}
 }

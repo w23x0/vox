@@ -159,14 +159,38 @@ func (m *chatModel) buildBody(msgs []chatMessage, params json.RawMessage, stream
 	return json.Marshal(body)
 }
 
+// usage 是兼容接口返回的 usage 对象。
+//
+// 字段对照官方 SDK（dashscope-sdk-python v2.1.5）dashscope/protocols/openai.py 的 _translate_usage
+// 与 tests/test_protocols.py：prompt_tokens / completion_tokens 是总数，
+// prompt_tokens_details.cached_tokens（命中缓存，含在 prompt_tokens 里）、
+// completion_tokens_details.reasoning_tokens（思考，含在 completion_tokens 里）是细分。
+// 本 driver 只发文本，音频/图片 token 不会出现，所以不解析。
 type usage struct {
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
+	PromptTokens        int64 `json:"prompt_tokens"`
+	CompletionTokens    int64 `json:"completion_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
+}
+
+func (u *usage) toContract() contract.Usage {
+	cu := contract.Usage{InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens}
+	if d := u.PromptTokensDetails; d != nil {
+		cu.CacheReadTokens = d.CachedTokens
+	}
+	if d := u.CompletionTokensDetails; d != nil {
+		cu.ReasoningTokens = d.ReasoningTokens
+	}
+	return cu
 }
 
 func (u *usage) report(c contract.Call) {
 	if u != nil {
-		c.Report(contract.Usage{InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens})
+		c.Report(u.toContract())
 	}
 }
 

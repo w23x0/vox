@@ -78,6 +78,14 @@ func buildSupplement() []Model {
 	lt := func(in, img, out, outAudio float64) map[Meter]float64 {
 		return map[Meter]float64{InputAudio: in, InputImage: img, Output: out, OutputAudio: outAudio}
 	}
+	// 实时版（3.5/3.8）的 response.done 用量里，input_tokens 含固定系统提示的 text_tokens，
+	// 官方文档写明这部分「不计费」，所以 Input（普通输入 token）记 0——这是文档给的价，不是缺价补 0。
+	// 出处：https://help.aliyun.com/zh/model-studio/live-translator-server-events（response.usage.input_tokens_details）。
+	ltRT := func(in, img, out, outAudio float64) map[Meter]float64 {
+		r := lt(in, img, out, outAudio)
+		r[Input] = 0
+		return r
+	}
 	liveTranslate := Model{
 		Kind: KindTranslate, Realtime: true, Input: []string{Audio, Image}, Output: []string{Text, Audio},
 		Context: 53248, MaxInput: 49152, MaxOutput: 4096,
@@ -86,13 +94,13 @@ func buildSupplement() []Model {
 	m.ID, m.Name, m.Note = "qwen3.8-livetranslate-flash-realtime", "Qwen3.8 LiveTranslate Flash Realtime",
 		"输入 16 kHz PCM（也可 Opus），译音输出 24 kHz PCM。"
 	add(aliBoth(m,
-		aliCN(lt(40, 3.3, 100, 160), aliFreeCN+"100 万 token（90 天）。音频按输入 7 token/秒、输出 12.5 token/秒折算。"),
-		aliIntl(lt(7.5, 0.55, 20, 30), aliFreeIntl+"1M tokens (90 days).")))
+		aliCN(ltRT(40, 3.3, 100, 160), aliFreeCN+"100 万 token（90 天）。音频按输入 7 token/秒、输出 12.5 token/秒折算。"),
+		aliIntl(ltRT(7.5, 0.55, 20, 30), aliFreeIntl+"1M tokens (90 days).")))
 	m = liveTranslate
 	m.ID, m.Name = "qwen3.5-livetranslate-flash-realtime", "Qwen3.5 LiveTranslate Flash Realtime"
 	add(aliBoth(m,
-		aliCN(lt(40, 3.3, 100, 160), "无免费额度。等同 qwen3.5-livetranslate-flash-realtime-2026-05-19。"),
-		aliIntl(lt(7.5, 0.55, 20, 30), "No free quota.")))
+		aliCN(ltRT(40, 3.3, 100, 160), "无免费额度。等同 qwen3.5-livetranslate-flash-realtime-2026-05-19。"),
+		aliIntl(ltRT(7.5, 0.55, 20, 30), "No free quota.")))
 	add(aliBoth(Model{
 		ID: "qwen3-livetranslate-flash", Name: "Qwen3 LiveTranslate Flash", Kind: KindTranslate,
 		Input: []string{Audio, Image}, Output: []string{Text, Audio}, Note: "非实时（音视频文件翻译）。" + aliSunset,
