@@ -22,6 +22,16 @@
 //	{"tenants":[…], "webrtc":{"ice_servers":[{"urls":["turn:turn.example.org:3478"],"username":"…","credential":"…"}]}}
 //
 // WebRTC 音频需要 cgo + libopus 构建（CGO_ENABLED=0 或 -tags noopus 的构建里只有 DataChannel 可用）。
+//
+// 节点互通（别的 Vox 节点调本机的模型、本机经别的节点调模型），见 docs/dev/：
+//
+//	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的凭证就能调 -tenant 租户的 profile
+//	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
+//	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
+//	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
+//	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
+//
+// /v1/node 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
 package main
 
 import (
@@ -29,29 +39,55 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/pion/webrtc/v4"
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
 	"github.com/w23x0/Vox/gateway/compatgw"
 	"github.com/w23x0/Vox/gateway/httpgw"
+	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
 	"github.com/w23x0/Vox/gateway/wsgw"
+	"github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/stream/streamrtc"
 
 	// 编进哪些 driver，就在这里空白 import——它们在 init() 里自行注册。
 	_ "github.com/w23x0/Vox/drivers/dashscope"
 	_ "github.com/w23x0/Vox/drivers/echo"
 	_ "github.com/w23x0/Vox/drivers/gemini" // 仅对照文档 / SDK，未真测
+	_ "github.com/w23x0/Vox/drivers/node"
 	_ "github.com/w23x0/Vox/drivers/openai" // 仅对照文档 / SDK，未真测
 )
 
+// options 是服务端的命令行参数。
+type options struct {
+	addr, cfgPath, defTenant, tokenFile string
+	origins, iceURLs                    []string
+
+	identity, revocations string
+	node, signal          bool
+	register, registerTok string
+}
+
 func main() {
+	if handled, err := subcommand(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "vox:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	var o options
 	addr := flag.String("addr", "127.0.0.1:8080", "监听地址")
 	cfgPath := flag.String("config", "", "租户配置 JSON；不给则使用内置单租户 local")
 	defTenant := flag.String("tenant", "local", "请求未带 X-Vox-Tenant 头时使用的租户")
@@ -66,16 +102,27 @@ func main() {
 		iceURLs = append(iceURLs, v)
 		return nil
 	})
+	flag.StringVar(&o.identity, "identity", "", "机器身份文件；缺省 $XDG_CONFIG_HOME/vox/identity")
+	flag.StringVar(&o.revocations, "revocations", "", "撤销名单文件（vox token revoke 写的）；缺省和身份文件同目录的 revoked")
+	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：别的 Vox 节点凭本机签的凭证调 -tenant 租户的 profile")
+	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
+	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等别人点对点连进来；需要 -node")
+	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
 	flag.Parse()
+	o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs = *addr, *cfgPath, *defTenant, *tokenFile, origins, iceURLs
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(log, *addr, *cfgPath, *defTenant, *tokenFile, origins, iceURLs); err != nil {
+	if err := run(log, o); err != nil {
 		log.Error("exit", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins, iceURLs []string) error {
+func run(log *slog.Logger, o options) error {
+	addr, cfgPath, defTenant, tokenFile, origins, iceURLs := o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs
+	if o.register != "" && !o.node {
+		return errors.New("-register 需要同时开 -node（挂上常开节点是为了让别人调本机）")
+	}
 	if tokenFile == "" {
 		p, err := gateway.DefaultTokenPath()
 		if err != nil {
@@ -129,11 +176,38 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins, 
 	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins))
 	mux.Handle("POST /v1/rtc/offer", rtc)
 
+	public := map[string]bool{"/healthz": true}
+	var nodeSrv *nodegw.Server
+	if o.node || o.signal {
+		id, idPath, err := loadIdentity(o.identity)
+		if err != nil {
+			return err
+		}
+		if o.revocations == "" {
+			o.revocations = defaultRevocations(idPath)
+		}
+		revoked := nodegw.NewRevocationFile(o.revocations).Revoked
+		log.Info("node identity", "id", id.ID(), "revocations", o.revocations)
+		if o.node {
+			t, ok := eng.Tenant(defTenant)
+			if !ok {
+				return fmt.Errorf("-node：没有租户 %q", defTenant)
+			}
+			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
+			mux.Handle("GET /v1/node", nodegw.Handler(nodeSrv))
+			public["/v1/node"] = true
+		}
+		if o.signal {
+			mux.Handle("GET /v1/node/signal", nodegw.SignalHandler(node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})))
+			public["/v1/node/signal"] = true
+		}
+	}
+
 	// Guard 套在整个 mux 外面（预检要先于按方法分发的路由应答），见 gateway.Guard。
 	handler := gateway.Guard(mux, gateway.GuardConfig{
 		Token:   token,
 		Origins: origins,
-		Public:  func(r *http.Request) bool { return r.URL.Path == "/healthz" },
+		Public:  func(r *http.Request) bool { return public[r.URL.Path] },
 		Deny: func(w http.ResponseWriter, r *http.Request, code int, msg string) {
 			if compatgw.Owns(r.URL.Path) {
 				compatgw.Deny(w, r, code, msg)
@@ -160,6 +234,26 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins, 
 		}
 		_ = srv.Shutdown(sctx)
 	}()
+
+	if o.register != "" {
+		b, err := os.ReadFile(o.registerTok)
+		if err != nil {
+			return fmt.Errorf("-register-token-file：%w", err)
+		}
+		var rtc streamrtc.Config
+		for _, u := range iceURLs {
+			rtc.ICEServers = append(rtc.ICEServers, webrtcICE(u))
+		}
+		go func() {
+			err := nodeSrv.Register(ctx, nodegw.RegisterOptions{
+				URL: o.register, Token: strings.TrimSpace(string(b)), RTC: rtc,
+				OnState: func(ok bool, err error) { log.Info("rendezvous", "url", o.register, "registered", ok, "err", err) },
+			})
+			if err != nil && ctx.Err() == nil {
+				log.Error("rendezvous", "url", o.register, "err", err)
+			}
+		}()
+	}
 
 	log.Info("listening", "addr", addr, "drivers", contract.Drivers())
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -214,7 +308,8 @@ func usageJSON(u contract.Usage) string {
 
 // SessionEnd 是记账的接入点：每次调用结束（含出错、取消）都恰好一次，带累计用量和费用。
 func (h logHooks) SessionEnd(s engine.SessionInfo, st engine.Stats, err error) {
-	attrs := []any{"tenant", s.Tenant, "session", s.ID, "profile", s.Profile, "upstream", s.Upstream, "mode", s.Mode,
+	attrs := []any{"tenant", s.Tenant, "session", s.ID, "profile", s.Profile, "via", s.Via, "node", s.Node, "security", s.Security,
+		"caller", s.Caller, "upstream", s.Upstream, "mode", s.Mode,
 		"dur", st.Duration, "in", st.FramesIn, "out", st.FramesOut, "in_dropped", st.InDropped, "err", err}
 	if st.UsageReported {
 		attrs = append(attrs, "usage", usageJSON(st.Usage))
@@ -226,3 +321,5 @@ func (h logHooks) SessionEnd(s engine.SessionInfo, st engine.Stats, err error) {
 	}
 	h.log.Info("session end", attrs...)
 }
+
+func webrtcICE(u string) webrtc.ICEServer { return webrtc.ICEServer{URLs: []string{u}} }
