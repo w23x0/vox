@@ -3,7 +3,7 @@
 Vox v2 是用 Go 写的模型调用内核，加一个 Linux 桌面 App（`app/`，Wails v3 + React）。开工前先读：
 
 1. `docs/ROADMAP.md`：「已拍板的决定」是约束，「下一期主阶段：多人互通」是当前要做的工作项。
-2. `docs/SCENARIOS.md`：使用场景和语音路线，解释了为什么这一期要做「流 + 凭证」。
+2. `docs/SCENARIOS.md`：使用场景和语音路线，以及按两个方向看各应用怎么接。
 3. `docs/dev/`：开发者文档（快速开始、鉴权、兼容接口、协议、driver）。
 
 ## 目录
