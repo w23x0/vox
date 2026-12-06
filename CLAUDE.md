@@ -34,7 +34,7 @@ go run ./cmd/vox                         # 默认带 echo 模型，不需要任�
 App（依赖见 `.github/workflows/ci.yml`）：
 
 ```sh
-sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libgtk-layer-shell-dev
+sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libgtk-layer-shell-dev libopus-dev
 go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 cd app && wails3 generate bindings -ts -i -f '-tags gtk3'
 (cd frontend && npm ci && npm run build)
