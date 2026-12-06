@@ -11,6 +11,8 @@ import (
 	"log"
 
 	"github.com/w23x0/Vox/app/borrow"
+	"github.com/w23x0/Vox/contract"
+	nodedrv "github.com/w23x0/Vox/drivers/node"
 	"github.com/w23x0/Vox/stream"
 )
 
@@ -124,6 +126,38 @@ func (s *VoxService) SetBorrowedMine(id string, mine bool) (BorrowStatus, error)
 		e.Mine = mine
 		return s.borrow.Put(e)
 	})
+}
+
+// SetBorrowedSend 打开或关闭「把我说的话送过去」：本机说话时字也推到这台机器上显示。
+// 只影响下一次开始说话（进行中的会话不变），不用重建租户。
+func (s *VoxService) SetBorrowedSend(id string, on bool) (BorrowStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.borrow == nil {
+		return s.borrowStatusLocked(), errors.New("借来的机器的名单不可用：" + s.bErr)
+	}
+	if err := s.borrow.SetSend(id, on); err != nil {
+		return s.borrowStatusLocked(), err
+	}
+	return s.borrowStatusLocked(), nil
+}
+
+// receiversLocked 是这次说话字还要送到的机器。凭证坏了的跳过（记日志），不挡说话。
+func (s *VoxService) receiversLocked() []contract.Receiver {
+	if s.borrow == nil {
+		return nil
+	}
+	cfgs, names := s.borrow.Receivers()
+	var out []contract.Receiver
+	for i, c := range cfgs {
+		r, err := nodedrv.NewReceiver(c)
+		if err != nil {
+			log.Printf("送字给 %s：%v", names[i], err)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // RemoveBorrowed 不再借这台机器的模型。

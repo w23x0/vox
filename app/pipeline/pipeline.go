@@ -27,6 +27,8 @@ type Kind string
 const (
 	Listen Kind = "listen"
 	Speak  Kind = "speak"
+	// Remote 不是本机的流水线：别的机器推给本机的字（本机是收字方 B），字幕带 From / Peer。
+	Remote Kind = "remote"
 )
 
 // Config 是一条流水线的设置。
@@ -41,6 +43,9 @@ type Config struct {
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
+	// Deliver 是 Speak 的字还要送到的机器（「经别的电脑」里勾了「把我说的话送过去」的）。由谁调模型、
+	// 怎么送到由内核按整段延迟定（engine.OpenOptions.Deliver），App 只管列出来。
+	Deliver []contract.Receiver `json:"-"`
 }
 
 // 状态值。
@@ -70,6 +75,8 @@ type Route struct {
 	Path     string            `json:"path"`
 	Vendor   string            `json:"vendor"` // 厂商显示名
 	Model    string            `json:"model"`  // 模型显示名
+	// Deliver 是字还送到哪些机器（名单里起的名字，没起过名字时是身份前几位）。
+	Deliver []string `json:"deliver,omitempty"`
 }
 
 // routeOf 把内核的会话信息翻成给人看的路线。m 是选中的模型，提供厂商和模型的显示名。
@@ -81,6 +88,16 @@ func routeOf(info engine.SessionInfo, m Model, name func(string) string) *Route 
 		if name != nil {
 			r.Machine = name(info.Node)
 		}
+	}
+	for _, id := range info.Deliver {
+		n := ""
+		if name != nil {
+			n = name(id)
+		}
+		if n == "" {
+			n = id[:min(len(id), 8)]
+		}
+		r.Deliver = append(r.Deliver, n)
 	}
 	switch info.Security {
 	case contract.SecurityDirect:
@@ -99,6 +116,9 @@ func routeOf(info engine.SessionInfo, m Model, name func(string) string) *Route 
 type Caption struct {
 	Kind Kind `json:"kind"`
 	contract.Caption
+	// From / Peer 只在 Remote 时有：说话的人（名单里给那台机器起的名字）和那台机器的身份。
+	From string `json:"from,omitempty"`
+	Peer string `json:"peer,omitempty"`
 }
 
 // Callbacks 接收流水线的输出。会在流水线自己的 goroutine 里被调用，实现应尽快返回。
@@ -343,7 +363,7 @@ func errText(err error) string {
 
 // session 跑一个内核会话直到它结束；返回期间是否进入过就绪状态，以及结束原因。
 func (p *Pipeline) session(ctx context.Context, profile string, params json.RawMessage) (ready bool, err error) {
-	sess, err := p.t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params})
+	sess, err := p.t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params, Deliver: p.cfg.Deliver})
 	if err != nil {
 		return false, err
 	}

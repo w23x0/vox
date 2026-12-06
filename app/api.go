@@ -134,6 +134,7 @@ func (s *VoxService) startAPI() {
 		Tenant:      s.currentTenant,
 		Settings:    a.cfg.Settings,
 		Save:        a.saveNode,
+		Inbox:       s.inbox,
 	})
 	if err == nil && !a.cfg.Disabled {
 		a.listenLocked(s)
@@ -332,6 +333,11 @@ func (s *VoxService) AddAllowedMachine(id, name string) (APIStatus, error) {
 // RemoveAllowedMachine 把一台机器移出名单：撤销签给它的凭证，并断开它正在进行的会话。
 func (s *VoxService) RemoveAllowedMachine(id string) (APIStatus, error) {
 	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.Remove(id) })
+}
+
+// SetMachineDeliver 打开或关闭名单里一台机器的「可以给我送字」：开着时它说的话可以推到本机显示。
+func (s *VoxService) SetMachineDeliver(id string, on bool) (APIStatus, error) {
+	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.SetDeliver(id, on) })
 }
 
 // RenewMachineToken 给名单里的一台机器重新签凭证，旧的作废。

@@ -11,6 +11,10 @@
 // 加进名单时签一张凭证交给对方；移出名单时撤销它，并立即断开那台机器正在进行的会话。
 // 只靠凭证的话，主人想收回就得等凭证过期；只靠名单的话，对方没法证明自己是谁。
 //
+// 名单里每台机器还有一个开关「可以给我送字」：开着时对方说的话可以推到本机显示
+// （对方自己推、托付中继推，或把声音交给本机调，都按「字是谁的」那台机器判断）。
+// 凭证一律签成「调用 + 送字」，开关只在名单上：主人随时开关，不用重签、不用再发一次凭证。
+//
 // 这个包不依赖 Wails，界面绑定在 App 的 api.go 里；多进程联调也直接用它。
 package nodeentry
 
@@ -48,6 +52,8 @@ type Machine struct {
 	// Token 是签给它的调用凭证。绑定了这台机器，别人拿到也用不了，所以和名单存在一起。
 	Token   string    `json:"token,omitempty"`
 	Expires time.Time `json:"expires,omitzero"`
+	// Deliver 是「可以给我送字」：允许它把它说的话推到本机显示。默认关。
+	Deliver bool `json:"deliver,omitempty"`
 }
 
 // Settings 是要存盘的设置（App 把它并进 app-api.json）。
@@ -66,6 +72,9 @@ type MachineStatus struct {
 	Expired  bool      `json:"expired"`
 	HasToken bool      `json:"hasToken"`
 	Active   int       `json:"active"` // 正在进行的会话数
+	Deliver  bool      `json:"deliver"`
+	// TokenDeliver：签给它的凭证带不带送字权限。早先签的凭证只有调用权限，要重新签发才能送字。
+	TokenDeliver bool `json:"tokenDeliver"`
 }
 
 // Status 是节点入口的状态。
@@ -93,6 +102,8 @@ type Options struct {
 	TTL  time.Duration // 0 = DefaultTTL
 	// Addr 覆盖监听地址（测试用回环地址）；空 = 所有地址上的 Port。
 	Addr string
+	// Inbox 收名单里的机器推给本机的字；nil 时本机不收字。
+	Inbox nodegw.Inbox
 }
 
 // Host 管节点入口和名单。所有方法可并发调用。
@@ -121,6 +132,7 @@ func New(o Options) *Host {
 			TenantFunc: o.Tenant,
 			Identity:   o.Identity,
 			Admit:      h.admit,
+			Inbox:      o.Inbox,
 		}
 		if o.Revocations != "" {
 			h.srv.Revoked = nodegw.NewRevocationFile(o.Revocations).Revoked
@@ -136,14 +148,25 @@ func New(o Options) *Host {
 }
 
 // admit 只放行此刻还在名单里的机器。凭证（签名、过期、撤销、绑定）已由节点协议验过。
-func (h *Host) admit(c node.Caller, _ node.Request) error {
+//
+// 送字（以及替人送字的量往返）按「字是谁的」判断：Origin 那台要在名单里且开了「可以给我送字」；
+// 替它推的中继不用在名单里，它拿的是 Origin 往下分的凭证和来源证明，节点协议已经验过。
+func (h *Host) admit(c node.Caller, req node.Request) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.http == nil {
 		return errors.New("节点入口已关闭")
 	}
-	if !slices.ContainsFunc(h.cfg.Allow, func(m Machine) bool { return m.ID == c.ID }) {
+	who, deliver := c.ID, req.Op == node.OpDeliver
+	if c.Origin != "" {
+		who, deliver = c.Origin, true
+	}
+	i := slices.IndexFunc(h.cfg.Allow, func(m Machine) bool { return m.ID == who })
+	if i < 0 {
 		return errors.New("这台机器不在主人的允许名单里")
+	}
+	if deliver && !h.cfg.Allow[i].Deliver {
+		return fmt.Errorf("主人没有允许「%s」给本机送字", h.cfg.Allow[i].Name)
 	}
 	return nil
 }
@@ -270,6 +293,7 @@ func (h *Host) statusLocked() Status {
 		st.Machines = append(st.Machines, MachineStatus{
 			ID: m.ID, Name: m.Name, Added: m.Added, Expires: m.Expires,
 			Expired: m.Token != "" && now.After(m.Expires), HasToken: m.Token != "", Active: active[m.ID],
+			Deliver: m.Deliver, TokenDeliver: tokenDelivers(m.Token),
 		})
 	}
 	return st
@@ -345,7 +369,17 @@ func CheckID(id string) error {
 	return nil
 }
 
-// issue 签一张只有 holder 那台机器能用的调用凭证（本机所有模型，不限 profile）。
+// tokenDelivers 看凭证带不带送字权限；解析不了当作不带。
+func tokenDelivers(token string) bool {
+	if token == "" {
+		return false
+	}
+	tok, err := stream.ParseToken(token)
+	return err == nil && tok.Rights()&stream.RightDeliver != 0
+}
+
+// issue 签一张只有 holder 那台机器能用的凭证：调用（本机所有模型，不限 profile）+ 送字。
+// 送字放不放行看名单上的开关，凭证先带上，主人开关时不用重签。
 func (h *Host) issue(holder string) (string, time.Time, error) {
 	pub, err := stream.ParseID(holder)
 	if err != nil {
@@ -353,7 +387,7 @@ func (h *Host) issue(holder string) (string, time.Time, error) {
 	}
 	exp := time.Now().Add(h.o.TTL).Truncate(time.Second)
 	tok, err := stream.Issue(h.o.Identity, stream.NodeAddr(h.o.Identity.PublicKey()), stream.Caveats{
-		Rights: stream.RightCall, Holder: pub, NotAfter: exp,
+		Rights: stream.RightCall | stream.RightDeliver, Holder: pub, NotAfter: exp,
 	})
 	if err != nil {
 		return "", time.Time{}, err
@@ -428,6 +462,23 @@ func (h *Host) Remove(id string) (Status, error) {
 		return st, fmt.Errorf("已移出名单并断开，但写撤销名单失败：%w", rerr)
 	}
 	return st, nil
+}
+
+// SetDeliver 打开或关闭「可以给我送字」。关的时候它正在推进来的字立即断开。
+func (h *Host) SetDeliver(id string, on bool) (Status, error) {
+	h.mu.Lock()
+	i := slices.IndexFunc(h.cfg.Allow, func(m Machine) bool { return m.ID == id })
+	if i < 0 {
+		st := h.statusLocked()
+		h.mu.Unlock()
+		return st, errors.New("这台机器不在名单里")
+	}
+	err := h.change(func(s *Settings) error { s.Allow[i].Deliver = on; return nil })
+	h.mu.Unlock()
+	if err == nil && !on {
+		h.recheck()
+	}
+	return h.Status(), err
 }
 
 // Renew 给名单里的一台机器重新签一张凭证（旧的撤销）：凭证快过期、或者对方说弄丢了时用。

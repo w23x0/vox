@@ -182,6 +182,17 @@ export default function ApiSettings() {
                     {m.active > 0 ? `正在用（${m.active}）· ` : ""}
                     {!m.hasToken ? "还没有凭证" : m.expired ? "凭证已过期" : `凭证到 ${new Date(m.expires).toLocaleDateString()}`}
                   </span>
+                  <label
+                    className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                    title={
+                      m.deliver && !m.tokenDeliver
+                        ? "签给它的是旧凭证，不带送字权限：点右边的「重新签发」，把新凭证再发给对方"
+                        : "开着时它说的话可以推到本机显示（「听懂别人」和悬浮字幕里）"
+                    }
+                  >
+                    <Switch size="sm" checked={m.deliver} onCheckedChange={(v) => run(VoxService.SetMachineDeliver(m.id, v))} />
+                    <span className={m.deliver && !m.tokenDeliver ? "text-destructive" : ""}>可以给我送字</span>
+                  </label>
                   <Button size="sm" variant="outline" disabled={!m.hasToken} onClick={() => copyToken(m.id)}>
                     <Copy />
                     {copiedId === m.id ? "已复制" : "复制凭证"}
@@ -210,7 +221,7 @@ export default function ApiSettings() {
             </Button>
           </div>
           <div className="text-xs text-muted-foreground">
-            加入后点「复制凭证」发给对方。凭证只有那台电脑能用，别人拿到也用不了。地址是明文连接，跨网络时内容可能被中间人看到。
+            加入后点「复制凭证」发给对方。凭证只有那台电脑能用，别人拿到也用不了。打开「可以给我送字」后，对方说的话会推到本机显示，随时可以关。地址是明文连接，跨网络时内容可能被中间人看到。
           </div>
         </CardContent>
       </Card>

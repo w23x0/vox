@@ -5,6 +5,7 @@ import type { OverlayConfig } from "../bindings/github.com/w23x0/Vox/app";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import * as AppEvents from "../bindings/events";
 import { CaptionScreen, useLiveCaptions } from "./caption";
+import { asHeard } from "./remote";
 
 // 悬浮字幕窗的页面。窗口本身透明、点穿、置顶、铺满屏幕（Go 侧用 layer-shell 设好），
 // 这里只是共享显示引擎的一个承载方：从 Wails 事件拿设置和字幕快照，交给引擎去画。
@@ -21,9 +22,11 @@ export default function Overlay() {
     VoxService.OverlayConfig().then((c) => setCfg((cur) => cur ?? c));
     const offCfg = Events.On(AppEvents.Overlay, (ev) => setCfg(ev.data));
     const offCap = Events.On(AppEvents.Caption, (ev) => {
-      const c = ev.data;
+      const c = asHeard(ev.data);
       if (c.kind === Kind.Speak && !includeSpeak.current) return;
-      push({ stream: c.kind, role: c.role, id: c.id, ref: c.ref, text: c.text, final: c.final });
+      // 别的机器推来的字跟「听懂别人」走同一路；译文前面带上说话人。
+      const text = c.from && c.role === "target" ? `${c.from}：${c.text}` : c.text;
+      push({ stream: c.kind, role: c.role, id: c.id, ref: c.ref, text, final: c.final });
     });
     const onResize = () => setHeight(window.innerHeight);
     window.addEventListener("resize", onResize);

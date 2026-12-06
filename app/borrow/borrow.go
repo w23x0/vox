@@ -29,6 +29,9 @@ type Entry struct {
 	ID        string    `json:"id"` // 对方的机器身份，从凭证里取
 	Added     time.Time `json:"added"`
 	Refreshed time.Time `json:"refreshed"` // 上次问到对方模型列表的时间
+	// Send 是「把我说的话送过去」：本机说话时，字也推到这台机器上显示。对方要在它的名单里允许本机送字，
+	// 签给本机的凭证才带送字权限。
+	Send bool `json:"send,omitempty"`
 	nodedrv.Machine
 }
 
@@ -42,6 +45,9 @@ type Status struct {
 	Refreshed time.Time `json:"refreshed"`
 	Expires   time.Time `json:"expires,omitzero"` // 凭证到期时间（读不出时为零）
 	Expired   bool      `json:"expired"`
+	Send      bool      `json:"send"`
+	// CanDeliver：对方签的凭证带送字权限。对方的开关关着时照样会被拒（凭证里看不出开关）。
+	CanDeliver bool `json:"canDeliver"`
 }
 
 type file struct {
@@ -146,7 +152,7 @@ func (s *Store) Status() []Status {
 	out := make([]Status, 0, len(s.list))
 	now := time.Now()
 	for _, e := range s.list {
-		st := Status{Name: e.Name, ID: e.ID, URL: e.URL, Mine: e.Mine, Refreshed: e.Refreshed, Models: []string{}}
+		st := Status{Name: e.Name, ID: e.ID, URL: e.URL, Mine: e.Mine, Refreshed: e.Refreshed, Models: []string{}, Send: e.Send}
 		for _, p := range e.Profiles {
 			st.Models = append(st.Models, p.Name)
 		}
@@ -154,19 +160,52 @@ func (s *Store) Status() []Status {
 			if exp := tok.NotAfter(); exp.Unix() > 0 {
 				st.Expires, st.Expired = exp, now.After(exp)
 			}
+			st.CanDeliver = tok.Rights()&stream.RightDeliver != 0
 		}
 		out = append(out, st)
 	}
 	return out
 }
 
-// Put 加一条，或替换同一台机器的那条（保留最初加入的时间）。先存盘再生效。
+// Receivers 是本机说话时字还要送到的机器（勾了「把我说的话送过去」、凭证带送字权限的那些），
+// 交给 drivers/node.NewReceiver。names 和它一一对应，给面板显示。
+func (s *Store) Receivers() (cfgs []nodedrv.ReceiverConfig, names []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.list {
+		if !e.Send {
+			continue
+		}
+		tok, err := stream.ParseToken(e.Token)
+		if err != nil || tok.Rights()&stream.RightDeliver == 0 {
+			continue
+		}
+		cfgs = append(cfgs, nodedrv.ReceiverConfig{URL: e.URL, Token: e.Token, Identity: e.Identity})
+		names = append(names, e.Name)
+	}
+	return cfgs, names
+}
+
+// SetSend 打开或关闭「把我说的话送过去」。先存盘再生效。
+func (s *Store) SetSend(id string, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.list, func(x Entry) bool { return x.ID == id })
+	if i < 0 {
+		return errors.New("名单里没有这台电脑")
+	}
+	list := slices.Clone(s.list)
+	list[i].Send = on
+	return s.saveLocked(list)
+}
+
+// Put 加一条，或替换同一台机器的那条（保留最初加入的时间和「把我说的话送过去」）。先存盘再生效。
 func (s *Store) Put(e Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := slices.Clone(s.list)
 	if i := slices.IndexFunc(list, func(x Entry) bool { return x.ID == e.ID }); i >= 0 {
-		e.Added = list[i].Added
+		e.Added, e.Send = list[i].Added, list[i].Send
 		list[i] = e
 	} else {
 		list = append(list, e)
@@ -223,13 +262,19 @@ func Discover(ctx context.Context, r Request, self *stream.Identity, identityPat
 	if err != nil {
 		return Entry{}, explain(err, url)
 	}
-	if len(ps) == 0 {
+	if len(ps) == 0 && !delivers(r.Token) {
 		return Entry{}, errors.New("连上了，但对方没有能借给你的模型（对方可能还没填任何厂商的密钥）")
 	}
 	now := time.Now()
 	return Entry{Name: r.Name, ID: id, Added: now, Refreshed: now, Machine: nodedrv.Machine{
 		URL: url, Token: r.Token, Mine: r.Mine, Profiles: ps, Identity: identityPath,
 	}}, nil
+}
+
+// delivers：凭证带送字权限。对方没有模型可借时，这台机器照样可以收本机推过去的字。
+func delivers(token string) bool {
+	tok, err := stream.ParseToken(strings.TrimSpace(token))
+	return err == nil && tok.Rights()&stream.RightDeliver != 0
 }
 
 // explain 把连接和凭证错误翻成主人看得懂的话。

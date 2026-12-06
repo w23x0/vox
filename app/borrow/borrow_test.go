@@ -5,9 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/w23x0/Vox/app/nodeentry"
+	"github.com/w23x0/Vox/contract"
+	nodedrv "github.com/w23x0/Vox/drivers/node"
 	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/gateway/nodegw"
+	"github.com/w23x0/Vox/queue"
 	"github.com/w23x0/Vox/stream"
 
 	_ "github.com/w23x0/Vox/drivers/echo"
@@ -99,7 +104,136 @@ func TestDiscoverAndStore(t *testing.T) {
 	if ms := s2.Machines(); len(ms) != 1 || ms[0].Token != tok {
 		t.Fatalf("Machines = %+v", ms)
 	}
+	// 「把我说的话送过去」：凭证带送字权限才交给内核；刷新（再 Put）不丢开关；重启后还在。
+	if !st[0].CanDeliver || st[0].Send {
+		t.Fatalf("送字状态：%+v", st[0])
+	}
+	if cfgs, _ := s2.Receivers(); len(cfgs) != 0 {
+		t.Fatal("没勾不该送")
+	}
+	if err := s2.SetSend(b.ID(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Put(got); err != nil {
+		t.Fatal(err)
+	}
+	s3, _ := Load(path)
+	if cfgs, names := s3.Receivers(); len(cfgs) != 1 || cfgs[0].URL != got.URL || cfgs[0].Token != tok || names[0] != "改名" || !s3.Status()[0].Send {
+		t.Fatalf("Receivers = %+v %v", cfgs, names)
+	}
+	if err := s2.SetSend("nobody", true); err == nil {
+		t.Fatal("不在名单里的应报错")
+	}
 	if err := s2.Remove(b.ID()); err != nil || len(s2.Status()) != 0 {
 		t.Fatalf("Remove：%v", err)
+	}
+}
+
+// 两个 App：B 开节点入口、名单里允许 A 送字；A 借 B 的模型、勾了「把我说的话送过去」。
+// A 说话时字到 B 的收件（这里 A 没有本机模型，由 B 调，字不走网直接进 B）；B 关掉开关后 A 再说话，B 不接。
+func TestSendToBorrowed(t *testing.T) {
+	dir := t.TempDir()
+	b, _ := stream.LoadOrCreateIdentity(filepath.Join(dir, "b"))
+	aPath := filepath.Join(dir, "a")
+	a, _ := stream.LoadOrCreateIdentity(aPath)
+	e := engine.New(nil)
+	t.Cleanup(func() { e.Shutdown(context.Background()) })
+	bTen, err := e.AddTenant(engine.TenantConfig{ID: "b", Profiles: map[string]engine.Profile{"echo": {Driver: "echo"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan string, 4)
+	inbox := func(in nodegw.Inbound) (func(contract.Frame) error, func(error)) {
+		var sb strings.Builder
+		return func(f contract.Frame) error {
+				if f.Kind == contract.KindText {
+					sb.Write(f.Data)
+				}
+				return nil
+			}, func(err error) {
+				end := "ok"
+				if err != nil {
+					end = err.Error()
+				}
+				got <- in.From + "|" + in.Via + "|" + sb.String() + "|" + end
+			}
+	}
+	h := nodeentry.New(nodeentry.Options{
+		Identity: b, Revocations: filepath.Join(dir, "revoked"),
+		Tenant: func() (*engine.Tenant, error) { return bTen, nil },
+		Save:   func(nodeentry.Settings) error { return nil }, Addr: "127.0.0.1:0", Inbox: inbox,
+	})
+	t.Cleanup(h.Close)
+	if _, err := h.SetOpen(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Add(a.ID(), "A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SetDeliver(a.ID(), true); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := h.Token(a.ID())
+
+	ent, err := Discover(context.Background(), Request{Name: "B", Addr: h.Addr(), Token: tok}, a, aPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := Load(filepath.Join(dir, "borrow.json"))
+	if err := s.Put(ent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSend(b.ID(), true); err != nil {
+		t.Fatal(err)
+	}
+	profiles, mine, err := nodedrv.Merge(map[string]engine.Profile{}, s.Machines())
+	if err != nil {
+		t.Fatal(err)
+	}
+	aTen, err := e.AddTenant(engine.TenantConfig{ID: "a", Profiles: profiles, MyMachines: mine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	say := func(text string) error {
+		cfgs, _ := s.Receivers()
+		var recv []contract.Receiver
+		for _, c := range cfgs {
+			r, err := nodedrv.NewReceiver(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recv = append(recv, r)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		ss, err := aTen.Open(ctx, engine.OpenOptions{Profile: "echo", Mode: contract.Unary, Deliver: recv})
+		if err != nil {
+			return err
+		}
+		sub := ss.Subscribe(queue.Reliable, 64)
+		ss.Start()
+		_ = ss.Send(ctx, contract.Text(text))
+		ss.CloseInput()
+		for range sub.C() {
+		}
+		<-ss.Done()
+		return ss.Err()
+	}
+	if err := say("你好"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case g := <-got:
+		if want := a.ID() + "|" + b.ID() + "|你好|ok"; g != want {
+			t.Fatalf("B 收到 %q，要 %q", g, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("B 没收到字")
+	}
+	if _, err := h.SetDeliver(a.ID(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := say("再说一句"); err == nil || !strings.Contains(err.Error(), "送字") {
+		t.Fatalf("B 关掉开关后应拒绝：%v", err)
 	}
 }

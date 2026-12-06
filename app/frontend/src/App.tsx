@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Events } from "@wailsio/runtime";
 import { ArrowLeft, RefreshCw, Settings as SettingsIcon, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
+import type { AudioStatus, BorrowedMachine, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
 import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Caption, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
@@ -21,11 +21,13 @@ import HotkeySettings from "./HotkeySettings";
 import ModelSettings, { keysSummary } from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
 import { Switch } from "@/components/ui/switch";
+import { asHeard } from "./remote";
 import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
-type Row = { source?: string; target?: string; done: boolean };
+// from 是别的机器推过来的字的说话人（见 remote.ts），本机的字没有。
+type Row = { source?: string; target?: string; done: boolean; from?: string };
 type Board = { order: string[]; rows: Record<string, Row>; alias: Record<string, string> };
 const emptyBoard = (): Board => ({ order: [], rows: {}, alias: {} });
 const MAX_ROWS = 80;
@@ -36,6 +38,7 @@ function applyCaption(b: Board, c: Caption): Board {
   let order = b.order;
   const row: Row = { ...(rows[rowId] ?? { done: false }) };
   if (!rows[rowId]) order = [...order, rowId];
+  if (c.from) row.from = c.from;
   if (c.role === "source") row.source = c.text;
   else {
     row.target = c.text;
@@ -112,6 +115,8 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
+  // 借来的机器里能收字的（对方签的凭证带送字权限），在「让别人听懂我」里列成「送到」的开关。
+  const [borrowed, setBorrowed] = useState<BorrowedMachine[]>([]);
   const overlay = useOverlay(settings.overlay, (o) => update({ overlay: o }));
   const vrchat = useVRChat(settings.vrchat, (v) => update({ vrchat: v }));
   const hotkeys = useHotkeys(!!settings.hotkeys, (on) => update({ hotkeys: on }));
@@ -124,15 +129,23 @@ export default function App() {
     const offAudio = Events.On(AppEvents.Audio, (ev) => setAudio(ev.data));
     VoxService.AudioStatus().then(setAudio);
     const offStatus = Events.On(AppEvents.Status, (ev) => setStatus((s) => ({ ...s, [ev.data.kind]: ev.data })));
-    const offCaption = Events.On(AppEvents.Caption, (ev) =>
-      setBoards((b) => ({ ...b, [ev.data.kind]: applyCaption(b[ev.data.kind], ev.data) })),
-    );
+    const offCaption = Events.On(AppEvents.Caption, (ev) => {
+      const c = asHeard(ev.data);
+      setBoards((b) => ({ ...b, [c.kind]: applyCaption(b[c.kind], c) }));
+    });
     return () => {
       offAudio();
       offStatus();
       offCaption();
     };
   }, []);
+
+  // 回到主界面时重读：设置里可能刚加了、删了借来的电脑。
+  useEffect(() => {
+    if (view === "main") VoxService.Borrowed().then((b) => setBorrowed(b.machines ?? []));
+  }, [view]);
+  const setSend = (id: string, on: boolean) =>
+    VoxService.SetBorrowedSend(id, on).then((b) => setBorrowed(b.machines ?? []));
 
   // 换了密钥、借来的电脑变了，可用的模型跟着变。
   const onModels = () => VoxService.Models().then((m) => setModels(m ?? []));
@@ -249,6 +262,18 @@ export default function App() {
                   onChange={(v) => vrchat.cfg && vrchat.change({ ...vrchat.cfg, enabled: v })}
                   onSettings={() => setView("vrchat")}
                 />
+                {borrowed
+                  .filter((m) => m.canDeliver)
+                  .map((m) => (
+                    <Output
+                      key={m.id}
+                      label={`${m.name} 的 Vox`}
+                      hint="字推过去显示在对方那边；由哪台机器调模型按整条路的快慢自动定，下次开始时生效"
+                      checked={m.send}
+                      onChange={(v) => setSend(m.id, v)}
+                      onSettings={() => setView("models")}
+                    />
+                  ))}
                 <Output
                   label="悬浮字幕"
                   hint={overlayOn ? "我说的也显示在悬浮字幕里" : "先在左边打开悬浮字幕"}
@@ -688,6 +713,7 @@ function Panel(p: PanelProps) {
             const r = p.board.rows[id];
             return (
               <div key={id}>
+                {r.from && <div className="text-xs font-medium text-muted-foreground">{r.from}</div>}
                 {r.source && <div className="text-xs text-muted-foreground">{r.source}</div>}
                 {r.target && <div className={r.done ? "text-[15px] leading-relaxed" : "text-[15px] leading-relaxed text-foreground/70"}>{r.target}</div>}
               </div>
@@ -708,6 +734,7 @@ function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
   return (
     <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={`${route.model}${route.node ? "\n" + route.node : ""}`}>
       {machine} · {route.path} {route.vendor}
+      {route.deliver?.length ? ` · 也送到 ${route.deliver.join("、")}` : ""}
     </span>
   );
 }
