@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -55,6 +56,7 @@ type overlayState struct {
 	win     *application.WebviewWindow
 	force   bool                // 命令行 -overlay：第一次 SetOverlay 时强制打开（只影响本次运行，不写进保存的设置）
 	style   *captionstyle.Style // 命令行 -caption-style：第一次 SetOverlay 时用这份样式代替保存的样式（同上）
+	speak   bool                // 命令行 -replay：第一次 SetOverlay 时打开「包含说出去」，录制里的两路都上屏（同上）
 }
 
 // OverlaySupport 返回当前桌面是否支持悬浮字幕。
@@ -114,6 +116,9 @@ func (s *VoxService) SetOverlay(cfg OverlayConfig) (OverlayConfig, error) {
 	if s.ov.force {
 		cfg.Enabled, s.ov.force = true, false
 	}
+	if s.ov.speak {
+		cfg.IncludeSpeak, s.ov.speak = true, false
+	}
 	if cfg.Enabled && !s.overlaySupportLocked().Supported {
 		cfg.Enabled = false
 	}
@@ -147,6 +152,7 @@ func (s *VoxService) createOverlayLocked() error {
 		BackgroundType:   application.BackgroundTypeTransparent,
 		BackgroundColour: application.NewRGBA(0, 0, 0, 0),
 		URL:              "/#overlay",
+		Linux:            application.LinuxWindow{WebviewGpuPolicy: overlayGPUPolicy()},
 	})
 	// 应用已在运行时 NewWithOptions 会同步在 GTK 主线程上建好原生窗口，这里一定拿得到。
 	ptr := w.NativeWindow()
@@ -173,4 +179,25 @@ func (s *VoxService) closeOverlay() {
 	if w != nil {
 		w.Close()
 	}
+}
+
+// overlayGPUPolicy 决定悬浮窗 webview 用不用硬件加速合成。
+//
+// 有显卡时用（默认）：合成交给 GPU。没有显卡时（没有 /dev/dri/renderD* 渲染节点）WebKit 照样走 GL 合成，
+// 只是由 Mesa 的软件实现（llvmpipe）在 CPU 上模拟——沙盒 sway 里实测这是大头：跑马灯预设悬浮窗进程吃约 1.6 个核、
+// 只有 45 帧左右且常卡顿，perf 显示约 3/4 的时间在 llvmpipe 线程里；关掉加速改走纯 CPU 绘制后稳 60 帧、
+// 页面进程约半个核。所以没有显卡时直接关掉。
+// 环境变量 VOX_OVERLAY_GPU=always / never 可强制（真机上对比用）。
+func overlayGPUPolicy() application.WebviewGpuPolicy {
+	switch os.Getenv("VOX_OVERLAY_GPU") {
+	case "always":
+		return application.WebviewGpuPolicyAlways
+	case "never":
+		return application.WebviewGpuPolicyNever
+	}
+	if nodes, _ := filepath.Glob("/dev/dri/renderD*"); len(nodes) == 0 {
+		log.Printf("没有找到显卡渲染节点，悬浮窗关掉硬件加速合成（软件模拟比纯 CPU 绘制更慢）")
+		return application.WebviewGpuPolicyNever
+	}
+	return application.WebviewGpuPolicyAlways
 }

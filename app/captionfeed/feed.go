@@ -15,7 +15,9 @@
 package captionfeed
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -115,4 +117,34 @@ func (r *Recorder) Close() error {
 		r.err = err
 	}
 	return r.err
+}
+
+// Load 读一份录制文件，返回其中的快照（跳过首行 Header）。回放用：开发参数 -replay、测试。
+func Load(path string) ([]Snapshot, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []Snapshot
+	for i, line := range bytes.Split(b, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		if i == 0 {
+			var h Header
+			if json.Unmarshal(line, &h) == nil && h.Vox == "captions" {
+				if h.V > Version {
+					return nil, fmt.Errorf("录制格式版本 %d 比本程序认识的 %d 新", h.V, Version)
+				}
+				continue
+			}
+		}
+		var s Snapshot
+		if err := json.Unmarshal(line, &s); err != nil {
+			return nil, fmt.Errorf("第 %d 行：%w", i+1, err)
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }

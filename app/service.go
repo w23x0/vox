@@ -54,7 +54,8 @@ type VoxService struct {
 	hk  hotkeyState  // 全局热键（hotkeys.go）
 	vrc vrchatState  // VRChat 聊天框输出（vrchat.go）
 
-	rec *captionfeed.Recorder // 命令行 -record：录字幕快照（开发用），nil = 不录
+	rec     *captionfeed.Recorder // 命令行 -record：录字幕快照（开发用），nil = 不录
+	ovStats bool                  // 命令行 -overlay-stats：悬浮窗页面统计帧率并写日志（开发用）
 }
 
 // ServiceStartup 在窗口出现前由 Wails 调用。

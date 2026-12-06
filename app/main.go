@@ -30,6 +30,9 @@ func main() {
 	overlay := flag.Bool("overlay", false, "本次运行强制打开悬浮字幕（不改保存的设置）")
 	styleFile := flag.String("caption-style", "", "本次运行使用这份字幕样式 JSON（captionstyle.Style 格式，缺的字段取默认值；不改保存的设置）")
 	record := flag.String("record", "", "开发用：把本次运行的字幕快照带时间戳录到这个 jsonl 文件（格式见 app/captionfeed，观看平台回放用）")
+	replay := flag.String("replay", "", "开发用：启动后按录制里的时间把这个 jsonl 的字幕快照当成流水线输出推出去（悬浮窗、VRChat 都会收到），不需要音频和模型")
+	ovStats := flag.Bool("overlay-stats", false, "开发用：悬浮窗每 5 秒把帧率、帧间隔、脚本耗时写进日志")
+	replayLoop := flag.Bool("replay-loop", false, "开发用：-replay 放完后从头再放")
 	flag.Parse()
 
 	// 尽早读：GTK 初始化时会读走并清掉这两个环境变量（它要拿来激活自己的第一个窗口）。
@@ -44,6 +47,7 @@ func main() {
 		svc.rec = rec
 	}
 	svc.ov.force = *overlay
+	svc.ovStats = *ovStats
 	if *styleFile != "" {
 		st, err := loadStyle(*styleFile)
 		if err != nil {
@@ -106,6 +110,17 @@ func main() {
 					log.Printf("-listen %s: %v", *listen, err)
 				}
 			}()
+		})
+	}
+
+	if *replay != "" {
+		snaps, err := captionfeed.Load(*replay)
+		if err != nil {
+			log.Fatalf("-replay: %v", err)
+		}
+		svc.ov.speak = true
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			go svc.replay(snaps, *replayLoop)
 		})
 	}
 

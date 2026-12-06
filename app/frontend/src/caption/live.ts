@@ -18,6 +18,7 @@ export type CaptionInput = {
 };
 
 const KEEP = 60; // 时间线最多保留最近多少句
+const MIN_FRAME_MS = 1000 / 60 - 2; // 帧间隔下限；留 2ms 余量，60Hz 屏上 rAF 的抖动不会被误跳
 
 export function useLiveCaptions(style: Style | null) {
   const t0 = useRef(performance.now());
@@ -29,11 +30,17 @@ export function useLiveCaptions(style: Style | null) {
   const linger = useRef(5000);
   linger.current = style ? lingerMs(style) : 5000;
 
+  const drawn = useRef(-Infinity); // 上一次推进 now 的时刻
+
   const run = useCallback(() => {
     if (raf.current) return;
     const tick = () => {
       const t = performance.now() - t0.current;
-      setNow(t);
+      // 最多 60 帧：字幕不需要更高，高刷屏或 WebKit 不跟显示器同步时（沙盒里关掉合成模式实测 113 帧）只是白烧 CPU。
+      if (t - drawn.current >= MIN_FRAME_MS) {
+        drawn.current = t;
+        setNow(t);
+      }
       raf.current = t - last.current < linger.current ? requestAnimationFrame(tick) : 0;
     };
     raf.current = requestAnimationFrame(tick);

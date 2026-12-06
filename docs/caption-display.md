@@ -52,6 +52,7 @@
 ## 出口
 
 - **悬浮窗**：设置页「悬浮字幕」= 预设卡片 + 实时预览（循环播内置 game-night 录制）+ 动态 / 区域 / 外观三栏微调；「包含说出去」是悬浮窗自己的过滤开关。
+- **真悬浮窗回放 / 性能**：`vox-app -overlay -replay <录制.jsonl> [-replay-loop] [-overlay-stats] [-caption-style <样式.json>]` 把录制当流水线输出推给悬浮窗（不需要音频和模型），`-overlay-stats` 每 5 秒在日志里写帧率、慢帧、每帧脚本耗时。无头 sway 里逐个预设跑：`app/tools/overlaybench/run.sh`。
 - **观看平台**（`cd app && ./view.sh`）：所有预设并排同步回放任意录制，打分存 `recordings/ratings/presets.json`。
 - **OBS 字幕页**：暂缓；引擎不依赖 Wails，可直接复用。
 
@@ -63,4 +64,4 @@ v1 样式（`alignment` / `maxCues` / `showOriginal` / `fadeIn` / `hideAfter` �
 
 - 预设里的颜色（「说出去」染色 `#9fd3ff`）是数据，不是引擎常量；更多路（第三方插件的 stream）同样按名字匹配。
 - 改口的录制样例：game-night（qwen3.8 实时翻译，只追加）、revise-night（本机 SenseVoice 整句重识别 + argos 逐次重译，原文 54 次、译文 138 次真实改词；生成脚本 `app/tools/reviserec`）。
-- 悬浮窗继续用 webview 还是改原生渲染器，等这套行为在真实使用里稳定后再定。
+- 悬浮窗渲染：2026-12-06 在沙盒真悬浮窗里测过（数字见 ROADMAP P1「字幕显示体验」），继续用 webview。没有显卡时悬浮窗自动关掉硬件加速（软件模拟 GL 比纯 CPU 绘制慢得多）；动画循环最多 60 帧。
