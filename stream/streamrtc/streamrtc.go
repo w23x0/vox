@@ -188,8 +188,8 @@ func post(ctx context.Context, url string, offer *webrtc.SessionDescription) (*w
 // conn 把一条 DataChannel 包成 stream.Conn。pc 非 nil 时这条连接独占 PeerConnection，关闭时一起关；
 // 为 nil 时 PeerConnection 归 Link 管，关闭只关这条 DataChannel。
 type conn struct {
-	pc      *webrtc.PeerConnection
-	link    *Link
+	pc     *webrtc.PeerConnection
+	link   *Link
 	dc     *webrtc.DataChannel
 	in     chan []byte
 	low    chan struct{}
