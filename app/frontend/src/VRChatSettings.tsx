@@ -54,9 +54,9 @@ export default function VRChatSettings({ cfg, error, change }: Props) {
           <CardDescription>只发说完的整句译文；说话时聊天框显示「正在输入」。句子来得快时会合并，两条之间至少隔 2 秒，超过 144 字自动分条。</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <Toggle label="「说出去」的译文（我说的话）" checked={!!cfg?.speak} disabled={!cfg} onChange={(v) => cfg && change({ ...cfg, speak: v })} />
+          <Toggle label="我说的话的译文" checked={!!cfg?.speak} disabled={!cfg} onChange={(v) => cfg && change({ ...cfg, speak: v })} />
           <Toggle
-            label="「听进来」的译文（别人说的话，一般不需要）"
+            label="别人说的话的译文（一般不需要）"
             checked={!!cfg?.listen}
             disabled={!cfg}
             onChange={(v) => cfg && change({ ...cfg, listen: v })}

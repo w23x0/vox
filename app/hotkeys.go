@@ -20,8 +20,8 @@ const appID = "io.github.w23x0.vox" // 和单实例锁、.desktop 文件名一�
 
 // 动作清单。ID 一旦发布就别改：桌面按 ID 记用户选的按键，改了等于让用户重新绑一遍。
 var hotkeyActions = []shortcuts.Shortcut{
-	{ID: "toggle-listen", Description: "开始 / 停止「听进来」"},
-	{ID: "toggle-speak", Description: "开始 / 停止「说出去」（译音送进虚拟麦克风）"},
+	{ID: "toggle-listen", Description: "开始 / 停止「听懂别人」"},
+	{ID: "toggle-speak", Description: "开始 / 停止「让别人听懂我」（译音送进虚拟麦克风）"},
 	{ID: "toggle-overlay", Description: "显示 / 隐藏悬浮字幕"},
 }
 

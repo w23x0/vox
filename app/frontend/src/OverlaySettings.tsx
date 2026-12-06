@@ -41,7 +41,7 @@ export default function OverlaySettings({ support, cfg, error, change }: Props) 
           <CardAction className="flex items-center gap-5">
             <Toggle label="显示" checked={!!cfg?.enabled && !off} disabled={off || !cfg} onChange={(v) => cfg && change({ ...cfg, enabled: v })} />
             <Toggle
-              label="包含「说出去」"
+              label="也显示我说的"
               checked={!!cfg?.includeSpeak}
               disabled={off || !cfg}
               onChange={(v) => cfg && change({ ...cfg, includeSpeak: v })}
@@ -161,8 +161,8 @@ const UNITS = opts({ cues: "句块叠放", page: "一次一句", roll: "段落�
 const VS = opts({ bottom: "底部", middle: "中间", top: "顶部" });
 const HS = opts({ center: "居中", left: "靠左", right: "靠右" });
 const STREAMS = [
-  { id: "listen", name: "听进来" },
-  { id: "speak", name: "说出去" },
+  { id: "listen", name: "别人说的" },
+  { id: "speak", name: "我说的" },
 ];
 const weights = [300, 400, 500, 600, 700, 800, 900].map((w) => ({ value: w, label: String(w) }));
 
