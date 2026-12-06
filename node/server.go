@@ -99,6 +99,10 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		}
 		req.Mode = m
 	case OpDescribe:
+	case OpList:
+		if h.Profile != "" {
+			return nil, fmt.Errorf("%w：list 不带 profile", ErrBadRequest)
+		}
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
@@ -109,7 +113,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	default:
 		return nil, fmt.Errorf("%w：未知操作 %q", ErrBadRequest, h.Op)
 	}
-	if need == stream.RightCall && h.Profile == "" {
+	if need == stream.RightCall && h.Op != OpList && h.Profile == "" {
 		return nil, fmt.Errorf("%w：没写 profile", ErrBadRequest)
 	}
 
@@ -131,7 +135,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if grant.Holder != nil && !grant.Holder.Equal(pub) {
 		return nil, fmt.Errorf("%w：凭证绑定的是另一台机器", stream.ErrHolder)
 	}
-	if need == stream.RightCall && !grant.AllowsScope(h.Profile) {
+	if need == stream.RightCall && h.Op != OpList && !grant.AllowsScope(h.Profile) {
 		return nil, fmt.Errorf("%w：凭证不允许调 %q", stream.ErrForbidden, h.Profile)
 	}
 	return &ServerConn{

@@ -12,8 +12,10 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/borrow"
 	"github.com/w23x0/Vox/app/captionfeed"
 	"github.com/w23x0/Vox/app/pipeline"
+	nodedrv "github.com/w23x0/Vox/drivers/node" // 也注册了 node driver：借来的机器靠它当上游
 	"github.com/w23x0/Vox/engine"
 )
 
@@ -41,7 +43,9 @@ type VoxService struct {
 	mu      sync.Mutex
 	vendors []pipeline.Vendor    // 编进来的厂商（driver 报上来的），启动时定下
 	keys    map[string]vendorKey // 按 Vendor.ID，只有填了的
-	tenant  *engine.Tenant       // 一把密钥都没有时为 nil
+	tenant  *engine.Tenant       // 一把密钥都没有、也没借别的机器时为 nil
+	borrow  *borrow.Store        // 借来的机器（borrow.go）；名单文件读不出来时为 nil
+	bErr    string               // 名单读不出来的原因
 	running map[pipeline.Kind]*pipeline.Pipeline
 
 	api apiState // App 开的内核接口（api.go）
@@ -81,6 +85,7 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 			s.keys[v.ID] = vendorKey{key: k, source: src}
 		}
 	}
+	s.loadBorrow()
 	if err := s.rebuild(); err != nil {
 		return err
 	}
@@ -125,8 +130,9 @@ const tenantID = "local"
 // vendorKey 是一家厂商的密钥和它的来源。
 type vendorKey struct{ key, source string }
 
-// rebuild 按当前的各家密钥重建内核租户（每家的预设都变成 profile）。调用方保证没有会话在用旧租户，
-// 或者接受它们被打断。一把密钥都没有时没有租户。
+// rebuild 按当前的各家密钥和借来的机器重建内核租户：每家的预设都变成 profile，借来的机器的模型由内核
+// 和本机同名的合成路线（drivers/node.Merge）。调用方保证没有会话在用旧租户，或者接受它们被打断。
+// 一把密钥都没有、也没借机器时没有租户。
 func (s *VoxService) rebuild() error {
 	if s.tenant != nil {
 		s.tenant.Close()
@@ -137,10 +143,20 @@ func (s *VoxService) rebuild() error {
 		keys[id] = k.key
 	}
 	profiles := pipeline.Profiles(keys)
+	var mine []string
+	if s.borrow != nil {
+		merged, m, err := nodedrv.Merge(profiles, s.borrow.Machines())
+		if err != nil {
+			// 名单被手改坏了之类：借来的机器先不用，本机的模型照常。
+			log.Printf("借来的机器：%v", err)
+		} else {
+			profiles, mine = merged, m
+		}
+	}
 	if len(profiles) == 0 {
 		return nil
 	}
-	t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles})
+	t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles, MyMachines: mine})
 	if err != nil {
 		return err
 	}
@@ -233,14 +249,15 @@ func (s *VoxService) vendor(id string) (pipeline.Vendor, error) {
 	return pipeline.Vendor{}, fmt.Errorf("没有厂商 %q", id)
 }
 
-// busyLocked 说明为什么现在不能换密钥：换密钥要重建租户，会打断所有正在用模型的会话，包括从接口进来的。
-func (s *VoxService) busyLocked() error {
+// busyLocked 说明为什么现在不能换密钥、改借来的机器（what 是要做的事）：都要重建租户，会打断所有正在用模型的会话，
+// 包括从接口进来的。
+func (s *VoxService) busyLocked(what string) error {
 	if len(s.running) > 0 {
-		return errors.New("请先停止翻译再更换密钥")
+		return errors.New("请先停止翻译再" + what)
 	}
 	if s.tenant != nil {
 		if n := len(s.tenant.Sessions()); n > 0 {
-			return fmt.Errorf("还有 %d 个通过接口进来的会话在用模型，等它们结束再更换密钥", n)
+			return fmt.Errorf("还有 %d 个通过接口进来的会话在用模型，等它们结束再%s", n, what)
 		}
 	}
 	return nil
@@ -255,7 +272,7 @@ func (s *VoxService) SaveKey(vendor, key string) ([]VendorKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.busyLocked(); err != nil {
+	if err := s.busyLocked("更换密钥"); err != nil {
 		return nil, err
 	}
 	if err := saveKey(v, key); err != nil {
@@ -284,7 +301,7 @@ func (s *VoxService) DeleteKey(vendor string) ([]VendorKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.busyLocked(); err != nil {
+	if err := s.busyLocked("更换密钥"); err != nil {
 		return nil, err
 	}
 	if err := deleteKey(v); err != nil {

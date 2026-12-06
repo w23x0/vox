@@ -265,3 +265,66 @@ func TestCustomSelector(t *testing.T) {
 		t.Fatalf("via %q, seen %d, err %v", info.Via, len(sel.seen), err)
 	}
 }
+
+// 候选可以藏起来：列表里只有路线；别的机器来调时不经它自己转回去。
+func TestHiddenCandidatesAndCaller(t *testing.T) {
+	e := New(nil)
+	hidden := func(cfg string) Profile { p := hopProfile(cfg); p.Hidden = true; return p }
+	ten, err := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
+		"m@local": hidden(`{}`),
+		"m@peer":  hidden(`{"node":"peer"}`),
+		"m":       {Route: &RouteConfig{Candidates: []string{"m@peer", "m@local"}}},
+		"only":    hidden(`{"node":"peer"}`),
+		"o":       {Route: &RouteConfig{Candidates: []string{"only"}}},
+		"plain":   hopProfile(`{"node":"peer"}`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range ten.Profiles() {
+		names = append(names, p.Name)
+	}
+	if len(names) != 3 || names[0] != "m" || names[1] != "o" || names[2] != "plain" {
+		t.Fatalf("列表 = %v，应只有路线和普通 profile", names)
+	}
+	names = nil
+	for _, p := range ten.ProfilesFor("peer") {
+		names = append(names, p.Name)
+	}
+	if len(names) != 1 || names[0] != "m" {
+		t.Fatalf("给 peer 看的列表 = %v，应只有 m（o、plain 只能经 peer 自己）", names)
+	}
+
+	// 本机调：路线按配置顺序先试经 peer 的。
+	open := func(profile, caller string) (SessionInfo, error) {
+		s, err := ten.Open(context.Background(), OpenOptions{Profile: profile, Mode: contract.Unary, Caller: caller})
+		if err != nil {
+			return SessionInfo{}, err
+		}
+		s.Cancel()
+		<-s.Done()
+		return s.Info(), nil
+	}
+	if info, err := open("m", ""); err != nil || info.Node != "peer" {
+		t.Fatalf("本机调 m：%+v %v", info, err)
+	}
+	// peer 来调：跳过经 peer 的候选。
+	if info, err := open("m", "peer"); err != nil || info.Node != "" || info.Via != "m@local" {
+		t.Fatalf("peer 调 m：%+v %v", info, err)
+	}
+	for _, p := range []string{"o", "plain"} {
+		if _, err := open(p, "peer"); !errors.Is(err, ErrNoRoute) {
+			t.Fatalf("peer 调 %s 应是 ErrNoRoute：%v", p, err)
+		}
+	}
+	// 藏起来的仍能按名字直接调。
+	if _, err := open("m@local", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.AddTenant(TenantConfig{ID: "bad", Profiles: map[string]Profile{
+		"x": hopProfile(`{}`), "r": {Route: &RouteConfig{Candidates: []string{"x"}}, Hidden: true},
+	}}); err == nil {
+		t.Fatal("路线不能藏")
+	}
+}

@@ -1,11 +1,16 @@
 package pipeline
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/w23x0/Vox/contract"
+	nodedrv "github.com/w23x0/Vox/drivers/node"
 	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/stream"
 )
 
 // 没填密钥的厂商的模型也列出来，但标明原因；填了谁的就能用谁的。
@@ -86,5 +91,46 @@ func TestRouteOf(t *testing.T) {
 	r = routeOf(engine.SessionInfo{Node: "xyz", Security: contract.SecurityOwn}, m, names)
 	if r.Machine != "" || r.Node != "xyz" {
 		t.Fatalf("没起名字的机器：%+v", r)
+	}
+}
+
+// 没填密钥，但借到了别的电脑上的同名模型：模型列表里它可用（能力声明是上次问到的，对方不在线也一样）。
+func TestModelsBorrowed(t *testing.T) {
+	idPath := filepath.Join(t.TempDir(), "identity") // 不碰 ~/.config/vox
+	id, err := stream.LoadOrCreateIdentity(idPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := stream.Issue(id, stream.NodeAddr(id.PublicKey()), stream.Caveats{Rights: stream.RightCall, NotAfter: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := Profiles(map[string]string{"dashscope": "sk-test"})
+	eng := engine.New(nil)
+	ref, err := eng.AddTenant(engine.TenantConfig{ID: "ref", Profiles: remote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ps []node.Profile
+	for _, pi := range ref.Profiles() {
+		ps = append(ps, node.Profile{Name: pi.Name, Spec: pi.Spec})
+	}
+	ps = append(ps, node.Profile{Name: "friend-only", Spec: ps[0].Spec})
+	merged, _, err := nodedrv.Merge(Profiles(nil), []nodedrv.Machine{{URL: "ws://127.0.0.1:1/v1/node", Token: tok.String(), Profiles: ps, Identity: idPath}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := eng.AddTenant(engine.TenantConfig{ID: "t", Profiles: merged})
+	if err != nil {
+		t.Fatal(err)
+	}
+	avail := map[string]string{}
+	for _, m := range Models(ten) {
+		if m.Unavailable == "" {
+			avail[m.Name] = m.VendorName
+		}
+	}
+	if avail["dashscope/livetranslate"] == "" || avail["friend-only"] != "别的电脑" || avail["openai/translate"] != "" {
+		t.Fatalf("借来的模型：%v", avail)
 	}
 }

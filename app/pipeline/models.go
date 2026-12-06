@@ -98,10 +98,15 @@ func Models(t *engine.Tenant) []Model {
 			add(Model{Name: name, Title: ps.Title, Vendor: v.ID, VendorName: v.Name}, spec, ok)
 		}
 	}
-	// 租户里不是预设来的 profile（测试用的回环 driver、以后用户自己配的）也算，只要声明了实时翻译。
+	// 租户里不是预设来的 profile（测试用的回环 driver、别的电脑借来的、以后用户自己配的）也算，只要声明了实时翻译。
+	// 本机没编进这个 driver、只有别的电脑上有的模型是一条路线，没有 driver 名，厂商就写「别的电脑」。
 	for _, pi := range profiles {
 		if !seen[pi.Name] {
-			add(Model{Name: pi.Name, Vendor: pi.Driver, VendorName: pi.Driver}, pi.Spec, true)
+			vendor := pi.Driver
+			if vendor == "" && pi.Route != nil {
+				vendor = "别的电脑"
+			}
+			add(Model{Name: pi.Name, Vendor: vendor, VendorName: vendor}, pi.Spec, true)
 		}
 	}
 	return out
@@ -113,7 +118,7 @@ func pcmDuplex(s *contract.Spec) bool {
 }
 
 // ErrNoModel 是没有任何可用模型（一把密钥都没填）。
-var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里填写任意一家厂商的密钥")
+var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里填写任意一家厂商的密钥，或添加能借用的别的电脑")
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
 // source 空或 "auto" 表示自动识别。

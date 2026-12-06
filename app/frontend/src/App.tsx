@@ -132,10 +132,11 @@ export default function App() {
     };
   }, []);
 
-  // 换了密钥，可用的模型跟着变。
+  // 换了密钥、借来的电脑变了，可用的模型跟着变。
+  const onModels = () => VoxService.Models().then((m) => setModels(m ?? []));
   const onKeys = (k: VendorKey[]) => {
     setKeys(k);
-    VoxService.Models().then((m) => setModels(m ?? []));
+    onModels();
   };
   const names = makeNames(langs);
   const ready = usable(models).length > 0;
@@ -220,7 +221,7 @@ export default function App() {
           <HotkeySettings {...hotkeys} />
         </TabsContent>
         <TabsContent value="models" className="min-h-0 overflow-y-auto">
-          <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} />
+          <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} onModels={onModels} />
         </TabsContent>
         <TabsContent value="api" className="min-h-0 overflow-y-auto">
           <ApiSettings />

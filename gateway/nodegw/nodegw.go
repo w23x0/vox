@@ -147,7 +147,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	req, caller := sc.Request(), sc.Caller()
-	if req.Op != node.OpCall && req.Op != node.OpDescribe {
+	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList {
 		// 牵线归常开节点（node.Rendezvous），调用入口不接。
 		sc.Reject(fmt.Errorf("%w：这里只接调用，不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
@@ -174,6 +174,9 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}
 	if req.Op == node.OpDescribe {
 		return s.describe(cctx, sc, ten, req)
+	}
+	if req.Op == node.OpList {
+		return s.list(cctx, sc, ten, caller)
 	}
 	sess, err := ten.Open(cctx, engine.OpenOptions{
 		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID,
@@ -271,6 +274,20 @@ func (s *Server) describe(ctx context.Context, sc *node.ServerConn, ten *engine.
 	}
 	sc.Reject(node.ErrUnknownProfile)
 	return node.ErrUnknownProfile
+}
+
+// list 回这张凭证能调的 profile：凭证限了范围的只列范围内的；只能经调用方自己转回去的不列（调不成）。
+func (s *Server) list(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant, c node.Caller) error {
+	defer sc.Close()
+	var out []node.Profile
+	for _, p := range ten.ProfilesFor(c.ID) {
+		if c.Grant != nil && !c.Grant.AllowsScope(p.Name) {
+			continue
+		}
+		r, _ := ten.ProfileRoute(p.Name)
+		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: r})
+	}
+	return sc.Welcome(ctx, node.Welcome{Profiles: out})
 }
 
 // wireErr 把开会话的错误换成节点协议认识的错误值（对方据此判断要不要换路）。

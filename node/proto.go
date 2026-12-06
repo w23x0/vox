@@ -17,6 +17,8 @@
 //	服务端 → 调用方  done       调用结束：错误（如有）+ 累计用量；然后断开
 //
 // op 为 "describe" 时只回 welcome（带能力声明），不开会话。
+// op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
+// 调用方据此把对方的模型一次都配成自己的上游（桌面 App 的「经别的电脑」）。
 //
 // 同一套握手也用于常开节点的牵线（见 signal.go）：op 为 "register"（被调的节点挂上来等人连）
 // 或 "connect"（调用方要连某个节点），凭证要的权限是 RightSignal，由常开节点的主人签。
@@ -52,6 +54,7 @@ const (
 const (
 	OpCall     = "call"
 	OpDescribe = "describe"
+	OpList     = "list"
 	OpRegister = "register"
 	OpConnect  = "connect"
 )
@@ -91,6 +94,15 @@ type Welcome struct {
 	NotAfter int64          `json:"not_after"` // 凭证到期（unix 秒）；到期服务端断开
 	// Proof 是节点用自己的身份对这次握手的签名（见 transcript），证明调用方连到的就是凭证里那个节点。
 	Proof []byte `json:"proof"`
+	// Profiles 只在 list 时有：凭证能调的 profile。
+	Profiles []Profile `json:"profiles,omitempty"`
+}
+
+// Profile 是 list 回的一个 profile。
+type Profile struct {
+	Name  string         `json:"name"`
+	Spec  *contract.Spec `json:"spec,omitempty"`
+	Route contract.Route `json:"route"` // 对方调它会经过哪里、安全等级多少（相对对方说的）
 }
 
 // Binder 是 stream.Conn 的可选接口：返回这条底层连接的「通道绑定」值，两端看到的必须一样。

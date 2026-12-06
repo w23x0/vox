@@ -12,6 +12,7 @@
 //	"profile":  "qwen"      对方的 profile 名
 //	"identity": "…"         本机身份文件；空 = 内核默认位置（和 vox id 打印的是同一个）
 //	"ice_servers": ["stun:…"]  点对点用的 STUN；不配只用本机地址候选（局域网够用，跨 NAT 多半连不上）
+//	"spec":     {…}        上次问到的对方能力声明（可选）：启动时对方不在线，也能先按它列出模型、选路
 //
 // 对方是哪台机器由凭证决定（凭证里的地址就是对方节点的身份），握手时对方要证明自己就是它。
 //
@@ -45,14 +46,15 @@ func init() { contract.Register("node", Driver{}) }
 type Driver struct{}
 
 type config struct {
-	URL         string   `json:"url,omitempty"`
-	Rendezvous  string   `json:"rendezvous,omitempty"`
-	SignalToken string   `json:"signal_token,omitempty"`
-	Token       string   `json:"token,omitempty"`
-	TokenFile   string   `json:"token_file,omitempty"`
-	Profile     string   `json:"profile"`
-	Identity    string   `json:"identity,omitempty"`
-	ICEServers  []string `json:"ice_servers,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	Rendezvous  string         `json:"rendezvous,omitempty"`
+	SignalToken string         `json:"signal_token,omitempty"`
+	Token       string         `json:"token,omitempty"`
+	TokenFile   string         `json:"token_file,omitempty"`
+	Profile     string         `json:"profile"`
+	Identity    string         `json:"identity,omitempty"`
+	ICEServers  []string       `json:"ice_servers,omitempty"`
+	Spec        *contract.Spec `json:"spec,omitempty"`
 }
 
 // testRTCSettings 给测试注入 WebRTC 网络设置（只用回环地址）。
@@ -111,6 +113,7 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 		m.rtc.ICEServers = append(m.rtc.ICEServers, webrtc.ICEServer{URLs: []string{u}})
 	}
 	m.spec = contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex}, Node: m.target}
+	m.learn(c.Spec) // 先用上次问到的，后台再问一次最新的
 	go m.refresh()
 	return m, nil
 }

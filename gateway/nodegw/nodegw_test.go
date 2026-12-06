@@ -308,3 +308,27 @@ func TestRecheckCutsLiveCalls(t *testing.T) {
 		t.Fatalf("no tenant: %v", err)
 	}
 }
+
+// list：凭证限了范围的只列范围内的；不限的列全部；带了 profile 的 list 是坏请求。
+func TestList(t *testing.T) {
+	f := newFixture(t)
+	list := func(tok *stream.Token) ([]node.Profile, error) {
+		cc, sc := stream.Pipe()
+		go f.srv.Serve(context.Background(), sc)
+		return node.List(context.Background(), cc, node.DialOptions{Identity: f.a, Token: tok.String()})
+	}
+	ps, err := list(f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}))
+	if err != nil || len(ps) != 2 || ps[0].Name != "echo" || ps[1].Name != "secret" || ps[0].Spec == nil || ps[0].Spec.Upstream != "p/x" {
+		t.Fatalf("不限范围：%+v %v", ps, err)
+	}
+	if ps[0].Route.Security != contract.SecurityDirect {
+		t.Fatalf("路线：%+v", ps[0].Route)
+	}
+	ps, err = list(f.issue(t, stream.Caveats{Holder: f.a.PublicKey(), Scope: []string{"echo"}}))
+	if err != nil || len(ps) != 1 || ps[0].Name != "echo" {
+		t.Fatalf("限 echo：%+v %v", ps, err)
+	}
+	if _, err := f.call(t, f.a, f.issue(t, stream.Caveats{}), node.Request{Op: node.OpList, Profile: "echo"}); err == nil {
+		t.Fatal("带 profile 的 list 应被拒")
+	}
+}

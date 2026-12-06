@@ -202,6 +202,9 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 		if !ok {
 			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q", ErrUnknownProfile, name)
 		}
+		if s := specOf(bm.model); s != nil && o.Caller != "" && s.Node == o.Caller {
+			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q goes back through the caller %s", ErrNoRoute, name, o.Caller)
+		}
 		p, d, err := t.prepare(ctx, name, bm, o)
 		return name, bm, p, d, err
 	}
@@ -215,10 +218,14 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 		if sec < rc.MinSecurity {
 			continue
 		}
+		if o.Caller != "" && node == o.Caller {
+			// 别的机器来调，不能再经它自己转回去：两台机器互相借同一个模型时会来回兜圈子，直到准备超时。
+			continue
+		}
 		cands = append(cands, Candidate{Profile: c, Node: node, Security: sec, CandidateStats: t.stats.get(c)})
 	}
 	if len(cands) == 0 {
-		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: every candidate is below security %s", ErrNoRoute, name, rc.MinSecurity)
+		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: no candidate meets security %s without going back through the caller", ErrNoRoute, name, rc.MinSecurity)
 	}
 	var errs []error
 	for _, c := range t.e.selector.Order(name, cands) {

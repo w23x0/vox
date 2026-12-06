@@ -145,7 +145,7 @@ func (s *VoxService) currentTenant() (*engine.Tenant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tenant == nil {
-		return nil, errors.New("主人还没在 App 里填任何厂商的密钥")
+		return nil, errors.New("主人还没在 App 里填任何厂商的密钥，也没借别的电脑的模型")
 	}
 	return s.tenant, nil
 }
@@ -354,8 +354,12 @@ func (s *VoxService) CopyMachineToken(id string) error {
 	return nil
 }
 
-// machineName 给面板显示路线用：名单里起过名字的机器显示名字，否则返回空（面板显示身份前几位）。
+// machineName 给面板显示路线用：先看「经别的电脑」里给它起的名字（调模型的机器多半是借来的那台），
+// 再看「让别的电脑借用」的名单；都没有返回空（面板显示身份前几位）。
 func (s *VoxService) machineName(id string) string {
+	if n := s.borrowedName(id); n != "" {
+		return n
+	}
 	if s.api.node == nil {
 		return ""
 	}

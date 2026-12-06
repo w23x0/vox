@@ -189,3 +189,13 @@ func Describe(ctx context.Context, conn stream.Conn, o DialOptions, profile stri
 	c.Close()
 	return c.Welcome, nil
 }
+
+// List 问对方：这张凭证能调哪些 profile（不开会话）。对方是不认 list 的旧版本时回 ErrBadRequest。
+func List(ctx context.Context, conn stream.Conn, o DialOptions) ([]Profile, error) {
+	c, err := Open(ctx, conn, o, Request{Op: OpList})
+	if err != nil {
+		return nil, err
+	}
+	c.Close()
+	return c.Welcome.Profiles, nil
+}

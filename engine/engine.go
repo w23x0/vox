@@ -33,6 +33,10 @@ type Profile struct {
 	Driver string          `json:"driver,omitempty"`
 	Config json.RawMessage `json:"config,omitempty"`
 	Route  *RouteConfig    `json:"route,omitempty"`
+	// Hidden：不出现在 Profiles() 列表里（也就不出现在 /v1/models、App 的模型列表、借给别的机器的列表里），
+	// 只给路线当候选。同一个模型在本机和别的机器上各有一份时，对外只露路线这一个名字，
+	// 调用方不用、也不该自己挑在哪台机器上调。按名字直接调仍然可以。
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // TenantConfig 描述一个租户。
@@ -126,6 +130,9 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 			if p.Driver != "" || len(p.Config) > 0 {
 				return nil, fmt.Errorf("engine: profile %q: route and driver are mutually exclusive", name)
 			}
+			if p.Hidden {
+				return nil, fmt.Errorf("engine: profile %q: a route cannot be hidden (only its candidates can)", name)
+			}
 			routes[name] = *p.Route
 			continue
 		}
@@ -137,7 +144,7 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 		if err != nil {
 			return nil, fmt.Errorf("engine: profile %q: %w", name, err)
 		}
-		models[name] = boundModel{driver: p.Driver, model: m}
+		models[name] = boundModel{driver: p.Driver, model: m, hidden: p.Hidden}
 	}
 	for name, rc := range routes {
 		if len(rc.Candidates) == 0 {
@@ -196,6 +203,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 type boundModel struct {
 	driver string
 	model  contract.Model
+	hidden bool
 }
 
 // Tenant 是一个租户：自己的 profile 集合、会话表和会话上限。
@@ -229,6 +237,9 @@ type ProfileInfo struct {
 func (t *Tenant) Profiles() []ProfileInfo {
 	out := make([]ProfileInfo, 0, len(t.models)+len(t.routes))
 	for n, m := range t.models {
+		if m.hidden {
+			continue
+		}
 		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
 	}
 	for n, rc := range t.routes {
@@ -241,6 +252,31 @@ func (t *Tenant) Profiles() []ProfileInfo {
 		out = append(out, pi)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ProfilesFor 是给一台别的机器（caller 是它的机器 ID）看的列表：去掉只能经它自己转回去的 profile，
+// 它来调也调不成（见 pick）。caller 为空时同 Profiles。
+func (t *Tenant) ProfilesFor(caller string) []ProfileInfo {
+	all := t.Profiles()
+	if caller == "" {
+		return all
+	}
+	out := all[:0]
+	for _, pi := range all {
+		if pi.Route == nil {
+			if pi.Spec == nil || pi.Spec.Node != caller {
+				out = append(out, pi)
+			}
+			continue
+		}
+		for _, c := range pi.Route.Candidates {
+			if c.Node != caller {
+				out = append(out, pi)
+				break
+			}
+		}
+	}
 	return out
 }
 
