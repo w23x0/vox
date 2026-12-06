@@ -167,7 +167,7 @@ curl -s localhost:8080/v1/models -H "Authorization: Bearer $VOX_TOKEN"
 | `conversation.item.create` | 只认 `message` 条目：user / system 用 `input_text`，assistant 用 `output_text`；只能追加到末尾。条目等到 `response.create` 才送进模型。 |
 | `response.create` | 可带 `output_modalities`、`metadata`、`audio.output`（音色必须和会话一致）。同时只能有一个 response。 |
 | `response.cancel` | 给模型发 `interrupt`，response 以 `cancelled` / `client_cancelled` 结束。 |
-| 其他 | `conversation.item.delete` / `truncate` / `retrieve`、`output_audio_buffer.clear`、工具 / MCP、out-of-band response、单次 response 的 `instructions`、`max_output_tokens` 上限、G.711、转写会话（`?intent=`）、加入通话（`?call_id=`）回 error。 |
+| 其他 | `conversation.item.delete` / `truncate` / `retrieve`、`output_audio_buffer.clear`、工具 / MCP、out-of-band response、单次 response 的 `instructions`、`max_output_tokens` 上限、G.711、加入通话（`?call_id=`）回 error。转写会话（`?intent=transcription`）见下一节。 |
 
 **断句**：默认 `server_vad`——Vox 的实时模型自己断句，模型一有输出网关就开一个 response 装它。`turn_detection: null` 是手动模式（按住说话）：commit 成条目，`response.create` 才送进模型。
 
@@ -199,6 +199,18 @@ async def main():
 
 asyncio.run(main())
 ```
+
+## Realtime 转写会话（`/v1/realtime?intent=transcription`）
+
+`GET /v1/realtime?intent=transcription[&model=<profile>][&params=<URL 编码的 JSON>]`。只做语音识别：推音频，回识别结果，没有 response。官方 SDK：`client.realtime.connect(extra_query={"intent": "transcription"})`。
+
+**模型**：`?model=` 给了就用它；没给就用 `session.update` 的 `audio.input.transcription.model`（值是 profile 名）。定下之前推音频回 error；第一次推音频之后不能再换模型、语种和断句模式。`transcription.language` → driver 参数 `source_language`，再叠 `?params=`。
+
+**断句**：`server_vad` / `semantic_vad` 要 profile 能做 Duplex：音频边到边送，模型断出的每一句发 `input_audio_buffer.committed`、条目、`conversation.item.input_audio_transcription.delta`、`.completed`。`turn_detection: null` 要 profile 能做 Unary：append 攒着，每次 commit 交给一次 Unary 调用，结果整段发 delta + completed。默认按 profile 能力选（能 Duplex 就 server_vad），`session.created` 里如实写。
+
+**用量**：`.completed` 的 `usage` 在 driver 报了 token 时是 `{type: tokens}`，否则 `{type: duration}`（driver 报的输入音频秒数，没报就按送进去的音频算）。识别失败发 `.failed`，连接不断。
+
+不支持（回 error）：`prompt` / `keywords` / `languages` / `delay`、logprobs、降噪、关掉 transcription、VAD 调参、VAD 模式下的 commit / clear、`response.*` / `conversation.*` 等其他事件。脚本：`gateway/compatgw/testdata/transcription_sdk.py`（官方 Python SDK 打 echo 的 `asr` 模式）。
 
 ## Realtime Translation（`/v1/realtime/translations`）
 
