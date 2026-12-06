@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Events } from "@wailsio/runtime";
-import { RefreshCw, VolumeX } from "lucide-react";
+import { ArrowLeft, RefreshCw, Settings as SettingsIcon, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
 import type { AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
 import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
@@ -20,6 +20,7 @@ import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
 import ModelSettings, { keysSummary } from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
+import { Switch } from "@/components/ui/switch";
 import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
@@ -104,7 +105,8 @@ export default function App() {
   const [langs, setLangs] = useState<Language[]>([]);
   const [keys, setKeys] = useState<VendorKey[]>([]);
   const [models, setModels] = useState<Model[]>([]);
-  const [tab, setTab] = useState("translate");
+  // 主界面只放每次都要用的；配一次就不常动的东西收进「设置」。view 是 "main" 或设置里的某一节。
+  const [view, setView] = useState<View>("main");
   // 音频服务（PipeWire / PulseAudio）是否连着。没查到之前当作连着，免得启动时闪一下提示。
   const [audio, setAudio] = useState<AudioStatus>({ ok: true, detail: "" });
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -148,32 +150,42 @@ export default function App() {
       return n;
     });
 
+  const overlayOff = !overlay.support?.supported;
+  const overlayOn = !!overlay.cfg?.enabled && !overlayOff;
+
   return (
     <div className="flex h-screen flex-col gap-3 bg-muted/40 p-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-base font-semibold">Vox 实时翻译</h1>
-        <button
-          className={ready ? "text-sm text-muted-foreground hover:underline" : "text-sm text-destructive hover:underline"}
-          onClick={() => setTab("models")}
-        >
-          {keysSummary(keys)}
-        </button>
+        {view === "main" ? (
+          <h1 className="text-base font-semibold">Vox 实时翻译</h1>
+        ) : (
+          <Button variant="ghost" size="sm" onClick={() => setView("main")}>
+            <ArrowLeft />
+            返回翻译
+          </Button>
+        )}
+        <div className="flex items-center gap-3">
+          <button
+            className={ready ? "text-sm text-muted-foreground hover:underline" : "text-sm text-destructive hover:underline"}
+            onClick={() => setView("models")}
+          >
+            {keysSummary(keys)}
+          </button>
+          {view === "main" && (
+            <Button variant="outline" size="sm" onClick={() => setView("models")}>
+              <SettingsIcon />
+              设置
+            </Button>
+          )}
+        </div>
       </header>
       {!audio.ok && <AudioBanner detail={audio.detail} />}
-      <Tabs value={tab} onValueChange={(v) => setTab(String(v))} className="min-h-0 flex-1">
-        <TabsList>
-          <TabsTrigger value="translate">翻译</TabsTrigger>
-          <TabsTrigger value="models">模型</TabsTrigger>
-          <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
-          <TabsTrigger value="vrchat">VRChat</TabsTrigger>
-          <TabsTrigger value="hotkeys">热键</TabsTrigger>
-          <TabsTrigger value="api">接口</TabsTrigger>
-        </TabsList>
-        <TabsContent value="translate" className="grid min-h-0 grid-cols-2 gap-3">
+      {view === "main" ? (
+        <div className="grid min-h-0 flex-1 grid-cols-2 gap-3">
           <Panel
             kind={Kind.Listen}
-            title="听进来"
-            hint="抓取某个程序的声音，翻译后播放到耳机"
+            title="听懂别人"
+            hint="抓某个程序的声音，翻成你听得懂的语言"
             models={models}
             langs={langs}
             names={names}
@@ -189,11 +201,24 @@ export default function App() {
             onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
             keyReady={ready}
             audioOK={audio.ok}
+            outputs={
+              <>
+                <Output label="耳机" hint="译音播到系统默认的输出设备" />
+                <Output
+                  label="悬浮字幕"
+                  hint={overlayOff ? overlay.support?.reason || "当前桌面不支持" : "叠在所有窗口上面，包括全屏游戏和视频"}
+                  checked={overlayOn}
+                  disabled={overlayOff || !overlay.cfg}
+                  onChange={(v) => overlay.cfg && overlay.change({ ...overlay.cfg, enabled: v })}
+                  onSettings={() => setView("overlay")}
+                />
+              </>
+            }
           />
           <Panel
             kind={Kind.Speak}
-            title="说出去"
-            hint="麦克风翻译后输出到「Vox 虚拟麦克风」，在 Discord 等软件里把它选为输入设备"
+            title="让别人听懂我"
+            hint="把你说的话翻译后送出去"
             models={models}
             langs={langs}
             names={names}
@@ -209,24 +234,101 @@ export default function App() {
             onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
             keyReady={ready}
             audioOK={audio.ok}
+            outputs={
+              <>
+                <Output label="Vox 虚拟麦克风" hint="在 Discord、游戏里把它选为输入设备，对方听到译后的声音" />
+                <Output
+                  label="VRChat 聊天框"
+                  hint={
+                    vrchat.error ||
+                    (vrchat.cfg?.enabled && !vrchat.cfg.speak ? "设置里没勾「我说的话的译文」，不会发" : "译文显示在你头顶的聊天框里")
+                  }
+                  warn={!!vrchat.error}
+                  checked={!!vrchat.cfg?.enabled}
+                  disabled={!vrchat.cfg}
+                  onChange={(v) => vrchat.cfg && vrchat.change({ ...vrchat.cfg, enabled: v })}
+                  onSettings={() => setView("vrchat")}
+                />
+                <Output
+                  label="悬浮字幕"
+                  hint={overlayOn ? "我说的也显示在悬浮字幕里" : "先在左边打开悬浮字幕"}
+                  checked={!!overlay.cfg?.includeSpeak && overlayOn}
+                  disabled={!overlayOn || !overlay.cfg}
+                  onChange={(v) => overlay.cfg && overlay.change({ ...overlay.cfg, includeSpeak: v })}
+                  onSettings={() => setView("overlay")}
+                />
+              </>
+            }
           />
-        </TabsContent>
-        <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
-          <OverlaySettings {...overlay} />
-        </TabsContent>
-        <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
-          <VRChatSettings {...vrchat} />
-        </TabsContent>
-        <TabsContent value="hotkeys" className="min-h-0 overflow-y-auto">
-          <HotkeySettings {...hotkeys} />
-        </TabsContent>
-        <TabsContent value="models" className="min-h-0 overflow-y-auto">
-          <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} onModels={onModels} />
-        </TabsContent>
-        <TabsContent value="api" className="min-h-0 overflow-y-auto">
-          <ApiSettings />
-        </TabsContent>
-      </Tabs>
+        </div>
+      ) : (
+        <Tabs orientation="vertical" value={view} onValueChange={(v) => setView(v as View)} className="min-h-0 flex-1 gap-4">
+          <TabsList variant="line" className="w-32 shrink-0 items-stretch">
+            <NavGroup>先配好</NavGroup>
+            <TabsTrigger value="models">模型</TabsTrigger>
+            <NavGroup>送到哪里</NavGroup>
+            <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
+            <TabsTrigger value="vrchat">VRChat 聊天框</TabsTrigger>
+            <NavGroup>其它</NavGroup>
+            <TabsTrigger value="hotkeys">热键</TabsTrigger>
+            <TabsTrigger value="api">接口</TabsTrigger>
+          </TabsList>
+          <TabsContent value="models" className="min-h-0 overflow-y-auto">
+            <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} onModels={onModels} />
+          </TabsContent>
+          <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
+            <OverlaySettings {...overlay} />
+          </TabsContent>
+          <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
+            <VRChatSettings {...vrchat} />
+          </TabsContent>
+          <TabsContent value="hotkeys" className="min-h-0 overflow-y-auto">
+            <HotkeySettings {...hotkeys} />
+          </TabsContent>
+          <TabsContent value="api" className="min-h-0 overflow-y-auto">
+            <ApiSettings />
+          </TabsContent>
+        </Tabs>
+      )}
+    </div>
+  );
+}
+
+// 设置里的各节。顺序按用的先后：先配模型，再定字送到哪里，热键和接口最后。
+type Section = "models" | "overlay" | "vrchat" | "hotkeys" | "api";
+type View = "main" | Section;
+
+function NavGroup({ children }: { children: ReactNode }) {
+  return <div className="px-1.5 pt-3 pb-1 text-xs text-muted-foreground first:pt-0">{children}</div>;
+}
+
+// Output 是面板里「送到」的一行：这一路的结果去哪儿。没有开关的是一直送的（耳机、虚拟麦克风）。
+// 常用的开关放在这里，细节（样式、地址、名单）点「设置」进对应一节。
+function Output(p: {
+  label: string;
+  hint: string;
+  warn?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+  onChange?: (v: boolean) => void;
+  onSettings?: () => void;
+}) {
+  return (
+    <div className="flex min-h-8 items-center gap-3">
+      {p.onChange ? (
+        <Switch checked={!!p.checked} disabled={p.disabled} onCheckedChange={p.onChange} />
+      ) : (
+        <span className="w-8 shrink-0 text-center text-xs text-muted-foreground">一直</span>
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="text-sm">{p.label}</div>
+        <div className={p.warn ? "text-xs break-words text-destructive" : "text-xs text-muted-foreground"}>{p.hint}</div>
+      </div>
+      {p.onSettings && (
+        <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={p.onSettings}>
+          设置
+        </Button>
+      )}
     </div>
   );
 }
@@ -388,6 +490,7 @@ type PanelProps = {
   onClear: () => void;
   keyReady: boolean;
   audioOK: boolean;
+  outputs: ReactNode; // 「送到」：这一路的结果去哪儿
 };
 
 const badgeVariant = (s?: Status) =>
@@ -447,7 +550,7 @@ function Panel(p: PanelProps) {
       onHotkey(`toggle-${p.kind}`, () => {
         const { active, start, p } = latest.current;
         if (active) VoxService.Stop(p.kind);
-        else if (!p.keyReady) setError("请先在「模型」页填写任意一家厂商的密钥");
+        else if (!p.keyReady) setError("请先在「设置 → 模型」里填写任意一家厂商的密钥");
         else if (p.kind === Kind.Listen && !p.device) setError("请先选择要抓的程序");
         else start();
       }),
@@ -511,7 +614,7 @@ function Panel(p: PanelProps) {
           <Badge variant={badgeVariant(p.status)}>{p.status ? stateText[p.status.state] : "未开始"}</Badge>
         </CardAction>
       </CardHeader>
-      <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
         <div className="grid grid-cols-2 gap-3">
           <Field>
             <FieldLabel>源语言</FieldLabel>
@@ -546,6 +649,11 @@ function Panel(p: PanelProps) {
               </Button>
             </div>
           </Field>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <div className="text-xs font-medium text-muted-foreground">送到</div>
+          {p.outputs}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
