@@ -228,3 +228,47 @@ func TestHTTP(t *testing.T) {
 		t.Fatalf("qwen catalog fields: %v", q)
 	}
 }
+
+// 三种格式的 usage 都从 contract.Usage 取，并各按自己的口径写：
+// OpenAI 的 prompt_tokens 含缓存命中，Anthropic 的 input_tokens 不含缓存读写。
+// 用量是 echo 配置里写死的数（只验证换算，不代表任何上游）。
+func TestUsageFields(t *testing.T) {
+	eng := engine.New(nil)
+	if _, err := eng.AddTenant(engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{
+		"echo": {Driver: "echo", Config: json.RawMessage(
+			`{"usage":{"input_tokens":100,"output_tokens":20,"cache_read_tokens":64,"cache_write_tokens":6,"reasoning_tokens":12}}`)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(New(gateway.HeaderResolver(eng, "local")))
+	defer srv.Close()
+	post := func(path, body string) map[string]any {
+		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var v map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %v", path, resp.StatusCode, err)
+		}
+		u, _ := v["usage"].(map[string]any)
+		return u
+	}
+	sub := func(m map[string]any, k string) map[string]any { s, _ := m[k].(map[string]any); return s }
+
+	u := post("/v1/chat/completions", `{"model":"echo","messages":[{"role":"user","content":"hi"}]}`)
+	if u["prompt_tokens"] != 100.0 || u["completion_tokens"] != 20.0 || u["total_tokens"] != 120.0 ||
+		sub(u, "prompt_tokens_details")["cached_tokens"] != 64.0 || sub(u, "completion_tokens_details")["reasoning_tokens"] != 12.0 {
+		t.Errorf("chat usage = %v", u)
+	}
+	u = post("/v1/responses", `{"model":"echo","input":"hi"}`)
+	if u["input_tokens"] != 100.0 || u["output_tokens"] != 20.0 ||
+		sub(u, "input_tokens_details")["cached_tokens"] != 64.0 || sub(u, "output_tokens_details")["reasoning_tokens"] != 12.0 {
+		t.Errorf("responses usage = %v", u)
+	}
+	u = post("/v1/messages", `{"model":"echo","max_tokens":5,"messages":[{"role":"user","content":"hi"}]}`)
+	if u["input_tokens"] != 30.0 || u["cache_read_input_tokens"] != 64.0 || u["cache_creation_input_tokens"] != 6.0 || u["output_tokens"] != 20.0 {
+		t.Errorf("messages usage = %v", u)
+	}
+}

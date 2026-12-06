@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
+	"github.com/w23x0/Vox/catalog"
 	"github.com/w23x0/Vox/contract"
 )
 
@@ -40,7 +42,8 @@ type TenantConfig struct {
 // Engine 是内核实例。一个进程里可以有多个（测试、嵌入时很方便），彼此完全隔离。
 type Engine struct {
 	hooks  Hooks
-	ctx    context.Context // 所有租户 ctx 的根；Close 取消它即可关停一切
+	cat    func() *catalog.Catalog // 计费查价用的模型目录
+	ctx    context.Context         // 所有租户 ctx 的根；Close 取消它即可关停一切
 	cancel context.CancelFunc
 
 	mu       sync.RWMutex
@@ -48,13 +51,56 @@ type Engine struct {
 	sessions sync.WaitGroup // 所有存活会话；Shutdown 用它等收尾完成
 }
 
+// Option 是 New 的可选参数。
+type Option func(*Engine)
+
+// WithCatalog 指定计费查价用的模型目录（比如宿主用 catalog.Build 拉了更新的数据）。
+// 不指定时用编译进来的 catalog.Default()，第一次有会话结束时才解析。
+func WithCatalog(c *catalog.Catalog) Option {
+	return func(e *Engine) { e.cat = func() *catalog.Catalog { return c } }
+}
+
 // New 创建引擎。hooks 为 nil 时使用 NopHooks。
-func New(hooks Hooks) *Engine {
+func New(hooks Hooks, opts ...Option) *Engine {
 	if hooks == nil {
 		hooks = NopHooks{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{hooks: hooks, ctx: ctx, cancel: cancel, tenants: map[string]*Tenant{}}
+	e := &Engine{hooks: hooks, cat: catalog.Default, ctx: ctx, cancel: cancel, tenants: map[string]*Tenant{}}
+	for _, o := range opts {
+		o(e)
+	}
+	return e
+}
+
+// cost 按目录给一次调用定价。顺序：先找价格（找到了就把币种、价格表带上，方便宿主排查），再看用量。
+func (e *Engine) cost(upstream string, u contract.Usage, reported bool) Cost {
+	var c Cost
+	if upstream == "" {
+		c.Err = fmt.Errorf("%w: profile declares no upstream model", catalog.ErrNotPriced)
+		return c
+	}
+	provider, id, _ := strings.Cut(upstream, "/")
+	m, ok := e.cat().Lookup(provider, id)
+	switch {
+	case !ok:
+		c.Err = fmt.Errorf("%w: %s is not in the catalog", catalog.ErrNotPriced, upstream)
+		return c
+	case m.Price == nil:
+		c.Err = fmt.Errorf("%w: %s has no price", catalog.ErrNotPriced, upstream)
+		return c
+	}
+	c.Price, c.Currency = m.Price, m.Price.Currency
+	if !reported {
+		c.Err = ErrNoUsage
+		return c
+	}
+	c.Amount, c.Err = m.Price.CostUsage(u)
+	if c.Err != nil {
+		c.Amount = 0
+		c.Err = fmt.Errorf("%s: %w", upstream, c.Err)
+	}
+	return c
 }
 
 // AddTenant 按配置创建租户，并立即用各 driver 打开所有 profile（配置错误在启动时暴露）。
@@ -187,6 +233,13 @@ func specOf(m contract.Model) *contract.Spec {
 		return &s
 	}
 	return nil
+}
+
+func upstreamOf(m contract.Model) string {
+	if p := specOf(m); p != nil {
+		return p.Upstream
+	}
+	return ""
 }
 
 func newID() string {

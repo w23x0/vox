@@ -16,8 +16,8 @@ import (
 //	image      每张输出图片
 //	request    每次请求
 //
-// 实时语音类模型常按秒或按字符计价，contract.Usage 里只有 token 数表达不了，
-// 所以 Price.Cost 收的是 Quantity（任意计价项的用量），CostUsage 只是 token 场景的便捷包装。
+// contract.Usage 的字段和计价项一一对应（见 QuantityOf），CostUsage 直接按它算钱；
+// Price.Cost 收的是 Quantity（任意计价项的原始用量），给没有 Usage 的场景用。
 type Meter string
 
 const (
@@ -141,7 +141,50 @@ func (p *Price) Cost(q Quantity) (float64, error) {
 	return total, nil
 }
 
-// CostUsage 是 token 计价模型的便捷入口：把 contract.Usage 当作输入/输出 token 计价。
+// QuantityOf 把 contract.Usage 换算成各计价项上的用量。
+//
+// token 细分从总数里拆出来：Input = InputTokens − 缓存读写 − 输入音频 − 输入图片，
+// Output = OutputTokens − 输出音频 − 思考，各自不小于 0（上游只报了细分、没报总数时，剩余部分就是 0）。
+// 其余字段一一对应。值为 0 的计价项不出现在结果里。
+func QuantityOf(u contract.Usage) Quantity {
+	q := Quantity{}
+	set := func(m Meter, v float64) {
+		if v > 0 {
+			q[m] = v
+		}
+	}
+	set(Input, float64(u.InputTokens-u.CacheReadTokens-u.CacheWriteTokens-u.InputAudioTokens-u.InputImageTokens))
+	set(Output, float64(u.OutputTokens-u.OutputAudioTokens-u.ReasoningTokens))
+	set(CacheRead, float64(u.CacheReadTokens))
+	set(CacheWrite, float64(u.CacheWriteTokens))
+	set(InputAudio, float64(u.InputAudioTokens))
+	set(InputImage, float64(u.InputImageTokens))
+	set(OutputAudio, float64(u.OutputAudioTokens))
+	set(Reasoning, float64(u.ReasoningTokens))
+	set(InputAudioSecond, u.InputAudioSeconds)
+	set(OutputAudioSecond, u.OutputAudioSeconds)
+	set(InputVideoSecond, u.InputVideoSeconds)
+	set(OutputVideoSecond, u.OutputVideoSeconds)
+	set(SessionSecond, u.SessionSeconds)
+	set(InputChar, float64(u.InputChars))
+	set(OutputChar, float64(u.OutputChars))
+	set(PerImage, float64(u.Images))
+	set(PerRequest, float64(u.Requests))
+	return q
+}
+
+// CostUsage 按 contract.Usage 算钱：QuantityOf 换算后交给 Cost，币种是 p.Currency。
+//
+// 唯一的例外是思考 token：价格表没单列 Reasoning 单价时，它按普通输出 token 计
+// （OpenAI 等厂商的口径——思考 token 本来就是输出 token）。其他细分没有单价一律报 ErrNotPriced，
+// 不会悄悄按别的价格或按 0 计。
 func (p *Price) CostUsage(u contract.Usage) (float64, error) {
-	return p.Cost(Quantity{Input: float64(u.InputTokens), Output: float64(u.OutputTokens)})
+	q := QuantityOf(u)
+	if n, ok := q[Reasoning]; ok {
+		if _, priced := p.Rate(Reasoning, int64(q[Input]+q[CacheRead])); !priced {
+			q[Output] += n
+			delete(q, Reasoning)
+		}
+	}
+	return p.Cost(q)
 }

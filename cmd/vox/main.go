@@ -196,10 +196,26 @@ func (h logHooks) FirstOutput(s engine.SessionInfo, d time.Duration) {
 }
 
 func (h logHooks) Usage(s engine.SessionInfo, u contract.Usage) {
-	h.log.Info("usage", "session", s.ID, "in_tokens", u.InputTokens, "out_tokens", u.OutputTokens)
+	h.log.Info("usage", "session", s.ID, "delta", usageJSON(u))
 }
 
+// usageJSON 只列出非零的计价项（Usage 的 JSON 标签都带 omitempty）。
+func usageJSON(u contract.Usage) string {
+	b, _ := json.Marshal(u)
+	return string(b)
+}
+
+// SessionEnd 是记账的接入点：每次调用结束（含出错、取消）都恰好一次，带累计用量和费用。
 func (h logHooks) SessionEnd(s engine.SessionInfo, st engine.Stats, err error) {
-	h.log.Info("session end", "tenant", s.Tenant, "session", s.ID, "profile", s.Profile, "mode", s.Mode,
-		"dur", st.Duration, "in", st.FramesIn, "out", st.FramesOut, "in_dropped", st.InDropped, "err", err)
+	attrs := []any{"tenant", s.Tenant, "session", s.ID, "profile", s.Profile, "upstream", s.Upstream, "mode", s.Mode,
+		"dur", st.Duration, "in", st.FramesIn, "out", st.FramesOut, "in_dropped", st.InDropped, "err", err}
+	if st.UsageReported {
+		attrs = append(attrs, "usage", usageJSON(st.Usage))
+	}
+	if st.Cost.Err != nil {
+		attrs = append(attrs, "cost_err", st.Cost.Err)
+	} else {
+		attrs = append(attrs, "cost", st.Cost.Amount, "currency", st.Cost.Currency)
+	}
+	h.log.Info("session end", attrs...)
 }
