@@ -21,8 +21,9 @@ func TestStartWithoutAudioServer(t *testing.T) {
 		t.Fatalf("Status 应为 ErrDisconnected，实际 %v", err)
 	}
 
-	s := &VoxService{sys: sys, eng: engine.New(nil), running: map[pipeline.Kind]*pipeline.Pipeline{}}
-	if err := s.setKey("sk-test", keyFromEnv); err != nil {
+	s := &VoxService{sys: sys, eng: engine.New(nil), running: map[pipeline.Kind]*pipeline.Pipeline{},
+		vendors: pipeline.Vendors(), keys: map[string]vendorKey{"dashscope": {key: "sk-test", source: keyFromEnv}}}
+	if err := s.rebuild(); err != nil {
 		t.Fatal(err)
 	}
 	if st := s.AudioStatus(); st.OK || st.Detail == "" {

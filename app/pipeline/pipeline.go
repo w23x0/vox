@@ -19,8 +19,6 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/queue"
-
-	_ "github.com/w23x0/Vox/drivers/dashscope" // 流水线用到的 driver，在 init 里注册
 )
 
 // Kind 区分两条流水线。
@@ -31,24 +29,6 @@ const (
 	Speak  Kind = "speak"
 )
 
-// 两个 profile：3.8 效果更好但只能自动识别源语种；用户指定源语种时只能用 3.5。
-const (
-	profileAuto        = "livetranslate"
-	profileFixedSource = "livetranslate-src"
-)
-
-// Profiles 返回流水线需要的 profile 集合，供 App 建租户。密钥只在内存里传给 driver。
-func Profiles(apiKey string) map[string]engine.Profile {
-	cfg := func(model string) json.RawMessage {
-		b, _ := json.Marshal(map[string]string{"model": model, "api_key": apiKey})
-		return b
-	}
-	return map[string]engine.Profile{
-		profileAuto:        {Driver: "dashscope", Config: cfg("qwen3.8-livetranslate-flash-realtime")},
-		profileFixedSource: {Driver: "dashscope", Config: cfg("qwen3.5-livetranslate-flash-realtime")},
-	}
-}
-
 // Config 是一条流水线的设置。
 type Config struct {
 	Kind    Kind   `json:"kind"`
@@ -56,6 +36,8 @@ type Config struct {
 	Mic     string `json:"mic"`     // Speak：麦克风设备 ID，空 = 系统默认输入
 	Source  string `json:"source"`  // 源语种代码，空或 "auto" = 自动识别
 	Target  string `json:"target"`  // 目标语种代码
+	// Model 是用哪个模型（Models 里的 Name），空 = 按语种自动选（见 Pick）。
+	Model string `json:"model"`
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
@@ -75,6 +57,19 @@ type Status struct {
 	Kind   Kind   `json:"kind"`
 	State  string `json:"state"`
 	Detail string `json:"detail,omitempty"`
+	// Route 是这条流水线由哪台机器、经哪条路调哪个模型；选定模型后就有。
+	Route *Route `json:"route,omitempty"`
+}
+
+// Route 告诉用户模型是谁在调。
+//
+// 现在总是本机直连厂商：内核跨机器调模型（SessionInfo.Node / Security）合进来之后，
+// 改成从 sess.Info() 读真实的机器和安全等级。
+type Route struct {
+	Machine string `json:"machine"` // 调模型的机器，"本机" 或对方的名字
+	Path    string `json:"path"`    // 怎么到厂商的："直连"
+	Vendor  string `json:"vendor"`  // 厂商显示名
+	Model   string `json:"model"`   // 模型显示名
 }
 
 // Caption 是带流水线归属的一条字幕快照。
@@ -91,9 +86,10 @@ type Callbacks struct {
 
 // Pipeline 是一条运行中的流水线。
 type Pipeline struct {
-	cfg Config
-	t   *engine.Tenant
-	cb  Callbacks
+	cfg   Config
+	t     *engine.Tenant
+	cb    Callbacks
+	route *Route
 
 	capture *audio.Capture
 	player  *audio.Player
@@ -120,16 +116,17 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 	if cfg.Source == "auto" {
 		cfg.Source = ""
 	}
-	profile := profileAuto
-	if cfg.Source != "" {
-		profile = profileFixedSource
+	m, err := Pick(Models(t), cfg.Model, cfg.Source, cfg.Target, LanguageName)
+	if err != nil {
+		return nil, err
 	}
+	profile := m.Name
 	spec, err := specOf(t, profile)
 	if err != nil {
 		return nil, err
 	}
 
-	p := &Pipeline{cfg: cfg, t: t, cb: cb, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
+	p := &Pipeline{cfg: cfg, t: t, cb: cb, route: &Route{Machine: "本机", Path: "直连", Vendor: m.VendorName, Model: m.Title}, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
 		done: make(chan struct{}), audioKick: make(chan struct{}, 1)}
 
 	out := cfg.Output
@@ -230,7 +227,7 @@ func (p *Pipeline) Done() <-chan struct{} { return p.done }
 
 func (p *Pipeline) status(state string, detail string) {
 	if p.cb.Status != nil {
-		p.cb.Status(Status{Kind: p.cfg.Kind, State: state, Detail: detail})
+		p.cb.Status(Status{Kind: p.cfg.Kind, State: state, Detail: detail, Route: p.route})
 	}
 }
 

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Events } from "@wailsio/runtime";
 import { RefreshCw, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AudioStatus, HotkeyStatus, KeyStatus, Options, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
+import type { AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
 import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
-import type { Caption, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+import type { Caption, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
 import type { Config as VRChatConfig } from "../bindings/github.com/w23x0/Vox/app/vrchat/models";
 import * as AppEvents from "../bindings/events";
@@ -13,12 +13,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Choice } from "@/components/choice";
 import OverlaySettings from "./OverlaySettings";
 import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
+import ModelSettings, { keysSummary } from "./ModelSettings";
+import ApiSettings from "./ApiSettings";
+import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -57,6 +59,8 @@ type Settings = {
   speakDst: string;
   program: string;
   mic: string;
+  listenModel?: string; // 用哪个模型（profile 名），空 = 按语种自动选
+  speakModel?: string;
   overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
   vrchat?: VRChatConfig; // 同上；从没存过时取 Go 的默认设置
   hotkeys?: boolean; // 用户启用过全局热键：启动时自动重新绑定（桌面记得按键，一般不再弹框）
@@ -97,8 +101,10 @@ const isActive = (s?: Status) => !!s && ["connecting", "running", "reconnecting"
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function App() {
-  const [options, setOptions] = useState<Options>({ sources: [], targets: [] });
-  const [key, setKey] = useState<KeyStatus>({ set: false, source: "" });
+  const [langs, setLangs] = useState<Language[]>([]);
+  const [keys, setKeys] = useState<VendorKey[]>([]);
+  const [models, setModels] = useState<Model[]>([]);
+  const [tab, setTab] = useState("translate");
   // 音频服务（PipeWire / PulseAudio）是否连着。没查到之前当作连着，免得启动时闪一下提示。
   const [audio, setAudio] = useState<AudioStatus>({ ok: true, detail: "" });
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -109,8 +115,9 @@ export default function App() {
   const hotkeys = useHotkeys(!!settings.hotkeys, (on) => update({ hotkeys: on }));
 
   useEffect(() => {
-    VoxService.Options().then(setOptions);
-    VoxService.KeyStatus().then(setKey);
+    VoxService.Options().then((o) => setLangs(o.languages ?? []));
+    VoxService.Keys().then((k) => setKeys(k ?? []));
+    VoxService.Models().then((m) => setModels(m ?? []));
     // 先订阅再查询：两者之间刚好连上也不会漏掉。
     const offAudio = Events.On(AppEvents.Audio, (ev) => setAudio(ev.data));
     VoxService.AudioStatus().then(setAudio);
@@ -125,6 +132,14 @@ export default function App() {
     };
   }, []);
 
+  // 换了密钥，可用的模型跟着变。
+  const onKeys = (k: VendorKey[]) => {
+    setKeys(k);
+    VoxService.Models().then((m) => setModels(m ?? []));
+  };
+  const names = makeNames(langs);
+  const ready = usable(models).length > 0;
+
   const update = (patch: Partial<Settings>) =>
     setSettings((s) => {
       const n = { ...s, ...patch };
@@ -136,22 +151,33 @@ export default function App() {
     <div className="flex h-screen flex-col gap-3 bg-muted/40 p-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-base font-semibold">Vox 实时翻译</h1>
-        <KeyBar status={key} onSaved={setKey} />
+        <button
+          className={ready ? "text-sm text-muted-foreground hover:underline" : "text-sm text-destructive hover:underline"}
+          onClick={() => setTab("models")}
+        >
+          {keysSummary(keys)}
+        </button>
       </header>
       {!audio.ok && <AudioBanner detail={audio.detail} />}
-      <Tabs defaultValue="translate" className="min-h-0 flex-1">
+      <Tabs value={tab} onValueChange={(v) => setTab(String(v))} className="min-h-0 flex-1">
         <TabsList>
           <TabsTrigger value="translate">翻译</TabsTrigger>
+          <TabsTrigger value="models">模型</TabsTrigger>
           <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
           <TabsTrigger value="vrchat">VRChat</TabsTrigger>
           <TabsTrigger value="hotkeys">热键</TabsTrigger>
+          <TabsTrigger value="api">接口</TabsTrigger>
         </TabsList>
         <TabsContent value="translate" className="grid min-h-0 grid-cols-2 gap-3">
           <Panel
             kind={Kind.Listen}
             title="听进来"
             hint="抓取某个程序的声音，翻译后播放到耳机"
-            options={options}
+            models={models}
+            langs={langs}
+            names={names}
+            model={settings.listenModel ?? ""}
+            onModel={(listenModel) => update({ listenModel })}
             src={settings.listenSrc}
             dst={settings.listenDst}
             onLang={(listenSrc, listenDst) => update({ listenSrc, listenDst })}
@@ -160,14 +186,18 @@ export default function App() {
             status={status[Kind.Listen]}
             board={boards.listen}
             onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
-            keyReady={key.set}
+            keyReady={ready}
             audioOK={audio.ok}
           />
           <Panel
             kind={Kind.Speak}
             title="说出去"
             hint="麦克风翻译后输出到「Vox 虚拟麦克风」，在 Discord 等软件里把它选为输入设备"
-            options={options}
+            models={models}
+            langs={langs}
+            names={names}
+            model={settings.speakModel ?? ""}
+            onModel={(speakModel) => update({ speakModel })}
             src={settings.speakSrc}
             dst={settings.speakDst}
             onLang={(speakSrc, speakDst) => update({ speakSrc, speakDst })}
@@ -176,7 +206,7 @@ export default function App() {
             status={status[Kind.Speak]}
             board={boards.speak}
             onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
-            keyReady={key.set}
+            keyReady={ready}
             audioOK={audio.ok}
           />
         </TabsContent>
@@ -188,6 +218,12 @@ export default function App() {
         </TabsContent>
         <TabsContent value="hotkeys" className="min-h-0 overflow-y-auto">
           <HotkeySettings {...hotkeys} />
+        </TabsContent>
+        <TabsContent value="models" className="min-h-0 overflow-y-auto">
+          <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} />
+        </TabsContent>
+        <TabsContent value="api" className="min-h-0 overflow-y-auto">
+          <ApiSettings />
         </TabsContent>
       </Tabs>
     </div>
@@ -332,59 +368,15 @@ function AudioBanner({ detail }: { detail: string }) {
   );
 }
 
-function KeyBar({ status, onSaved }: { status: KeyStatus; onSaved: (k: KeyStatus) => void }) {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
-  const [error, setError] = useState("");
-  const save = () => {
-    setError("");
-    VoxService.SaveKey(value)
-      .then((k) => {
-        onSaved(k);
-        setValue("");
-        setEditing(false);
-      })
-      .catch((e) => setError(errMsg(e)));
-  };
-  const label = !status.set ? "未设置" : status.source === "keyring" ? "已保存在系统钥匙串" : "来自环境变量（开发用）";
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span className={status.set ? "text-muted-foreground" : "text-destructive"}>百炼 API Key：{label}</span>
-      {editing || !status.set ? (
-        <>
-          <Input
-            type="password"
-            placeholder="sk-…"
-            value={value}
-            autoComplete="off"
-            className="h-8 w-64"
-            onChange={(e) => setValue(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && value && save()}
-          />
-          <Button size="sm" onClick={save} disabled={!value}>
-            保存
-          </Button>
-          {status.set && (
-            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-              取消
-            </Button>
-          )}
-        </>
-      ) : (
-        <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-          更换
-        </Button>
-      )}
-      {error && <span className="text-destructive">{error}</span>}
-    </div>
-  );
-}
-
 type PanelProps = {
   kind: Kind;
   title: string;
   hint: string;
-  options: Options;
+  models: Model[];
+  langs: Language[];
+  names: Names;
+  model: string;
+  onModel: (m: string) => void;
   src: string;
   dst: string;
   onLang: (src: string, dst: string) => void;
@@ -442,6 +434,7 @@ function Panel(p: PanelProps) {
       mic: listen ? "" : p.device,
       source: p.src,
       target: p.dst,
+      model: p.model,
     }).catch((e) => setError(errMsg(e)));
   };
 
@@ -453,7 +446,7 @@ function Panel(p: PanelProps) {
       onHotkey(`toggle-${p.kind}`, () => {
         const { active, start, p } = latest.current;
         if (active) VoxService.Stop(p.kind);
-        else if (!p.keyReady) setError("请先填写阿里云百炼 API Key");
+        else if (!p.keyReady) setError("请先在「模型」页填写任意一家厂商的密钥");
         else if (p.kind === Kind.Listen && !p.device) setError("请先选择要抓的程序");
         else start();
       }),
@@ -475,7 +468,38 @@ function Panel(p: PanelProps) {
     ...(p.device !== "" && !devices.some((d) => d.id === p.device) ? [{ value: p.device, label: `${p.device}（当前没有声音）` }] : []),
     ...devices.map((d) => ({ value: d.id, label: label(d) })),
   ];
-  const langs = (l: { code: string; name: string }[] | null) => (l ?? []).map((x) => ({ value: x.code, label: x.name }));
+  // 模型和语种的选项：内核报了什么能力就列什么，做不到的置灰并写明原因（判断见 lang.ts）。
+  const chosen = p.models.find((m) => m.name === p.model);
+  const candidates = chosen ? [chosen] : usable(p.models);
+  const picked = chosen ?? autoPick(p.models, p.src, p.dst, p.names);
+  const noModel = usable(p.models).length === 0 ? "未填写密钥" : "";
+  const srcOptions = sourceUniverse(p.models, p.langs).map((c) => {
+    const ok = candidates.some((m) => canSource(m.translate, c));
+    const note = noModel || (ok ? "" : chosen ? `（${why(chosen.translate, c, p.dst, p.names)}）` : "（已填密钥的模型都不支持）");
+    return { value: c, label: p.names(c), disabled: !!noModel || !ok, note: noModel ? "" : note };
+  });
+  const dstOptions = targetUniverse(p.models, p.langs).map((c) => {
+    const ok = candidates.some((m) => canTarget(m.translate, c));
+    const note = ok ? "" : chosen ? `（${chosen.title}不支持）` : "（已填密钥的模型都不支持）";
+    return { value: c, label: p.names(c), disabled: !!noModel || !ok, note: noModel ? "" : note };
+  });
+  const AUTO_MODEL = "@auto"; // 下拉框不接受空字符串作值
+  const modelOptions = [
+    { value: AUTO_MODEL, label: "自动选择", note: picked && !chosen ? `（将用${picked.title}）` : "" },
+    ...p.models.map((m) => {
+      const reason = m.unavailable || why(m.translate, p.src, p.dst, p.names);
+      return { value: m.name, label: m.title, disabled: !!reason, note: reason ? `（${reason}）` : "" };
+    }),
+  ];
+  // 指定的模型或自动选中的模型做不到这对语种时，在按钮旁边说明。
+  const pairProblem = noModel
+    ? ""
+    : chosen
+      ? chosen.unavailable || why(chosen.translate, p.src, p.dst, p.names)
+      : picked
+        ? ""
+        : `已填密钥的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
+  const noList = picked && picked.translate && !picked.translate.targets?.length;
 
   return (
     <Card className="min-h-0">
@@ -490,11 +514,20 @@ function Panel(p: PanelProps) {
         <div className="grid grid-cols-2 gap-3">
           <Field>
             <FieldLabel>源语言</FieldLabel>
-            <Choice value={p.src} options={langs(p.options.sources)} disabled={active} onChange={(v) => p.onLang(v, p.dst)} />
+            <Choice value={p.src} options={srcOptions} disabled={active} onChange={(v) => p.onLang(v, p.dst)} />
           </Field>
           <Field>
             <FieldLabel>目标语言</FieldLabel>
-            <Choice value={p.dst} options={langs(p.options.targets)} disabled={active} onChange={(v) => p.onLang(p.src, v)} />
+            <Choice value={p.dst} options={dstOptions} disabled={active} onChange={(v) => p.onLang(p.src, v)} />
+          </Field>
+          <Field className="col-span-2">
+            <FieldLabel>模型</FieldLabel>
+            <Choice
+              value={p.model === "" ? AUTO_MODEL : p.model}
+              options={modelOptions}
+              disabled={active}
+              onChange={(v) => p.onModel(v === AUTO_MODEL ? "" : v)}
+            />
           </Field>
           <Field className="col-span-2">
             <FieldLabel>{listen ? "要抓的程序" : "麦克风"}</FieldLabel>
@@ -520,14 +553,18 @@ function Panel(p: PanelProps) {
               停止
             </Button>
           ) : (
-            <Button onClick={start} disabled={!p.keyReady || (listen && !p.device)}>
+            <Button onClick={start} disabled={!p.keyReady || !!pairProblem || (listen && !p.device)}>
               开始
             </Button>
           )}
           <Button variant="outline" onClick={p.onClear} disabled={p.board.order.length === 0}>
             清空字幕
           </Button>
-          {p.src !== "auto" && <span className="text-xs text-muted-foreground">指定源语言会改用旧版 qwen3.5 模型（需要该模型有额度）</span>}
+          {active && p.status?.route && <RouteLine route={p.status.route} />}
+          {!active && pairProblem && <span className="text-xs text-destructive">{pairProblem}</span>}
+          {!active && !pairProblem && noList && (
+            <span className="text-xs text-muted-foreground">{picked!.title}没有公布支持的语种列表，所选语种不保证能用</span>
+          )}
           {p.status?.state === "reconnecting" && p.status.detail && (
             <span className="text-xs text-muted-foreground">{p.status.detail}</span>
           )}
@@ -550,5 +587,14 @@ function Panel(p: PanelProps) {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+// RouteLine 告诉用户模型是谁在调：哪台机器、怎么到厂商、哪个模型。
+function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
+  return (
+    <span className="text-xs text-muted-foreground" title={route.model}>
+      {route.machine} · {route.path} {route.vendor}
+    </span>
   );
 }

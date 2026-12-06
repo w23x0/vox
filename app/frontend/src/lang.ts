@@ -1,0 +1,64 @@
+// 语种和模型能力的判断，和 Go 的 pipeline.Why / contract.LiveTranslate 一一对应。
+// 界面据此把做不到的选项置灰、写明原因；真正开始时 Go 还会再判断一次（pipeline.Pick），以那边为准。
+import type { LiveTranslate } from "../bindings/github.com/w23x0/Vox/contract/models";
+import type { Language, Model } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+
+export const AUTO = "auto";
+const isAuto = (lang: string) => lang === "" || lang === AUTO;
+
+export function canTarget(t: LiveTranslate | null | undefined, lang: string) {
+  return !!t && (!t.targets?.length || t.targets.includes(lang));
+}
+
+export function canSource(t: LiveTranslate | null | undefined, lang: string) {
+  if (!t) return false;
+  if (isAuto(lang)) return t.auto_source;
+  return !!t.any_source || (t.sources ?? []).includes(lang);
+}
+
+export type Names = (code: string) => string;
+
+export function makeNames(langs: Language[]): Names {
+  const m = new Map(langs.map((l) => [l.code, l.name]));
+  return (code) => (isAuto(code) ? "自动识别" : (m.get(code) ?? code));
+}
+
+// why 说明模型为什么做不到这对语种，做得到返回空串。
+export function why(t: LiveTranslate | null | undefined, src: string, dst: string, name: Names): string {
+  if (!t) return "没有声明实时翻译能力";
+  if (!canSource(t, src)) {
+    if (isAuto(src)) return "不能自动识别源语种";
+    if (!t.any_source && !t.sources?.length) return "只能自动识别源语种";
+    return `不支持源语种${name(src)}`;
+  }
+  if (!canTarget(t, dst)) return `不支持译成${name(dst)}`;
+  return "";
+}
+
+export const usable = (models: Model[]) => models.filter((m) => !m.unavailable);
+
+// autoPick 和 Go 的 Pick（不指定模型时）一样：按顺序取第一个做得到的。
+export function autoPick(models: Model[], src: string, dst: string, name: Names): Model | undefined {
+  return usable(models).find((m) => !why(m.translate, src, dst, name));
+}
+
+// codes 把一组语种代码按显示名表的顺序排好，表里没有的放最后。
+function ordered(codes: Set<string>, langs: Language[]): string[] {
+  const known = langs.map((l) => l.code).filter((c) => codes.has(c));
+  const rest = [...codes].filter((c) => !known.includes(c)).sort();
+  return [...known, ...rest];
+}
+
+// targetUniverse / sourceUniverse 是下拉框里列哪些语种：所有可用模型能做的并集。
+// 有模型没公布列表（任意语种）时，退回 App 的常用语种表。一个可用模型都没有时也列常用语种表（全部置灰）。
+export function targetUniverse(models: Model[], langs: Language[]): string[] {
+  const ms = usable(models);
+  if (ms.length === 0 || ms.some((m) => !m.translate?.targets?.length)) return langs.map((l) => l.code);
+  return ordered(new Set(ms.flatMap((m) => m.translate?.targets ?? [])), langs);
+}
+
+export function sourceUniverse(models: Model[], langs: Language[]): string[] {
+  const ms = usable(models);
+  if (ms.length === 0 || ms.some((m) => m.translate?.any_source)) return [AUTO, ...langs.map((l) => l.code)];
+  return [AUTO, ...ordered(new Set(ms.flatMap((m) => m.translate?.sources ?? [])), langs)];
+}

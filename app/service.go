@@ -38,10 +38,13 @@ type VoxService struct {
 	sys *audio.System
 	eng *engine.Engine
 
-	mu        sync.Mutex
-	tenant    *engine.Tenant // 没有密钥时为 nil
-	keySource string
-	running   map[pipeline.Kind]*pipeline.Pipeline
+	mu      sync.Mutex
+	vendors []pipeline.Vendor    // 编进来的厂商（driver 报上来的），启动时定下
+	keys    map[string]vendorKey // 按 Vendor.ID，只有填了的
+	tenant  *engine.Tenant       // 一把密钥都没有时为 nil
+	running map[pipeline.Kind]*pipeline.Pipeline
+
+	api apiState // App 开的内核接口（api.go）
 
 	ov  overlayState // 悬浮字幕窗（overlay.go）
 	hk  hotkeyState  // 全局热键（hotkeys.go）
@@ -71,12 +74,17 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	})
 	s.eng = engine.New(nil)
 	s.running = map[pipeline.Kind]*pipeline.Pipeline{}
-	key, src := loadKey()
-	if key != "" {
-		if err := s.setKey(key, src); err != nil {
-			return err
+	s.vendors = pipeline.Vendors()
+	s.keys = map[string]vendorKey{}
+	for _, v := range s.vendors {
+		if k, src := loadKey(v); k != "" {
+			s.keys[v.ID] = vendorKey{key: k, source: src}
 		}
 	}
+	if err := s.rebuild(); err != nil {
+		return err
+	}
+	s.startAPI() // 开不起来只在「接口」页提示，不影响翻译
 	return nil
 }
 
@@ -84,6 +92,7 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 func (s *VoxService) ServiceShutdown() error {
 	defer s.closeVRChat() // 关掉亮着的 typing 指示
 	defer s.closeHotkeys()
+	defer s.closeAPI()
 	if s.rec != nil {
 		defer func() {
 			if err := s.rec.Close(); err != nil {
@@ -110,28 +119,49 @@ func (s *VoxService) ServiceShutdown() error {
 	return nil
 }
 
-// setKey 用新密钥重建内核租户。调用方需保证没有流水线在跑（或持有 mu 的场景下自行判断）。
-func (s *VoxService) setKey(key, source string) error {
+// tenantID 是 App 的内核租户：流水线和接口进来的请求都用它。
+const tenantID = "local"
+
+// vendorKey 是一家厂商的密钥和它的来源。
+type vendorKey struct{ key, source string }
+
+// rebuild 按当前的各家密钥重建内核租户（每家的预设都变成 profile）。调用方保证没有会话在用旧租户，
+// 或者接受它们被打断。一把密钥都没有时没有租户。
+func (s *VoxService) rebuild() error {
 	if s.tenant != nil {
 		s.tenant.Close()
 		s.tenant = nil
 	}
-	t, err := s.eng.AddTenant(engine.TenantConfig{ID: "local", Profiles: pipeline.Profiles(key)})
+	keys := map[string]string{}
+	for id, k := range s.keys {
+		keys[id] = k.key
+	}
+	profiles := pipeline.Profiles(keys)
+	if len(profiles) == 0 {
+		return nil
+	}
+	t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles})
 	if err != nil {
 		return err
 	}
-	s.tenant, s.keySource = t, source
+	s.tenant = t
 	return nil
 }
 
-// Options 是界面下拉框的静态选项。
+// Options 是界面下拉框用的语种显示名（和厂商无关，哪个模型支持哪些语种见 Models）。
 type Options struct {
-	Sources []pipeline.Language `json:"sources"`
-	Targets []pipeline.Language `json:"targets"`
+	Languages []pipeline.Language `json:"languages"`
 }
 
 func (s *VoxService) Options() Options {
-	return Options{Sources: pipeline.SourceLanguages, Targets: pipeline.TargetLanguages}
+	return Options{Languages: pipeline.Languages}
+}
+
+// Models 列出能做实时翻译的模型：内核报上来的能力，加上没填密钥、暂时用不了的（附原因）。
+func (s *VoxService) Models() []pipeline.Model {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return pipeline.Models(s.tenant)
 }
 
 // AudioStatus 是到音频服务的连接状态。
@@ -170,33 +200,104 @@ func (s *VoxService) Microphones() ([]audio.Device, error) {
 	return s.sys.Microphones()
 }
 
-// KeyStatus 告诉界面密钥是否已设置、来自哪里。
-type KeyStatus struct {
+// VendorKey 是一家厂商的密钥状态。只说有没有、来自哪里，不回传密钥本身。
+type VendorKey struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
 	Set    bool   `json:"set"`
 	Source string `json:"source"` // "keyring" | "env" | ""
 }
 
-func (s *VoxService) KeyStatus() KeyStatus {
+// Keys 列出各家厂商的密钥状态。
+func (s *VoxService) Keys() []VendorKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return KeyStatus{Set: s.tenant != nil, Source: s.keySource}
+	return s.keysLocked()
 }
 
-// SaveKey 把密钥写进系统钥匙串并立即生效。翻译进行中不允许换密钥：换密钥要重建租户，会打断正在跑的会话。
-func (s *VoxService) SaveKey(key string) (KeyStatus, error) {
+func (s *VoxService) keysLocked() []VendorKey {
+	out := make([]VendorKey, 0, len(s.vendors))
+	for _, v := range s.vendors {
+		k := s.keys[v.ID]
+		out = append(out, VendorKey{ID: v.ID, Name: v.Name, Set: k.key != "", Source: k.source})
+	}
+	return out
+}
+
+func (s *VoxService) vendor(id string) (pipeline.Vendor, error) {
+	for _, v := range s.vendors {
+		if v.ID == id {
+			return v, nil
+		}
+	}
+	return pipeline.Vendor{}, fmt.Errorf("没有厂商 %q", id)
+}
+
+// busyLocked 说明为什么现在不能换密钥：换密钥要重建租户，会打断所有正在用模型的会话，包括从接口进来的。
+func (s *VoxService) busyLocked() error {
+	if len(s.running) > 0 {
+		return errors.New("请先停止翻译再更换密钥")
+	}
+	if s.tenant != nil {
+		if n := len(s.tenant.Sessions()); n > 0 {
+			return fmt.Errorf("还有 %d 个通过接口进来的会话在用模型，等它们结束再更换密钥", n)
+		}
+	}
+	return nil
+}
+
+// SaveKey 把一家厂商的密钥写进系统钥匙串并立即生效。
+func (s *VoxService) SaveKey(vendor, key string) ([]VendorKey, error) {
 	key = strings.TrimSpace(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.running) > 0 {
-		return KeyStatus{}, errors.New("请先停止翻译再更换密钥")
+	v, err := s.vendor(vendor)
+	if err != nil {
+		return nil, err
 	}
-	if err := saveKey(key); err != nil {
-		return KeyStatus{}, fmt.Errorf("写入系统钥匙串失败：%w", err)
+	if err := s.busyLocked(); err != nil {
+		return nil, err
 	}
-	if err := s.setKey(key, keyFromKeyring); err != nil {
-		return KeyStatus{}, err
+	if err := saveKey(v, key); err != nil {
+		return nil, fmt.Errorf("写入系统钥匙串失败：%w", err)
 	}
-	return KeyStatus{Set: true, Source: keyFromKeyring}, nil
+	old, had := s.keys[v.ID]
+	s.keys[v.ID] = vendorKey{key: key, source: keyFromKeyring}
+	if err := s.rebuild(); err != nil {
+		// 新密钥让租户建不起来（不该发生：driver 打开时只检查有没有密钥），退回旧的，免得别家也跟着用不了。
+		if had {
+			s.keys[v.ID] = old
+		} else {
+			delete(s.keys, v.ID)
+		}
+		_ = s.rebuild()
+		return nil, err
+	}
+	return s.keysLocked(), nil
+}
+
+// DeleteKey 删掉一家厂商存在钥匙串里的密钥。来自环境变量的删不掉（重启后还会读到），界面不给删。
+func (s *VoxService) DeleteKey(vendor string) ([]VendorKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, err := s.vendor(vendor)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.busyLocked(); err != nil {
+		return nil, err
+	}
+	if err := deleteKey(v); err != nil {
+		return nil, fmt.Errorf("从系统钥匙串删除失败：%w", err)
+	}
+	delete(s.keys, v.ID)
+	if k, src := loadKey(v); k != "" { // 环境变量里还有
+		s.keys[v.ID] = vendorKey{key: k, source: src}
+	}
+	if err := s.rebuild(); err != nil {
+		return nil, err
+	}
+	return s.keysLocked(), nil
 }
 
 // Start 启动一条流水线。同一种流水线同时只能有一条。
@@ -204,7 +305,7 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tenant == nil {
-		return errors.New("请先填写阿里云百炼 API Key")
+		return pipeline.ErrNoModel
 	}
 	if _, ok := s.running[cfg.Kind]; ok {
 		return errors.New("已经在运行")

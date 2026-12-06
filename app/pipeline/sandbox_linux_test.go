@@ -35,7 +35,7 @@ type loopModel struct{}
 
 func (loopModel) Spec() contract.Spec {
 	f := &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: loopRate, Channels: 1}
-	return contract.Spec{Modes: []contract.Mode{contract.Duplex}, AudioIn: f, AudioOut: f}
+	return contract.Spec{Modes: []contract.Mode{contract.Duplex}, AudioIn: f, AudioOut: f, LiveTranslate: &contract.LiveTranslate{AutoSource: true}}
 }
 
 func (loopModel) Run(ctx context.Context, c contract.Call) error {
@@ -181,7 +181,7 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	defer sys.Close()
 	eng := engine.New(nil)
 	defer eng.Shutdown(context.Background())
-	ten, err := eng.AddTenant(engine.TenantConfig{ID: "t", Profiles: map[string]engine.Profile{profileAuto: {Driver: "voxtest-loopback"}}})
+	ten, err := eng.AddTenant(engine.TenantConfig{ID: "t", Profiles: map[string]engine.Profile{"loopback": {Driver: "voxtest-loopback"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

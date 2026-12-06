@@ -40,6 +40,7 @@ func main() {
 	flag.Var(&files, "file", "文件输入：[路名:]音频文件，可重复；给了就不碰音频设备")
 	speakTo := flag.String("speak-to", "en", "文件输入里 speak 路的目标语种")
 	model := flag.String("model", "qwen3.8-livetranslate-flash-realtime", "文件输入用的模型（3.8 只能自动识别源语种）")
+	profile := flag.String("profile", "", "设备模式用的模型（profile 名，如 dashscope/livetranslate），空 = 按语种自动选")
 	tts := flag.Bool("tts", false, "文件输入：同时把译音按到达时刻录成 <录制名>.<路名>.tts.wav")
 	flag.Parse()
 
@@ -47,7 +48,7 @@ func main() {
 	if len(files) > 0 {
 		err = runFiles(parseInputs(files, *to, *speakTo), *model, *from, *record, *tts)
 	} else {
-		err = run(*list, *listen, *speak, *mic, *out, *from, *to, *dur, *record)
+		err = run(*list, *listen, *speak, *mic, *out, *from, *to, *profile, *dur, *record)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "voxpipe:", err)
@@ -55,7 +56,7 @@ func main() {
 	}
 }
 
-func run(list bool, listen string, speak bool, mic, out, from, to string, dur time.Duration, record string) error {
+func run(list bool, listen string, speak bool, mic, out, from, to, profile string, dur time.Duration, record string) error {
 	sys, err := audio.Open()
 	if err != nil {
 		return err
@@ -82,7 +83,7 @@ func run(list bool, listen string, speak bool, mic, out, from, to string, dur ti
 		return nil
 	}
 
-	cfg := pipeline.Config{Source: from, Target: to}
+	cfg := pipeline.Config{Source: from, Target: to, Model: profile}
 	switch {
 	case listen != "" && !speak:
 		cfg.Kind, cfg.Program, cfg.Output = pipeline.Listen, listen, out
@@ -92,13 +93,20 @@ func run(list bool, listen string, speak bool, mic, out, from, to string, dur ti
 		return fmt.Errorf("需要 -listen <程序> 或 -speak 二选一")
 	}
 
-	key := os.Getenv("DASHSCOPE_API_KEY")
-	if key == "" {
-		return fmt.Errorf("DASHSCOPE_API_KEY 未设置")
+	// 各厂商的密钥按 driver 声明的环境变量取（DASHSCOPE_API_KEY 等），有几把就能用几家的模型。
+	keys := map[string]string{}
+	for _, v := range pipeline.Vendors() {
+		if v.KeyEnv != "" {
+			keys[v.ID] = os.Getenv(v.KeyEnv)
+		}
+	}
+	profiles := pipeline.Profiles(keys)
+	if len(profiles) == 0 {
+		return fmt.Errorf("没有任何厂商的密钥（环境变量 DASHSCOPE_API_KEY 等）")
 	}
 	eng := engine.New(nil)
 	defer eng.Shutdown(context.Background())
-	t, err := eng.AddTenant(engine.TenantConfig{ID: "local", Profiles: pipeline.Profiles(key)})
+	t, err := eng.AddTenant(engine.TenantConfig{ID: "local", Profiles: profiles})
 	if err != nil {
 		return err
 	}
