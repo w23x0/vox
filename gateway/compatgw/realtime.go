@@ -31,10 +31,21 @@ package compatgw
 //
 // # response 的边界
 //
-// 契约里没有「这一轮说完了」的信号，所以 response 的结束由网关判断：
-// 模型安静 rtIdle（1 秒）就收尾；response.create 之后迟迟没有输出，等 rtFirstWait（10 秒）。
+// driver 发 contract.CtlTurnEnd 时，收到就立即结束 response，status 按原因：
+//
+//	stop            completed
+//	length          incomplete，status_details.reason = max_output_tokens
+//	content_filter  incomplete，status_details.reason = content_filter
+//	interrupted     cancelled，status_details.reason = turn_detected
+//	error           failed，status_details.error 带 driver 给的错误码
+//
+// 一条连接上见过一次 turn_end 之后，就不再按「安静」猜边界。没发过 turn_end 的 driver 保留兜底：
+// 模型安静 rtIdle（1 秒）就收尾。两种情况下 response.create 之后迟迟没有输出都等 rtFirstWait（10 秒）。
 // 译文字幕（Caption，target）换了一句话 ID，也算上一轮结束。response.cancel 给模型发 CtlInterrupt，
-// 之后模型的残余输出丢弃，直到它安静下来或下一次 response.create。
+// 之后模型的残余输出丢弃，直到下一个 turn_end、模型安静下来或下一次 response.create。
+//
+// turn_end 走控制订阅，音频走另一条订阅；处理 turn_end 前先把音频订阅里已经到了的帧写完
+// （hub 按 Put 顺序同步投递到各订阅，所以这一轮的音频此时都已在队列里）。
 //
 // # 输出映射
 //
@@ -110,25 +121,60 @@ type rtConfig struct {
 }
 
 func (s *server) realtime(w http.ResponseWriter, r *http.Request) {
+	st, ok := s.acceptWS(w, r, false)
+	if !ok {
+		return
+	}
+	defer st.c.CloseNow()
+	rc := &rtConn{
+		rtWriter: rtWriter{c: st.c, id: "sess_" + randID()},
+		tenant:   st.tenant, model: st.model, inFmt: st.inFmt, outFmt: st.outFmt, params: st.params,
+		srcItems: map[string]*srcItem{}, idleAfter: s.rtIdle, firstWait: s.rtFirstWait,
+	}
+	if st.inFmt != nil {
+		rc.inRS, _ = resample.New(rtRate, st.inFmt.Rate, 1) // 采样率在 rtAudioFormat 里已经是正数
+	}
+	if st.outFmt != nil {
+		rc.outRS, _ = resample.New(st.outFmt.Rate, rtRate, 1)
+	}
+	rc.cfg = rtConfig{ServerTurns: true, TurnType: "server_vad", Modalities: []string{"text"}}
+	if st.outFmt != nil {
+		rc.cfg.Modalities = []string{"audio"}
+	}
+	rc.run(r.Context())
+}
+
+// wsSetup 是一条 Realtime 类 WebSocket（/v1/realtime、/v1/realtime/translations）建立后的公共状态。
+type wsSetup struct {
+	c             *websocket.Conn
+	tenant        *engine.Tenant
+	model         string
+	inFmt, outFmt *contract.AudioFormat // nil = 模型不收 / 不出音频
+	params        map[string]any        // ?params=
+}
+
+// acceptWS 做两个 Realtime 接口共用的检查（租户、model、profile 能做 Duplex、音频格式、?params=）并完成升级。
+// 检查不过时按 OpenAI 格式回 HTTP 错误、ok 为 false。needAudioIn 要求模型收音频（翻译接口只有音频输入）。
+func (s *server) acceptWS(w http.ResponseWriter, r *http.Request, needAudioIn bool) (st wsSetup, ok bool) {
 	t, err := s.resolve(r)
 	if err != nil {
 		status, code := classify(err)
 		writeOpenAIError(w, status, code, err.Error())
-		return
+		return st, false
 	}
 	q := r.URL.Query()
 	switch {
 	case q.Has("call_id"):
 		writeOpenAIError(w, http.StatusBadRequest, "unsupported_parameter", "joining a call (call_id) is not supported: Vox has no SIP/WebRTC call sessions")
-		return
+		return st, false
 	case q.Has("intent"):
 		writeOpenAIError(w, http.StatusBadRequest, "unsupported_parameter", "transcription sessions (intent) are not supported; open a realtime session and enable audio.input.transcription")
-		return
+		return st, false
 	}
 	model := q.Get("model")
 	if model == "" {
 		writeOpenAIError(w, http.StatusBadRequest, "missing_model", "the model query parameter is required (a Vox profile name)")
-		return
+		return st, false
 	}
 	var spec *contract.Spec
 	found := false
@@ -140,49 +186,37 @@ func (s *server) realtime(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("%v: %q", engine.ErrUnknownProfile, model))
-		return
+		return st, false
 	}
 	if spec != nil && !slices.Contains(spec.Modes, contract.Duplex) {
 		writeOpenAIError(w, http.StatusBadRequest, "unsupported_model", fmt.Sprintf("model %q does not support realtime (duplex) sessions", model))
-		return
+		return st, false
 	}
 	inFmt, err := rtAudioFormat(spec, false)
+	var outFmt *contract.AudioFormat
 	if err == nil {
-		var outFmt *contract.AudioFormat
-		if outFmt, err = rtAudioFormat(spec, true); err == nil {
-			params := map[string]any{}
-			if p := q.Get("params"); p != "" {
-				if err := json.Unmarshal([]byte(p), &params); err != nil || params == nil {
-					writeOpenAIError(w, http.StatusBadRequest, "invalid_value", "params must be a JSON object")
-					return
-				}
-			}
-			c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.origins, Subprotocols: []string{rtSubprotocol}})
-			if err != nil {
-				return // Accept 已经写了响应
-			}
-			defer c.CloseNow()
-			c.SetReadLimit(rtReadLimit)
-			rc := &rtConn{
-				c: c, tenant: t, model: model, inFmt: inFmt, outFmt: outFmt, params: params,
-				id: "sess_" + randID(), srcItems: map[string]*srcItem{},
-				idleAfter: s.rtIdle, firstWait: s.rtFirstWait,
-			}
-			if inFmt != nil {
-				rc.inRS, _ = resample.New(rtRate, inFmt.Rate, 1) // 采样率在 rtAudioFormat 里已经是正数
-			}
-			if outFmt != nil {
-				rc.outRS, _ = resample.New(outFmt.Rate, rtRate, 1)
-			}
-			rc.cfg = rtConfig{ServerTurns: true, TurnType: "server_vad", Modalities: []string{"text"}}
-			if outFmt != nil {
-				rc.cfg.Modalities = []string{"audio"}
-			}
-			rc.run(r.Context())
-			return
+		outFmt, err = rtAudioFormat(spec, true)
+	}
+	if err == nil && needAudioIn && inFmt == nil {
+		err = fmt.Errorf("model %q does not accept audio input", model)
+	}
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "unsupported_model", err.Error())
+		return st, false
+	}
+	params := map[string]any{}
+	if p := q.Get("params"); p != "" {
+		if err := json.Unmarshal([]byte(p), &params); err != nil || params == nil {
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_value", "params must be a JSON object")
+			return st, false
 		}
 	}
-	writeOpenAIError(w, http.StatusBadRequest, "unsupported_model", err.Error())
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.origins, Subprotocols: []string{rtSubprotocol}})
+	if err != nil {
+		return st, false // Accept 已经写了响应
+	}
+	c.SetReadLimit(rtReadLimit)
+	return wsSetup{c: c, tenant: t, model: model, inFmt: inFmt, outFmt: outFmt, params: params}, true
 }
 
 // rtAudioFormat 决定内核侧一路音频的格式。模型没声明能力时按 24 kHz 单声道 PCM16（不重采样）；
@@ -214,20 +248,17 @@ func rtAudioFormat(spec *contract.Spec, out bool) (*contract.AudioFormat, error)
 // rtConn 是一条 Realtime 连接的全部状态。只有 run 所在的 goroutine 碰它（读 goroutine 只往 channel 里送原始消息），
 // 所以不需要锁；它也是这条连接唯一的写者。
 type rtConn struct {
-	c         *websocket.Conn
+	rtWriter
 	ctx       context.Context
 	tenant    *engine.Tenant
 	model     string
 	inFmt     *contract.AudioFormat // nil = 模型不收音频
 	outFmt    *contract.AudioFormat // nil = 模型不出音频
 	params    map[string]any        // ?params=
-	id        string
 	cfg       rtConfig
 	idleAfter time.Duration
 	firstWait time.Duration
 
-	evSeq    uint64
-	writeErr error
 	lastItem string // 最近一个条目的 ID，填 previous_item_id
 
 	sess          *engine.Session // nil = 还没打开
@@ -240,9 +271,10 @@ type rtConn struct {
 	awaitingTrans []string            // 手动模式提交的音频条目，等原文字幕来认领
 	srcItems      map[string]*srcItem // 原文字幕 ID → 对应的用户条目
 
-	resp  *rtResponse
-	muted bool // response.cancel 之后丢弃残余输出
-	idle  *time.Timer
+	resp        *rtResponse
+	muted       bool // response.cancel 之后丢弃残余输出
+	idle        *time.Timer
+	turnSignals bool // driver 发过 turn_end：response 的结束听它的，不再按安静猜
 
 	usedIn, usedOut int64 // 已经在 response.done 里报过的用量
 }
@@ -988,7 +1020,7 @@ func (rc *rtConn) output(f contract.Frame) {
 		}
 		if !slices.Contains(mods, "audio") {
 			if rc.resp != nil {
-				rc.idle.Reset(rc.idleAfter) // 客户端只要文本：音频丢掉，但它说明这一轮还没说完
+				rc.keepAlive() // 客户端只要文本：音频丢掉，但它说明这一轮还没说完
 			}
 			return
 		}
@@ -1033,8 +1065,59 @@ func (rc *rtConn) output(f contract.Frame) {
 		if c.Final {
 			r.final, r.finalSet = r.text[:r.capStart]+c.Text, true
 		}
+	case f.IsControl(contract.CtlTurnEnd):
+		te, _ := contract.ParseTurnEnd(f)
+		rc.turnEnd(te)
 	}
 	// 其余（message 帧、ready / error 等控制帧）不是给客户端的输出；错误在会话结束时统一报。
+}
+
+// turnEnd 处理 driver 的轮次结束信号。
+func (rc *rtConn) turnEnd(t contract.TurnEnd) {
+	rc.turnSignals = true
+	rc.drainAudio()
+	if rc.muted { // 被 response.cancel 掉的那一轮到此说完了，之后的输出属于新的一轮
+		rc.muted = false
+		rc.idle.Stop()
+		return
+	}
+	switch t.Reason {
+	case contract.TurnLength:
+		rc.finishResponse("incomplete", "max_output_tokens", nil)
+	case contract.TurnContentFilter:
+		rc.finishResponse("incomplete", "content_filter", nil)
+	case contract.TurnInterrupted:
+		rc.finishResponse("cancelled", "turn_detected", nil)
+	case contract.TurnError:
+		rc.finishResponse("failed", "", rc.errorObject(turnErr(t)))
+	default:
+		rc.finishResponse("completed", "", nil)
+	}
+}
+
+// drainAudio 不阻塞地把音频订阅里已经排着的帧写出去。
+func (rc *rtConn) drainAudio() {
+	for rc.audio != nil {
+		select {
+		case f, ok := <-rc.audio.C():
+			if !ok {
+				rc.audio = nil
+				return
+			}
+			rc.output(f)
+		default:
+			return
+		}
+	}
+}
+
+// keepAlive 在模型有输出时顺延「安静就收尾」的兜底计时；driver 发过 turn_end 就不用猜了。
+func (rc *rtConn) keepAlive() {
+	if rc.turnSignals {
+		rc.idle.Stop()
+		return
+	}
+	rc.idle.Reset(rc.idleAfter)
 }
 
 // quiet 报告这一帧要不要丢掉（cancel 之后的残余输出），丢的同时顺延静默计时。
@@ -1084,7 +1167,7 @@ func (rc *rtConn) ensureResponse() {
 	if rc.resp == nil {
 		rc.openResponse(rc.cfg.Modalities, nil)
 	}
-	rc.idle.Reset(rc.idleAfter)
+	rc.keepAlive()
 }
 
 func (rc *rtConn) openResponse(mods []string, metadata any) {
@@ -1227,14 +1310,22 @@ func (rc *rtConn) itemAdded(id string, item map[string]any) {
 
 func (rc *rtConn) newItemID() string { return "item_" + randID() }
 
-func (rc *rtConn) sendError(clientEventID, typ, code, param, msg string) {
+// rtWriter 写服务端事件，两个 Realtime 接口共用。它是连接唯一的写者，只在主 goroutine 里用。
+type rtWriter struct {
+	c        *websocket.Conn
+	id       string // 会话 ID（sess_…），也用来拼 event_id
+	evSeq    uint64
+	writeErr error
+}
+
+func (rc *rtWriter) sendError(clientEventID, typ, code, param, msg string) {
 	rc.send(map[string]any{"type": "error", "error": map[string]any{
 		"type": typ, "code": nilIfEmpty(code), "message": msg, "param": nilIfEmpty(param), "event_id": nilIfEmpty(clientEventID),
 	}})
 }
 
-// send 写一个服务端事件，补上 event_id。写失败记在 writeErr，run 据此退出。
-func (rc *rtConn) send(ev map[string]any) {
+// send 写一个服务端事件，补上 event_id。写失败记在 writeErr，主循环据此退出。
+func (rc *rtWriter) send(ev map[string]any) {
 	if rc.writeErr != nil {
 		return
 	}

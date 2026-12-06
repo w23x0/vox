@@ -154,6 +154,19 @@ func outputText(text string) map[string]any {
 	return map[string]any{"type": "output_text", "text": text, "annotations": []any{}, "logprobs": []any{}}
 }
 
+// outcome 把结束原因换成 Response 的 status 和 incomplete_details：
+// length → incomplete / max_output_tokens，content_filter → incomplete / content_filter，其余 completed。
+func outcome(t contract.TurnEnd) (status string, details map[string]any) {
+	switch t.Reason {
+	case contract.TurnLength:
+		return "incomplete", map[string]any{"reason": "max_output_tokens"}
+	case contract.TurnContentFilter:
+		return "incomplete", map[string]any{"reason": "content_filter"}
+	default:
+		return "completed", nil
+	}
+}
+
 // object 是 Response 对象。output 为 nil 时是空数组（进行中）。
 func (r *responsesReply) object(status string, output []any, u *contract.Usage, failure map[string]any) map[string]any {
 	if output == nil {
@@ -189,9 +202,12 @@ func (r *responsesReply) object(status string, output []any, u *contract.Usage, 
 	return o
 }
 
-func (r *responsesReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage) {
+func (r *responsesReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage, end contract.TurnEnd) {
 	r.m = m
-	writeJSON(w, http.StatusOK, r.object("completed", []any{r.message("completed", text, true)}, u, nil))
+	status, details := outcome(end)
+	o := r.object(status, []any{r.message(status, text, true)}, u, nil)
+	o["incomplete_details"] = details
+	writeJSON(w, http.StatusOK, o)
 }
 
 // send 写一个流式事件：事件名和 data 里的 type 相同，每个事件带递增的 sequence_number。
@@ -221,13 +237,17 @@ func (r *responsesReply) delta(e *events, text string) {
 	r.send(e, "response.output_text.delta", r.at(map[string]any{"delta": text, "logprobs": []any{}}))
 }
 
-func (r *responsesReply) end(e *events, u *contract.Usage) {
+// end 的最后一个事件：正常结束是 response.completed，被截断 / 被过滤是 response.incomplete。
+func (r *responsesReply) end(e *events, u *contract.Usage, end contract.TurnEnd) {
 	text := string(r.text)
+	status, details := outcome(end)
 	r.send(e, "response.output_text.done", r.at(map[string]any{"text": text, "logprobs": []any{}}))
 	r.send(e, "response.content_part.done", r.at(map[string]any{"part": outputText(text)}))
-	item := r.message("completed", text, true)
+	item := r.message(status, text, true)
 	r.send(e, "response.output_item.done", map[string]any{"output_index": 0, "item": item})
-	r.send(e, "response.completed", map[string]any{"response": r.object("completed", []any{item}, u, nil)})
+	o := r.object(status, []any{item}, u, nil)
+	o["incomplete_details"] = details
+	r.send(e, "response."+status, map[string]any{"response": o})
 }
 
 func (r *responsesReply) abort(e *events, err error) {

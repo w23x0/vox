@@ -6,6 +6,7 @@
 //	POST /v1/messages           Anthropic Messages（messages.go）
 //	GET  /v1/models             能做文本调用的 profile，附模型目录里查得到的信息（models.go）
 //	GET  /v1/realtime           OpenAI Realtime WebSocket，映射到 Duplex 会话（realtime.go）
+//	GET  /v1/realtime/translations  OpenAI Realtime Translation WebSocket，连续翻译（translations.go）
 //
 // 请求里的 model 一律是 Vox 的 profile 名。三种格式共用一条通路（本文件的 serve）：
 // 各自把请求解析成 call（完整对话历史 + 参数），serve 打开会话、一条消息一帧送进去、收模型的文本，
@@ -33,7 +34,7 @@ import (
 )
 
 // Paths 是本入口占用的路径，挂载方据此路由，并让鉴权失败时也用对应格式的错误。
-var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/realtime"}
+var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/realtime", "/v1/realtime/translations"}
 
 // Owns 报告 path 是否属于本入口。
 func Owns(path string) bool {
@@ -57,7 +58,7 @@ const (
 
 type server struct {
 	resolve gateway.Resolver
-	origins []string // 允许跨源升级 WebSocket 的浏览器来源（/v1/realtime）
+	origins []string // 允许跨源升级 WebSocket 的浏览器来源（/v1/realtime、/v1/realtime/translations）
 	// Realtime 的 response 边界判断（见 realtime.go），测试里调短。
 	rtIdle, rtFirstWait time.Duration
 }
@@ -81,6 +82,7 @@ func (s *server) mux() http.Handler {
 	mux.HandleFunc("POST /v1/messages", s.serve(messagesDialect))
 	mux.HandleFunc("GET /v1/models", s.models)
 	mux.HandleFunc("GET /v1/realtime", s.realtime)
+	mux.HandleFunc("GET /v1/realtime/translations", s.translations)
 	return mux
 }
 
@@ -121,11 +123,14 @@ type meta struct {
 
 // reply 把模型输出写成某种格式。流式时依次调用 begin → delta… → end（或 abort）。
 // 写失败由 events 记住，各方法不用自己检查。
+//
+// end 是这一轮的结束原因（driver 的 contract.CtlTurnEnd；没发就是 TurnStop），各格式换成自己的
+// finish_reason / status / stop_reason。TurnError 不会走到 unary / end：serve 把它当成调用失败。
 type reply interface {
-	unary(w http.ResponseWriter, m meta, text string, u *contract.Usage)
+	unary(w http.ResponseWriter, m meta, text string, u *contract.Usage, end contract.TurnEnd)
 	begin(e *events, m meta)
 	delta(e *events, text string)
-	end(e *events, u *contract.Usage)
+	end(e *events, u *contract.Usage, end contract.TurnEnd)
 	abort(e *events, err error) // 已经回了 200，只能在流里报错
 }
 
@@ -189,17 +194,24 @@ func (s *server) serve(d dialect) http.HandlerFunc {
 			return
 		}
 		var text strings.Builder
+		end := contract.TurnEnd{Reason: contract.TurnStop}
 		for f := range sub.C() {
 			if isTextDelta(f) {
 				text.Write(f.Data)
+			} else if te, ok := contract.ParseTurnEnd(f); ok {
+				end = te
 			}
 		}
 		<-sess.Done()
-		if err := sess.Err(); err != nil {
+		err = sess.Err()
+		if err == nil {
+			err = turnErr(end)
+		}
+		if err != nil {
 			failEngine(d, w, err)
 			return
 		}
-		rep.unary(w, m, text.String(), usageOf(sess))
+		rep.unary(w, m, text.String(), usageOf(sess), end)
 	}
 }
 
@@ -209,6 +221,7 @@ func (s *server) serve(d dialect) http.HandlerFunc {
 func stream(w http.ResponseWriter, d dialect, sess *engine.Session, out <-chan contract.Frame, rep reply, m meta) {
 	e := &events{w: w, rc: http.NewResponseController(w)}
 	started := false
+	end := contract.TurnEnd{Reason: contract.TurnStop}
 	begin := func() {
 		started = true
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -217,6 +230,10 @@ func stream(w http.ResponseWriter, d dialect, sess *engine.Session, out <-chan c
 		rep.begin(e, m)
 	}
 	for f := range out {
+		if te, ok := contract.ParseTurnEnd(f); ok {
+			end = te
+			continue
+		}
 		if e.err != nil || !isTextDelta(f) || len(f.Data) == 0 {
 			continue // 写失败后继续把订阅读空，免得 hub 那边堵住
 		}
@@ -233,6 +250,9 @@ func stream(w http.ResponseWriter, d dialect, sess *engine.Session, out <-chan c
 		return
 	}
 	err := sess.Err()
+	if err == nil {
+		err = turnErr(end)
+	}
 	if err != nil && !started {
 		failEngine(d, w, err)
 		return
@@ -244,7 +264,16 @@ func stream(w http.ResponseWriter, d dialect, sess *engine.Session, out <-chan c
 		rep.abort(e, err)
 		return
 	}
-	rep.end(e, usageOf(sess))
+	rep.end(e, usageOf(sess), end)
+}
+
+// turnErr 把 driver 报的「这一轮出错」（TurnError）当成调用失败：HTTP 兼容接口只有一轮，
+// 这一轮错了就是整个请求错了，按上游故障（502）回，带上 driver 给的错误码。其余原因返回 nil。
+func turnErr(t contract.TurnEnd) error {
+	if t.Reason != contract.TurnError {
+		return nil
+	}
+	return &contract.UpstreamError{Class: contract.UpstreamFailure, Code: t.Code, Message: t.Message}
 }
 
 // events 写 SSE 事件，并记住第一次写失败。
@@ -458,9 +487,14 @@ func failEngine(d dialect, w http.ResponseWriter, err error) {
 }
 
 // classify 把引擎/会话错误映射成 HTTP 状态码和 OpenAI 式错误码。
+// 上游错误（contract.UpstreamError）的状态码按 driver 归的类（见 gateway.HTTPStatus），错误码原样用厂商的
+// （如 Arrearage），客户端拿到就知道该去哪儿处理。
 func classify(err error) (status int, code string) {
 	status = gateway.HTTPStatus(err)
+	var ue *contract.UpstreamError
 	switch {
+	case errors.As(err, &ue):
+		code = ue.Code
 	case errors.Is(err, engine.ErrUnknownProfile):
 		code = "model_not_found"
 	case errors.Is(err, contract.ErrThreadNotFound):

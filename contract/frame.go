@@ -60,6 +60,7 @@ const (
 	// CtlThread：模型 → 调用方，Data 是新的续接句柄（见 Call.Thread）。
 	// 调用方下次带上它，就只需要送新增的消息。第一版没有任何组件产生它。
 	CtlThread = "thread"
+	// CtlTurnEnd（"turn_end"）：模型 → 订阅者，这一轮输出结束及原因。见 turn.go。
 )
 
 // Frame 是内核里流动的唯一数据单元。

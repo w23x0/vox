@@ -113,14 +113,24 @@ type chatReply struct {
 
 func (r *chatReply) id() string { return "chatcmpl-" + r.m.ID }
 
-func (r *chatReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage) {
+// chatFinish 是 Chat Completions 的 finish_reason：stop / length / content_filter（OpenAI 的取值）。
+func chatFinish(t contract.TurnEnd) string {
+	switch t.Reason {
+	case contract.TurnLength, contract.TurnContentFilter:
+		return t.Reason
+	default:
+		return "stop"
+	}
+}
+
+func (r *chatReply) unary(w http.ResponseWriter, m meta, text string, u *contract.Usage, end contract.TurnEnd) {
 	r.m = m
 	resp := map[string]any{
 		"id": r.id(), "object": "chat.completion", "created": m.Created.Unix(), "model": m.Model,
 		"choices": []map[string]any{{
 			"index":         0,
 			"message":       map[string]string{"role": "assistant", "content": text},
-			"finish_reason": "stop", // 拿不到上游的真实原因（如 length），统一报 stop
+			"finish_reason": chatFinish(end),
 		}},
 	}
 	if u != nil {
@@ -145,9 +155,9 @@ func (r *chatReply) delta(e *events, text string) {
 	e.send("", r.chunk(map[string]string{"content": text}, nil))
 }
 
-func (r *chatReply) end(e *events, u *contract.Usage) {
-	stop := "stop"
-	e.send("", r.chunk(map[string]string{}, &stop))
+func (r *chatReply) end(e *events, u *contract.Usage, end contract.TurnEnd) {
+	finish := chatFinish(end)
+	e.send("", r.chunk(map[string]string{}, &finish))
 	if u != nil && r.includeUsage {
 		e.send("", map[string]any{
 			"id": r.id(), "object": "chat.completion.chunk", "created": r.m.Created.Unix(), "model": r.m.Model,
