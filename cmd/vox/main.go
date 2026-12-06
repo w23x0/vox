@@ -44,6 +44,8 @@ import (
 	// 编进哪些 driver，就在这里空白 import——它们在 init() 里自行注册。
 	_ "github.com/w23x0/Vox/drivers/dashscope"
 	_ "github.com/w23x0/Vox/drivers/echo"
+	_ "github.com/w23x0/Vox/drivers/gemini" // 仅对照文档 / SDK，未真测
+	_ "github.com/w23x0/Vox/drivers/openai" // 仅对照文档 / SDK，未真测
 )
 
 func main() {

@@ -71,6 +71,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 - **计费钩子**（已合并）：`contract.Usage` 的字段和目录计价项一一对应（token 总数 + 缓存/音频/图片/思考细分、音视频秒数、会话秒数、字符、张、次），老 driver 不用改。每次调用结束（正常、出错、取消、没启动就回收）`Hooks.SessionEnd` 的 `Stats` 带累计用量和按目录算好的 `Cost`；算不出时 `Cost.Err` 是 `catalog.ErrNotPriced`（没有上游 / 目录没有 / 没价格 / 有用量的计价项没定价）或 `engine.ErrNoUsage`（driver 没报用量），不记 0。`engine.New(hooks, engine.WithCatalog(c))` 可换目录。dashscope：兼容接口填缓存命中、思考 token；实时翻译按文档取累计用量的音频 token 细分（输入 text_tokens 文档写明不计费，补充表记 Input 0）。兼容接口三种格式的 usage 从新结构取。**只对照了官方 SDK 源码和文档样例**，阿里云欠费没能真测；整条链路用 echo（配置里写死上游和用量）+ 官方 openai / anthropic SDK 真测。
 - **OpenAI Realtime 兼容接口**（已合并）：`GET /v1/realtime?model=<profile>`，一条 WebSocket = 一个 Duplex 会话，事件对照 openai-python 3.65 的 GA 类型。Vox 会话推迟到第一段音频 / 第一次 response.create 才打开（Params 打开时定死，客户端惯例先发 session.update）；driver 参数走 `?params=`，`voice` / 识别语种映射成 `voice` / `source_language`，instructions 作为 system 消息帧。断句两种模式：server_vad（默认，音频直接流给模型，模型一出声网关就开 response）和 `turn_detection: null`（音频攒在网关，commit 成条目，response.create 才送进模型）。字幕快照转成增量：原文 → `input_audio_transcription.*`，译文 → `output_audio_transcript.*`。工具、图片 / 音频条目、out-of-band response、VAD 调参、G.711、条目删除 / 截断等一律回 error 事件。浏览器传令牌认 OpenAI 的子协议 `openai-insecure-api-key.<令牌>`（服务端只回选 `realtime`）。实测：官方 openai Python SDK（文本、server_vad 音频 24k→16k→24k 往返相关 1.0000、手动 commit 逐字节一致、错误令牌 401、不支持事件 / 参数）和 openai-node 的 OpenAIRealtimeWebSocket（Node 22 原生 WebSocket，即浏览器连法）打 echo 全过；脚本在 `gateway/compatgw/testdata/`。
+- **OpenAI / Gemini driver**（分支 `t3/openai-gemini-realtime-drivers`，待合并；**仅对照文档 / SDK，未真测**）：不用官方 Go SDK，直接写 WebSocket（沿用 coder/websocket，零新依赖；两个 SDK 一起会多拉约 300 个包，genai 还另带 gorilla/websocket + grpc；协议对照 Python SDK 和文档，与 dashscope 的做法一致）。`openai`：实时翻译走专用的 `/v1/realtime/translations`（24 kHz 进出，200 ms 一块，session.close → session.closed 收尾，原文 / 译文字幕按句切分），实时对话走 GA `/v1/realtime`（server_vad，文本 / message 帧 → conversation.item.create，打断 → response.cancel，response.done 的用量含缓存 / 音频细分），其余模型走 Chat Completions。`gemini`：Live API BidiGenerateContent（16 kHz 进 24 kHz 出，`x-goog-api-key` 头），对话模型和 `*translate*` 模型（translationConfig）共用；建连前排队的 system 帧并进 setup.systemInstruction。两家都填 `Spec.Upstream`（`openai/…`、`google/…`），目录能查价。验证：`drivers/testdata/sdk_capture.py` 把 openai-python 3.65 / google-genai 3.7 指向本地假服务器录下握手和消息（`drivers/*/testdata/sdk_*.json`），Go 测试让 driver 连同样的假服务器逐项比对（路径、鉴权头、每条消息；Gemini 先统一键的大小写——SDK 发 snake/camel 混写，我们按官方 WebSocket 文档发 lowerCamelCase）；服务端事件用官方 API 参考 / SDK 测试里的样例回放，出处写在每条旁边。
 - **WebRTC 音频**（已合并）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`；`-tags noopus` / `CGO_ENABLED=0` 时退化成桩）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。发布包动态链接 libopus（`release.yml` 已改）。
 ---
 
@@ -99,7 +100,11 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
    4. 挑定后写成显示行为规格，回头修订样式里的动态字段（淡入淡出、增量更新、自动隐藏），再决定桌面悬浮窗继续用 webview 还是改用原生渲染器。
 
 ### P2 —— 摆脱单一厂商、扩到主流平台
-8. **更多模型厂商**：OpenAI Realtime（openai-go）、Gemini Live（go-genai）。阿里云有 60 秒断连、免费额度用完等问题，需要替代。
+8. **更多模型厂商**：阿里云有 60 秒断连、免费额度用完等问题，需要替代。OpenAI、Gemini 两个 driver 已写好（分支 `t3/openai-gemini-realtime-drivers`，见「已完成」），**仅对照文档 / SDK，未真测**。还差：
+   - 拿到密钥后各真跑一次（实时翻译 + 实时对话），核对 `drivers/openai/{translation,realtime}.go`、`drivers/gemini/live.go` 文件头列的「没把握」各项，重点是 Gemini `usageMetadata` 逐轮还是累计、转写片段是增量还是快照。
+   - 两家的实时翻译都只给追加的文本片段、不给句子边界，driver 按句末标点 + 1.5 秒静默分句（`drivers/internal/caption`）；效果要在观看平台上看一次。
+   - OpenAI 实时翻译上游不报用量（目录按输入音频秒数计价），计费钩子会得到 `ErrNoUsage`；开了原文转写的实时对话，转写模型那份用量也没计。
+   - 协议跟进：重录 `drivers/testdata/sdk_capture.py`（openai-python / google-genai 升级后），`go test` 会指出我们和新 SDK 的差异。
 9. **全局热键**（Wayland 下走 xdg-desktop-portal GlobalShortcuts）。
 10. **MCP 控制**。
 11. **Windows 平台**：音频采集、虚拟麦克风、悬浮窗都要另做一套。Discord 语音依赖它。
