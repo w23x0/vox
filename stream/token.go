@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,8 +24,12 @@ const (
 	RightSubscribe Rights = 1 << iota
 	// RightPublish：往这个流里发帧。
 	RightPublish
+	// RightCall：经这个节点调模型（地址用 NodeAddr）。范围见 Caveats.Scope。
+	RightCall
+	// RightSignal：在这个节点上登记、请它牵线点对点（地址用 NodeAddr）。
+	RightSignal
 
-	rightsAll = RightSubscribe | RightPublish
+	rightsAll = RightSubscribe | RightPublish | RightCall | RightSignal
 )
 
 func (r Rights) String() string {
@@ -34,6 +39,12 @@ func (r Rights) String() string {
 	}
 	if r&RightPublish != 0 {
 		s = append(s, "publish")
+	}
+	if r&RightCall != 0 {
+		s = append(s, "call")
+	}
+	if r&RightSignal != 0 {
+		s = append(s, "signal")
 	}
 	if len(s) == 0 {
 		return "none"
@@ -77,7 +88,13 @@ type Caveats struct {
 	// （HolderProof），凭证泄露了别人也用不了。零值表示沿用上一层（没绑过就是不绑）。
 	// 已绑定的凭证往下分时可以改绑给另一台机器（持有者把它转交出去），但不能解绑。
 	Holder ed25519.PublicKey
+	// Scope：只允许这些名字（调模型时是 profile 名）；为空表示不限（往下分时表示沿用上一层）。
+	// 往下分只能取上一层的子集。每个名字 1–255 字节，最多 MaxScope 个。
+	Scope []string
 }
+
+// MaxScope 限制一层凭证里的名字个数。
+const MaxScope = 32
 
 // 一层凭证。payload 是被签名的定长编码，解析出的字段只是它的视图。
 type block struct {
@@ -92,6 +109,7 @@ type block struct {
 	notBefore int64  // unix 秒，0 表示不限
 	notAfter  int64  // unix 秒，0 表示沿用上一层
 	holder    ed25519.PublicKey
+	scope     []string          // 排好序、去重；nil 表示不限
 	next      ed25519.PublicKey // 有权签下一层的公钥
 }
 
@@ -121,6 +139,7 @@ const (
 
 	flagAddr   = 1 << 0
 	flagHolder = 1 << 1
+	flagScope  = 1 << 2
 
 	proofNext = 1
 	proofSeal = 2
@@ -171,6 +190,13 @@ func (t *Token) Attenuate(c Caveats) (*Token, error) {
 	if !c.NotAfter.IsZero() && c.NotAfter.Unix() > eff.notAfter {
 		return nil, fmt.Errorf("%w：过期时间晚于上一层", ErrWidening)
 	}
+	if len(c.Scope) > 0 && eff.scope != nil {
+		for _, n := range c.Scope {
+			if !slices.Contains(eff.scope, n) {
+				return nil, fmt.Errorf("%w：%q 不在上一层的范围里", ErrWidening, n)
+			}
+		}
+	}
 	b, nextSeed, err := newBlock(c, nil)
 	if err != nil {
 		return nil, err
@@ -220,8 +246,12 @@ func newBlock(c Caveats, addr *Addr) (block, []byte, error) {
 	if !c.NotAfter.IsZero() && !c.NotBefore.IsZero() && !c.NotAfter.After(c.NotBefore) {
 		return block{}, nil, errors.New("stream: 过期时间必须晚于生效时间")
 	}
+	scope, err := normScope(c.Scope)
+	if err != nil {
+		return block{}, nil, err
+	}
 	nextSeed := make([]byte, ed25519.SeedSize)
-	b := block{rights: c.Rights, kinds: kindMask(c.Kinds), holder: c.Holder}
+	b := block{rights: c.Rights, kinds: kindMask(c.Kinds), holder: c.Holder, scope: scope}
 	if _, err := rand.Read(b.id[:]); err != nil {
 		return block{}, nil, err
 	}
@@ -242,6 +272,25 @@ func newBlock(c Caveats, addr *Addr) (block, []byte, error) {
 	return b, nextSeed, nil
 }
 
+// normScope 排序去重并检查长度，让同样的范围编码成同样的字节。
+func normScope(names []string) ([]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	s := slices.Clone(names)
+	slices.Sort(s)
+	s = slices.Compact(s)
+	if len(s) > MaxScope {
+		return nil, fmt.Errorf("%w：范围最多 %d 个名字", ErrBadToken, MaxScope)
+	}
+	for _, n := range s {
+		if n == "" || len(n) > 255 {
+			return nil, fmt.Errorf("%w：范围里的名字长度要在 1–255 字节", ErrBadToken)
+		}
+	}
+	return s, nil
+}
+
 func kindMask(ks []contract.Kind) uint32 {
 	var m uint32
 	for _, k := range ks {
@@ -253,7 +302,8 @@ func kindMask(ks []contract.Kind) uint32 {
 }
 
 // payload 定长布局：版本(1) next 算法(1) 编号(16) 标志(1) [地址(48)] 权限(1) Kind 掩码(4)
-// 生效(8) 过期(8) [持有者(32)] next 公钥(32)。定长、无可选编码歧义，签名才可复现。
+// 生效(8) 过期(8) [持有者(32)] [范围：个数(1) {长度(1) 名字}…] next 公钥(32)。
+// 除范围外定长；范围排好序、去重，编码没有歧义，签名才可复现。
 func (b *block) encode() []byte {
 	var w []byte
 	w = append(w, blockVersion, algEd25519)
@@ -265,6 +315,9 @@ func (b *block) encode() []byte {
 	if b.holder != nil {
 		flags |= flagHolder
 	}
+	if b.scope != nil {
+		flags |= flagScope
+	}
 	w = append(w, flags)
 	if b.hasAddr {
 		w = append(w, b.addr.bytes()...)
@@ -275,6 +328,13 @@ func (b *block) encode() []byte {
 	w = binary.BigEndian.AppendUint64(w, uint64(b.notAfter))
 	if b.holder != nil {
 		w = append(w, b.holder...)
+	}
+	if b.scope != nil {
+		w = append(w, byte(len(b.scope)))
+		for _, n := range b.scope {
+			w = append(w, byte(len(n)))
+			w = append(w, n...)
+		}
 	}
 	return append(w, b.next...)
 }
@@ -310,7 +370,7 @@ func decodeBlock(payload []byte) (block, error) {
 	}
 	copy(b.id[:], r.take(16))
 	flags := r.u8()
-	if flags&^(flagAddr|flagHolder) != 0 {
+	if flags&^(flagAddr|flagHolder|flagScope) != 0 {
 		return block{}, fmt.Errorf("%w：未知标志位", ErrBadToken)
 	}
 	if flags&flagAddr != 0 {
@@ -326,6 +386,16 @@ func decodeBlock(payload []byte) (block, error) {
 	b.notAfter = int64(r.u64())
 	if flags&flagHolder != 0 {
 		b.holder = bytes.Clone(r.take(ed25519.PublicKeySize))
+	}
+	if flags&flagScope != 0 {
+		n := int(r.u8())
+		for i := 0; i < n && !r.bad; i++ {
+			b.scope = append(b.scope, string(r.take(int(r.u8()))))
+		}
+		// 必须是规范形式（非空、排好序、无重复），否则同一范围会有多种编码。
+		if norm, err := normScope(b.scope); err != nil || len(norm) != n || !slices.Equal(norm, b.scope) {
+			return block{}, fmt.Errorf("%w：范围编码不规范", ErrBadToken)
+		}
 	}
 	b.next = bytes.Clone(r.take(ed25519.PublicKeySize))
 	if r.bad || len(r.b) != 0 || b.rights&^rightsAll != 0 || b.notBefore < 0 || b.notAfter < 0 {
@@ -414,6 +484,7 @@ type effective struct {
 	notBefore int64
 	notAfter  int64
 	holder    ed25519.PublicKey
+	scope     []string // nil 表示不限
 }
 
 func (t *Token) effective() effective {
@@ -433,6 +504,16 @@ func (t *Token) effective() effective {
 		}
 		if b.holder != nil {
 			e.holder = b.holder
+		}
+		switch {
+		case b.scope == nil:
+		case e.scope == nil:
+			e.scope = b.scope
+		default: // 交集；放宽的层同样按交集算（见 Verify）
+			e.scope = slices.DeleteFunc(slices.Clone(e.scope), func(n string) bool { return !slices.Contains(b.scope, n) })
+			if e.scope == nil {
+				e.scope = []string{}
+			}
 		}
 	}
 	return e
@@ -461,7 +542,16 @@ type Grant struct {
 	Holder ed25519.PublicKey
 	IDs    []TokenID
 	kinds  uint32
+	scope  []string
 }
+
+// AllowsScope 报告这张凭证是否允许 name（调模型时是 profile 名）。
+func (g *Grant) AllowsScope(name string) bool {
+	return g.scope == nil || slices.Contains(g.scope, name)
+}
+
+// Scope 返回允许的名字；nil 表示不限。
+func (g *Grant) Scope() []string { return slices.Clone(g.scope) }
 
 // AllowsKind 报告这张凭证是否允许 k 这种帧。
 func (g *Grant) AllowsKind(k contract.Kind) bool {
@@ -548,7 +638,7 @@ func (t *Token) Verify(addr Addr, need Rights, o VerifyOptions) (*Grant, error) 
 	if need&^e.rights != 0 {
 		return nil, fmt.Errorf("%w：需要 %s，凭证只有 %s", ErrForbidden, need, e.rights)
 	}
-	g := &Grant{Addr: addr, Rights: e.rights, NotAfter: time.Unix(e.notAfter, 0), Holder: e.holder, IDs: t.IDs(), kinds: e.kinds}
+	g := &Grant{Addr: addr, Rights: e.rights, NotAfter: time.Unix(e.notAfter, 0), Holder: e.holder, IDs: t.IDs(), kinds: e.kinds, scope: e.scope}
 	if e.notBefore != 0 {
 		g.NotBefore = time.Unix(e.notBefore, 0)
 	}
@@ -559,6 +649,12 @@ func (t *Token) Verify(addr Addr, need Rights, o VerifyOptions) (*Grant, error) 
 // 挑战由验证方随机生成（至少 16 字节），签名里绑定流地址，换一个流就不能复用。
 func HolderProof(holder *Identity, addr Addr, challenge []byte) []byte {
 	return holder.signMsg(ctxHolder, addr.bytes(), challenge)
+}
+
+// VerifyHolderProof 检查 pub 这台机器对挑战的签名（HolderProof 的输出）。
+// 凭证没绑定持有者、但验证方仍想知道「是哪台机器在连」时用（比如节点记下调用方）。
+func VerifyHolderProof(pub ed25519.PublicKey, addr Addr, challenge, proof []byte) bool {
+	return len(pub) == ed25519.PublicKeySize && len(challenge) >= 16 && verifyMsg(pub, proof, ctxHolder, addr.bytes(), challenge)
 }
 
 // CheckHolder 检查持有者证明。凭证没绑定持有者时直接通过。

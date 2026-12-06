@@ -98,6 +98,12 @@ const (
 	frameHeader  = 19
 )
 
+// AppendFrame 把帧按上面的二进制布局追加到 dst。给别的跑在 Conn 上的协议（如节点间调用）复用。
+func AppendFrame(dst []byte, f contract.Frame) []byte { return encodeFrame(dst, f) }
+
+// DecodeFrame 是 AppendFrame 的逆操作。
+func DecodeFrame(b []byte) (contract.Frame, error) { return decodeFrame(b) }
+
 func encodeFrame(dst []byte, f contract.Frame) []byte {
 	dst = append(dst, frameVersion, byte(f.Kind))
 	dst = binary.BigEndian.AppendUint64(dst, f.Seq)
