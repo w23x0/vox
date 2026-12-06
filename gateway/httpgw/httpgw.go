@@ -1,6 +1,8 @@
 // Package httpgw 是 HTTP 入口：控制面 + Unary + 流式（SSE）。只做协议适配，逻辑都在 engine。
+// 属于自家网关协议（试验性，版本见 gateway.ProtocolVersion），每个响应带 X-Vox-Protocol 头。
 //
 //	GET    /healthz
+//	GET    /v1/protocol  自家协议的版本与稳定级别（gateway.Protocol）
 //	GET    /v1/profiles
 //	GET    /v1/sessions
 //	DELETE /v1/sessions/{id}
@@ -34,6 +36,9 @@ func New(resolve gateway.Resolver) http.Handler {
 	s := &server{resolve: resolve}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /v1/protocol", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, gateway.Protocol())
+	})
 	mux.HandleFunc("GET /v1/profiles", s.withTenant(func(w http.ResponseWriter, _ *http.Request, t *engine.Tenant) {
 		writeJSON(w, http.StatusOK, t.Profiles())
 	}))
@@ -51,7 +56,7 @@ func New(resolve gateway.Resolver) http.Handler {
 	}))
 	mux.HandleFunc("POST /v1/unary", s.withTenant(s.unary))
 	mux.HandleFunc("POST /v1/stream", s.withTenant(s.stream))
-	return mux
+	return gateway.WithProtocol(mux)
 }
 
 func (s *server) withTenant(h func(http.ResponseWriter, *http.Request, *engine.Tenant)) http.HandlerFunc {

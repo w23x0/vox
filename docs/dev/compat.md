@@ -1,0 +1,239 @@
+# 兼容接口（稳定）
+
+让现成的 OpenAI / Anthropic 客户端把 base_url 指到 Vox 就能用。这些接口**承诺稳定**：跟着上游格式走，Vox 自己不改形状。代码在 `gateway/compatgw/`，本页以代码为准。
+
+| 端点 | 格式 | 代码 |
+|---|---|---|
+| `POST /v1/chat/completions` | OpenAI Chat Completions（含 SSE） | `chat.go` |
+| `POST /v1/responses` | OpenAI Responses（含 SSE） | `responses.go` |
+| `POST /v1/messages` | Anthropic Messages（含 SSE） | `messages.go` |
+| `GET /v1/models` | OpenAI 模型列表 | `models.go` |
+| `GET /v1/realtime` | OpenAI Realtime（GA，WebSocket） | `realtime.go` |
+| `GET /v1/realtime/translations` | OpenAI Realtime Translation（WebSocket） | `translations.go` |
+
+共同规则：
+
+- **`model` 填 Vox 的 profile 名**（`GET /v1/models` 或 `/v1/profiles` 能看到）。
+- **SDK 设置**：OpenAI SDK `base_url = http://127.0.0.1:8080/v1`；Anthropic SDK `base_url = http://127.0.0.1:8080`（它自己拼 `/v1/messages`）。API Key 都填本机令牌，见 [auth.md](auth.md)。
+- **不支持就报错**：会改变语义而 Vox 做不到的参数（工具调用、多候选、logprobs、图片、thinking……）回 400，不悄悄忽略。只是提示性质、不影响输出的字段直接丢掉。
+- **只传文本**：图片、文件、音频内容片段一律 400。
+- HTTP 请求体上限 8 MiB，单次调用超时 5 分钟。
+
+下面的例子都假设已经按 [README.md](README.md) 起了内核，并 `export VOX_TOKEN=$(cat ~/.config/vox/token)`。Python 例子需要 `pip install "openai[realtime]" anthropic`。
+
+## 错误
+
+HTTP 状态码由 `gateway.HTTPStatus` 决定，三种 HTTP 格式共用：
+
+| 情况 | 状态码 | `code`（OpenAI 格式） |
+|---|---|---|
+| 令牌缺失 / 不对 | 401 | `invalid_api_key` |
+| 浏览器 Origin 不在白名单 | 403 | — |
+| 请求格式错、不支持的参数、driver 判定的坏输入（`contract.ErrBadInput`，如 dashscope 的空输入；echo 不拦）、profile 不支持该形态 | 400 | — |
+| profile 不存在 | 404 | `model_not_found` |
+| `X-Vox-Tenant` 指向不存在的租户 | 401 | — |
+| 租户会话数到上限 | 429 | — |
+| `previous_response_id`（续接句柄找不到） | 409 | `thread_not_found` |
+| 超时 | 504 | — |
+| 上游错误（`contract.UpstreamError`） | 按 driver 归的类：参数错 / 内容审核 400、鉴权 401、无权或欠费 403、没这个模型 404、限流 429、上游故障 502 | 厂商原始错误码，如 `Arrearage` |
+| 其他（网络断、driver 内部错） | 502 | — |
+
+错误体：
+
+- OpenAI 格式：`{"error":{"message":…,"type":…,"code":…,"param":null}}`；`type` 是 `rate_limit_error`（429）、`server_error`（≥500）或 `invalid_request_error`。
+- Anthropic 格式：`{"type":"error","error":{"type":…,"message":…}}`；`type` 按状态码取 `authentication_error` / `permission_error` / `not_found_error` / `rate_limit_error` / `timeout_error` / `api_error` / `invalid_request_error`。
+
+**流式**：响应头推迟到第一个文本增量才写，所以一开始就出的错（空输入、上游鉴权失败……）仍然是正常的 HTTP 错误。已经开始输出后再出错，只能在流里报：Chat 发一条 `data: {"error":{…}}`，Responses 发 `response.failed`，Messages 发 `event: error`。三家官方 SDK 都会把它们抛成异常。
+
+## 结束原因（turn_end）
+
+driver 在一轮输出结束时发 `turn_end` 控制帧（`contract.TurnEnd`，见 [protocol.md](protocol.md)），各格式按下表换成自己的字段。driver 没发时按 `stop` 处理。
+
+| `turn_end.reason` | Chat `finish_reason` | Responses `status` | Messages `stop_reason` | Realtime `response.status` |
+|---|---|---|---|---|
+| `stop` | `stop` | `completed` | `end_turn` | `completed` |
+| `length` | `length` | `incomplete`，`incomplete_details.reason = max_output_tokens` | `max_tokens` | `incomplete`，`status_details.reason = max_output_tokens` |
+| `content_filter` | `content_filter` | `incomplete`，`reason = content_filter` | `refusal` | `incomplete`，`reason = content_filter` |
+| `interrupted` | `stop` | `completed` | `end_turn` | `cancelled`，`reason = turn_detected` |
+| `error` | 整个请求失败（502，`code` 是 driver 给的错误码） | 同左 | 同左 | `failed`，会话继续 |
+
+命中 stop 序列时上游只说 stop，所以 Messages 报 `end_turn` 而不是 `stop_sequence`。
+
+## Chat Completions
+
+认领的字段：
+
+- `model`、`stream`、`stream_options.include_usage`。
+- `messages`：角色 `system` / `developer`（当 system）/ `user` / `assistant` / `tool`；`content` 是字符串、`[{type:"text"}]` 数组或 null。消息里带 `tool_calls` 回 400。
+
+回 400 的参数（取「等于没开」的值时放行）：`tools`（`[]`）、`functions`（`[]`）、`tool_choice`（`none` / `auto`）、`function_call`（`none` / `auto`）、`n`（`1`）、`logprobs`（`false`）、`modalities`（`["text"]`）；`top_logprobs`、`audio` 出现就 400。`parallel_tool_calls` 丢掉。
+
+**其余字段原样交给 driver**（`temperature`、`top_p`、`max_tokens`、`stop`、`seed`、`response_format`……）。Chat 是唯一这样做的格式，因为参数名本来就是文本 driver 那套：dashscope / openai driver 把它们合并进上游请求体，上游不认的由上游报错；echo 只认 `max_tokens`（按字符截断）。
+
+输出：`finish_reason` 见上表；有用量时带 `usage`（流式要 `include_usage`，在 `[DONE]` 前单独一块）。
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key=os.environ["VOX_TOKEN"])
+r = client.chat.completions.create(model="echo", messages=[{"role": "user", "content": "你好"}], max_tokens=1)
+print(r.choices[0].message.content, r.choices[0].finish_reason)  # 你 length（echo 按字符截断）
+
+for chunk in client.chat.completions.create(model="echo", messages=[{"role": "user", "content": "hello"}], stream=True):
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="")
+print()
+```
+
+## Responses
+
+认领的字段：
+
+- `model`、`stream`、`instructions`（作为第一条 system 消息）、`metadata`（原样回显）。
+- `input`：字符串，或 message 条目数组（`type` 省略或为 `message`；角色 `system` / `developer` / `user` / `assistant`；内容是字符串或 `input_text` / `output_text` 片段）。
+- `max_output_tokens`（交给 driver 时改名 `max_tokens`）、`temperature`、`top_p`。
+- `store`：只校验类型，响应里一律回 `false`——Vox 不存响应。
+- `previous_response_id`：映射成续接句柄 `Call.Thread`；目前内核不产生句柄，所以总是回 **409 `thread_not_found`**，提示把完整历史放进 `input` 重发。
+
+放行的默认值：`tools: []`、`tool_choice: none/auto`、`text: {format:{type:"text"}}`（`verbosity` 只能是 `medium`）、`truncation: disabled`。丢掉：`user`、`safety_identifier`、`prompt_cache_key`、`service_tier`、`parallel_tool_calls`、`stream_options`。**其余字段一律 400**。
+
+流式事件：`response.created` → `response.output_item.added` → `response.content_part.added` → `response.output_text.delta`… → `response.output_text.done` → `response.content_part.done` → `response.output_item.done` → `response.completed`（截断 / 过滤时是 `response.incomplete`）。每个事件带递增的 `sequence_number`。
+
+```python
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key=os.environ["VOX_TOKEN"])
+r = client.responses.create(model="echo", input="hello", instructions="你是回声")
+print(r.output_text, r.status)  # 你是回声hello completed（echo 把 system 消息也回出来）
+
+with client.responses.stream(model="echo", input="streamed") as s:
+    for ev in s:
+        if ev.type == "response.output_text.delta":
+            print(ev.delta, end="")
+print()
+```
+
+## Messages（Anthropic）
+
+认领的字段：`model`、`messages`（角色只能 `user` / `assistant`，内容是字符串或 `text` 块）、`system`（字符串或 `text` 块）、`max_tokens`（**必填**，正整数，和 Anthropic 一致）、`stream`、`temperature`、`top_p`、`top_k`、`stop_sequences`（交给 driver 时改名 `stop`）。
+
+放行的默认值：`tools: []`、`tool_choice: {type: none/auto}`、`thinking: {type: disabled}`。丢掉：`metadata`、`service_tier`，以及 `text` 块上的 `cache_control`。**其余字段一律 400**。
+
+`usage` 按 Anthropic 口径：`input_tokens` 不含缓存读写。流式事件：`message_start`（用量填 0）→ `content_block_start` → `content_block_delta`… → `content_block_stop` → `message_delta`（`stop_reason` + 真实用量）→ `message_stop`。
+
+没做：`/v1/messages/count_tokens`、Anthropic 格式的 `/v1/models`、浏览器里 Anthropic SDK 需要的 CORS 头。
+
+```python
+import os
+import anthropic
+
+client = anthropic.Anthropic(base_url="http://127.0.0.1:8080", api_key=os.environ["VOX_TOKEN"])
+m = client.messages.create(model="echo", max_tokens=100, messages=[{"role": "user", "content": "hi"}])
+print(m.content[0].text, m.stop_reason)  # hi end_turn
+
+with client.messages.stream(model="echo", max_tokens=100, messages=[{"role": "user", "content": "streamed"}]) as s:
+    for text in s.text_stream:
+        print(text, end="")
+print()
+```
+
+## /v1/models
+
+OpenAI 列表格式，`id` 是 profile 名，`owned_by` 是 `vox`。只列能做文本调用的 profile（声明了 Unary / ServerStream 的，以及没声明能力的，如 echo）；只支持 Duplex 的实时翻译 profile 不列。
+
+profile 声明了上游模型（`Spec.Upstream`）且模型目录里查得到时，多给：`upstream`、`name`、`context_length`、`max_input_tokens`、`max_output_tokens`、`input_modalities`、`output_modalities`、`status`、`pricing`（`currency` + 各计价项 `{price, per}` + 长上下文分档 `tiers`）；`created` 是发布日期。官方客户端只读基本四项，多出的字段会被忽略。注意 `input_modalities` 是上游模型的能力，兼容接口目前只传文本。
+
+```sh
+curl -s localhost:8080/v1/models -H "Authorization: Bearer $VOX_TOKEN"
+```
+
+## Realtime（`/v1/realtime`）
+
+`GET /v1/realtime?model=<profile>[&params=<URL 编码的 JSON>]`，一条 WebSocket = 一个 Duplex 会话。事件形状对照 openai-python 3.65 的 GA 类型。profile 必须支持 Duplex；没声明能力的（echo）按 24 kHz 单声道 PCM16 处理。
+
+**会话推迟打开**：Vox 会话在第一段音频或第一次 `response.create` 时才打开，因为交给 driver 的参数打开时就定死了。打开后再改 `instructions`、`audio.output.voice`、`audio.input.transcription.language` 回 error；`output_modalities`、`turn_detection`、是否推原文识别随时可改。
+
+**交给 driver 的参数**：`?params=` 的 JSON 对象（driver 自己的参数名，如 `target_language`），再叠上 `audio.output.voice` → `voice`、`audio.input.transcription.language` → `source_language`。`instructions` 在会话打开后作为一条 system 消息送进去。
+
+客户端事件：
+
+| 事件 | 支持情况 |
+|---|---|
+| `session.update` | `type`（只能 `realtime`）、`model`（必须等于 URL 里的）、`instructions`、`output_modalities`（`["audio"]` 或 `["text"]`）、`audio.input.format` / `audio.output.format`（只认 `audio/pcm` 24 kHz）、`audio.input.transcription`（`{model, language}` 开 / `null` 关；`model` 只是开关，原样回显）、`audio.input.turn_detection`（`server_vad` / `semantic_vad` / `null`）、`audio.output.voice`（字符串）。放行默认值：`tools: []`、`tool_choice`、`max_output_tokens: "inf"`、`include: []`、`truncation: "auto"`、`speed: 1`、`create_response` / `interrupt_response: true`；丢掉 `tracing`、`parallel_tool_calls`。其余（降噪、VAD 调参、自定义音色对象……）回 error。 |
+| `input_audio_buffer.append` | 24 kHz PCM16，按模型要的采样率重采样。server_vad 下直接流给模型；手动模式下在网关里攒着（上限 5 分钟）。 |
+| `input_audio_buffer.commit` / `.clear` | 只在 `turn_detection: null` 时可用。 |
+| `conversation.item.create` | 只认 `message` 条目：user / system 用 `input_text`，assistant 用 `output_text`；只能追加到末尾。条目等到 `response.create` 才送进模型。 |
+| `response.create` | 可带 `output_modalities`、`metadata`、`audio.output`（音色必须和会话一致）。同时只能有一个 response。 |
+| `response.cancel` | 给模型发 `interrupt`，response 以 `cancelled` / `client_cancelled` 结束。 |
+| 其他 | `conversation.item.delete` / `truncate` / `retrieve`、`output_audio_buffer.clear`、工具 / MCP、out-of-band response、单次 response 的 `instructions`、`max_output_tokens` 上限、G.711、转写会话（`?intent=`）、加入通话（`?call_id=`）回 error。 |
+
+**断句**：默认 `server_vad`——Vox 的实时模型自己断句，模型一有输出网关就开一个 response 装它。`turn_detection: null` 是手动模式（按住说话）：commit 成条目，`response.create` 才送进模型。
+
+**response 什么时候结束**：driver 发 `turn_end` 就立即结束（status 见上面「结束原因」表）。从没发过 `turn_end` 的 driver，模型安静 1 秒就收尾；`response.create` 之后 10 秒没输出也收尾。
+
+输出映射：PCM16 音频 → `response.output_audio.delta`（重采样到 24 kHz；模态是 text 时丢弃）；文本增量 → `response.output_audio_transcript.delta`（模态 audio）或 `response.output_text.delta`（模态 text）；译文字幕快照 → 同上（按快照算增量，模型改写已出的字时增量停发，`*.done` 里给定稿全文）；原文字幕快照 → `conversation.item.input_audio_transcription.delta` / `.completed`（开了 transcription 才推）。
+
+会话因错误结束时发一个 `error` 事件后关闭连接。
+
+```python
+import asyncio, os
+from openai import AsyncOpenAI
+
+async def main():
+    client = AsyncOpenAI(base_url="http://127.0.0.1:8080/v1", api_key=os.environ["VOX_TOKEN"])
+    async with client.realtime.connect(model="echo") as conn:
+        await conn.session.update(session={"type": "realtime", "output_modalities": ["text"]})
+        await conn.conversation.item.create(
+            item={"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello realtime"}]})
+        await conn.response.create()
+        async for ev in conn:
+            if ev.type == "response.output_text.delta":
+                print(ev.delta, end="")
+            elif ev.type == "response.done":
+                print(" |", ev.response.status)  # hello realtime | completed
+                break
+            elif ev.type == "error":
+                raise RuntimeError(ev.error)
+
+asyncio.run(main())
+```
+
+## Realtime Translation（`/v1/realtime/translations`）
+
+`GET /v1/realtime/translations?model=<profile>[&params=<URL 编码的 JSON>]`。连续翻译：客户端一直推音频，服务端一直推译音和译文，没有 response、条目、断句。profile 必须收音频。事件对照 openai-python 3.65 的 `realtime_translation_*` 和 openai-node 7.71 的 `OpenAIRealtimeTranslationWS`。
+
+| 方向 | 事件 |
+|---|---|
+| 客户端 → | `session.update`：`audio.output.language` → driver 参数 `target_language`；`audio.input.transcription`（`{model}` 开 / `null` 关）→ 是否推原文；`audio.input.noise_reduction` 回 error |
+| | `session.input_audio_buffer.append`：24 kHz PCM16 单声道 |
+| | `session.close`：输入结束，等模型说完，回 `session.closed` 后正常关闭 |
+| ← 服务端 | `session.created` / `session.updated`（`type: translation`）、`session.output_audio.delta`（24 kHz PCM16）、`session.output_transcript.delta`（译文）、`session.input_transcript.delta`（原文，开了 transcription 才推）、`session.closed`、`error` |
+
+其余事件回 error（`code: unsupported_event`）。会话同样推迟到第一段音频才打开，打开后再改目标语种回 error。原文语种 OpenAI 的接口里没有，要指定就走 `?params={"source_language":"zh"}`。增量只追加：模型改写已发出的字时，这一句后续增量停发。`expires_at` 回 0（Vox 会话不过期）。driver 的 `turn_end` 只看 `error`：某段翻译失败而会话还在时回一个 `error` 事件。
+
+openai-node 的 `OpenAIRealtimeTranslationWS` 只认 https，直连本机明文 Vox 需要自己加一层 TLS；Python SDK 没有这个限制。
+
+```python
+import asyncio, base64, math, os, struct
+from openai import AsyncOpenAI
+
+async def main():
+    client = AsyncOpenAI(base_url="http://127.0.0.1:8080/v1", api_key=os.environ["VOX_TOKEN"])
+    tone = b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 24000))) for i in range(24000))
+    async with client.realtime.translations.connect(model="echo") as conn:
+        await conn.session.update(session={"audio": {"output": {"language": "en"}}})
+        for off in range(0, len(tone), 9600):  # 200 ms 一块
+            await conn.session.input_audio_buffer.append(audio=base64.b64encode(tone[off:off + 9600]).decode())
+        await conn.session.close()
+        got = 0
+        async for ev in conn:
+            if ev.type == "session.output_audio.delta":
+                got += len(base64.b64decode(ev.delta))
+            elif ev.type == "session.closed":
+                print("audio back:", got, "bytes")  # echo 原样送回 48000 字节
+                break
+
+asyncio.run(main())
+```

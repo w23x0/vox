@@ -1,0 +1,108 @@
+# Driver
+
+driver 把一家厂商的模型接进统一契约（`contract`）。编译期注册，`cmd/vox` 里空白 import 决定编进哪些；不支持热加载。
+
+## 现有 driver 的状态
+
+「真测过」= 用真密钥调过真上游；「仅对照文档」= 没有密钥，协议对照厂商官方 SDK 发出的字节和官方文档样例（见 ROADMAP「没有密钥的厂商怎么验证」）。
+
+| driver | 协议（按模型名分流） | 形态 | 状态 |
+|---|---|---|---|
+| `echo` | 回环，不连上游 | 全部 | 测试用，不需要密钥 |
+| `dashscope` | 其他模型名：OpenAI 兼容 chat/completions | Unary / 流式 | **真测过**（qwen-flash + 官方 openai SDK）。错误映射只真测到 `Arrearage`（欠费）；`finish_reason` = length / content_filter 仅对照 SDK |
+| | `*-livetranslate-*`：实时音视频翻译 WebSocket | Duplex | **真测过**（桌面 App M1）。`error` 事件处理、用量字段仅对照 SDK |
+| `openai` | 其他：Chat Completions；`*realtime*`：GA `/v1/realtime`；`*translate*`：`/v1/realtime/translations` | Unary / 流式；Duplex | **仅对照文档**（openai-python 3.65） |
+| `gemini` | Live API（BidiGenerateContent）；`*translate*` 走翻译配置 | Duplex | **仅对照文档**（google-genai 3.7） |
+
+每个 driver 包的文件头写了配置项、调用参数和「没把握」的地方，以那里为准。概要：
+
+| driver | profile 配置 | 调用参数（`params`） |
+|---|---|---|
+| `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量） | `max_tokens`（Unary / 流式按字符截断） |
+| `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice` |
+| `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
+| `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality` |
+
+密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
+
+## 写一个新 driver
+
+### 1. 接口
+
+```go
+type Driver interface{ Open(config json.RawMessage) (Model, error) } // 解析 profile 配置，启动时调用一次
+type Model interface{ Run(ctx context.Context, call Call) error }      // 一次交互；可被多个会话并发调用
+type Describer interface{ Spec() Spec }                                // 可选：声明形态、音频格式、上游模型
+```
+
+`Call` 里：`Mode`（Unary / ServerStream / Duplex）、`Params`（调用参数，只有你自己解释）、`In`（输入帧，调用方关闭）、`Out`（输出，`Put` 可能阻塞，不能并发调用）、`Report`（上报用量增量）、`Thread`（续接句柄，不支持就返回 `ErrThreadNotFound`）。
+
+### 2. 规矩
+
+- **形态**：不支持的 `Mode` 返回 `contract.ErrUnsupported`。
+- **输入**：`message` 帧（`contract.Message`）是完整对话历史，一条一帧；纯 `text` 帧视为一条 user 消息（连续多个拼成一条）。Duplex 下纯 `text` 帧 = 用户说了一句。音频是 `pcm16`，采样率是你在 `Spec.AudioIn` 里声明的（网关负责重采样）。不认识的内容片段返回 `ErrBadInput`，别悄悄丢掉。
+- **输出**：文本模型发纯 `text` 增量帧；语音识别 / 翻译发 `caption` 快照帧（`contract.Caption`，同 ID 覆盖、最后一条 `final`）；音频发 `pcm16`，采样率见 `Spec.AudioOut`。`Seq` 内核编，`TS` 可留 0。
+- **结束原因**：每轮最后一帧之后发 `contract.TurnEnd{Reason: …}.Frame()`。被长度上限截断报 `length`，别报 `stop`——兼容接口靠它填 `finish_reason`。不知道边界可以不发。
+- **错误**：调用方的错用 `fmt.Errorf("%w: …", contract.ErrBadInput)`（→ 400）；上游拒绝时返回 `*contract.UpstreamError`，按厂商文档把错误码归进 `Class`（决定 HTTP 状态码），`Code` 填厂商原始码。网络断这类没有厂商码的直接返回普通 error（→ 502）。
+- **取消**：`ctx` 取消时尽快返回并关掉上游连接。
+- **用量**：只报上游真实返回的数，拿不到留 0，不要估算；出错或取消前也要先把已确定的用量报上来。
+- **密钥**：`Open` 时只检查有无，不打印。
+
+### 3. 注册
+
+```go
+package upper
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/w23x0/Vox/contract"
+)
+
+func init() { contract.Register("upper", Driver{}) }
+
+type Driver struct{}
+
+func (Driver) Open(json.RawMessage) (contract.Model, error) { return model{}, nil }
+
+type model struct{}
+
+func (model) Spec() contract.Spec {
+	return contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream}}
+}
+
+// Run 把输入的文本转成大写回出去。
+func (model) Run(ctx context.Context, c contract.Call) error {
+	if c.Mode == contract.Duplex {
+		return contract.ErrUnsupported
+	}
+	for f := range c.In {
+		text := string(f.Data)
+		if f.Codec == contract.CodecMessage {
+			var m contract.Message
+			if err := json.Unmarshal(f.Data, &m); err != nil {
+				return err
+			}
+			text = ""
+			for _, p := range m.Content {
+				text += p.Text
+			}
+		}
+		if err := c.Out.Put(ctx, contract.Text(strings.ToUpper(text))); err != nil {
+			return err
+		}
+	}
+	return c.Out.Put(ctx, contract.EndTurn(contract.TurnStop))
+}
+```
+
+放在 `drivers/upper/`，在 `cmd/vox/main.go` 里加 `_ "github.com/w23x0/Vox/drivers/upper"`，配置里写 `{"driver":"upper"}` 就能用，兼容接口和自家协议都通。
+
+### 4. 测试
+
+- **HTTP 类上游**：`httptest.Server` 回放厂商文档里的响应样例。
+- **WebSocket 类上游**：`drivers/internal/wsfake` 起假上游；`drivers/testdata/sdk_capture.py` 把官方 SDK 指向同一个假服务器，录下它真正发出的握手和消息（`testdata/sdk_*.json`），测试逐项比对我们发的和 SDK 发的。
+- 上游只给追加文本、不给句子边界时，用 `drivers/internal/caption` 切句成快照。
+- 在包注释里写清「真测过 / 仅对照文档」、对照的 SDK 版本、没把握的地方，并更新上面的状态表。

@@ -1,5 +1,6 @@
 // Package gateway 定义网关的线上协议（帧的 JSON 形式与二进制形式）和租户解析，
 // 供 httpgw / wsgw / rtcgw 三个入口共用。外部进程想接入 Vox，实现的就是这里的格式。
+// 这套自家协议是试验性的，版本号和兼容规则见 protocol.go；说明文档在 docs/dev/protocol.md。
 //
 // 网关层约定的控制帧（不进模型）：
 //
