@@ -590,11 +590,14 @@ function Panel(p: PanelProps) {
   );
 }
 
-// RouteLine 告诉用户模型是谁在调：哪台机器、怎么到厂商、哪个模型。
+// RouteLine 告诉用户模型是谁在调：哪台机器、走哪条路（安全等级）、哪家厂商。
+// 经别人的节点时对方能看到内容，用醒目的颜色。
 function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
+  const machine = route.node ? `机器 ${route.node.slice(0, 8)}…` : route.machine;
+  const warn = route.security === "other" || route.security === "unknown";
   return (
-    <span className="text-xs text-muted-foreground" title={route.model}>
-      {route.machine} · {route.path} {route.vendor}
+    <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={`${route.model}${route.node ? "\n" + route.node : ""}`}>
+      {machine} · {route.path} {route.vendor}
     </span>
   );
 }

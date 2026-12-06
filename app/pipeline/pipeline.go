@@ -61,15 +61,34 @@ type Status struct {
 	Route *Route `json:"route,omitempty"`
 }
 
-// Route 告诉用户模型是谁在调。
-//
-// 现在总是本机直连厂商：内核跨机器调模型（SessionInfo.Node / Security）合进来之后，
-// 改成从 sess.Info() 读真实的机器和安全等级。
+// Route 告诉用户模型是谁在调，来自内核会话信息（engine.SessionInfo 的 Node / Security）。
 type Route struct {
-	Machine string `json:"machine"` // 调模型的机器，"本机" 或对方的名字
-	Path    string `json:"path"`    // 怎么到厂商的："直连"
-	Vendor  string `json:"vendor"`  // 厂商显示名
-	Model   string `json:"model"`   // 模型显示名
+	Machine string `json:"machine"` // 调模型的机器："本机"，或对方的机器身份（界面再换成名单里的名字）
+	Node    string `json:"node,omitempty"`
+	// Security 是整条路线的安全等级（direct / own / other / unknown），Path 是它给人看的说法。
+	Security contract.Security `json:"security"`
+	Path     string            `json:"path"`
+	Vendor   string            `json:"vendor"` // 厂商显示名
+	Model    string            `json:"model"`  // 模型显示名
+}
+
+// routeOf 把内核的会话信息翻成给人看的路线。m 是选中的模型，提供厂商和模型的显示名。
+func routeOf(info engine.SessionInfo, m Model) *Route {
+	r := &Route{Machine: "本机", Node: info.Node, Security: info.Security, Vendor: m.VendorName, Model: m.Title}
+	if info.Node != "" {
+		r.Machine = info.Node
+	}
+	switch info.Security {
+	case contract.SecurityDirect:
+		r.Path = "直连"
+	case contract.SecurityOwn:
+		r.Path = "经自己的机器"
+	case contract.SecurityOther:
+		r.Path = "经别人的节点（对方能看到内容）"
+	default:
+		r.Path = "路线未知"
+	}
+	return r
 }
 
 // Caption 是带流水线归属的一条字幕快照。
@@ -89,7 +108,8 @@ type Pipeline struct {
 	cfg   Config
 	t     *engine.Tenant
 	cb    Callbacks
-	route *Route
+	model Model
+	route *Route // 当前会话的路线，只在 run 的 goroutine 里读写；每次（重）连后按内核的会话信息更新
 
 	capture *audio.Capture
 	player  *audio.Player
@@ -126,7 +146,7 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 		return nil, err
 	}
 
-	p := &Pipeline{cfg: cfg, t: t, cb: cb, route: &Route{Machine: "本机", Path: "直连", Vendor: m.VendorName, Model: m.Title}, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
+	p := &Pipeline{cfg: cfg, t: t, cb: cb, model: m, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
 		done: make(chan struct{}), audioKick: make(chan struct{}, 1)}
 
 	out := cfg.Output
@@ -322,6 +342,7 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 		return false, err
 	}
 	defer sess.Cancel()
+	p.route = routeOf(sess.Info(), p.model) // 重连可能换路线（内核按延迟和安全等级重新选），每次都更新
 	// 先订阅再 Start，保证不漏掉第一帧。音频按 Realtime（跟不上就丢旧的），字幕/控制按 Reliable。
 	audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)
 	textSub := sess.Subscribe(queue.Reliable, 1024, contract.KindText, contract.KindControl)

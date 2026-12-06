@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 )
 
@@ -61,5 +62,18 @@ func TestModelsAndPick(t *testing.T) {
 	}
 	if _, err := Pick(ms, "", "", "xx", LanguageName); err == nil || !strings.Contains(err.Error(), "xx") {
 		t.Fatalf("谁都做不到时应说明是哪对语种，实际 %v", err)
+	}
+}
+
+// 路线来自内核的会话信息：本机直连、经自己的机器、经别人的节点要说清楚。
+func TestRouteOf(t *testing.T) {
+	m := Model{VendorName: "阿里云百炼", Title: "实时翻译"}
+	r := routeOf(engine.SessionInfo{Security: contract.SecurityDirect}, m)
+	if r.Machine != "本机" || r.Path != "直连" || r.Vendor != "阿里云百炼" {
+		t.Fatalf("本机直连：%+v", r)
+	}
+	r = routeOf(engine.SessionInfo{Node: "abc", Security: contract.SecurityOther}, m)
+	if r.Machine != "abc" || !strings.Contains(r.Path, "别人") {
+		t.Fatalf("经别人的节点：%+v", r)
 	}
 }
