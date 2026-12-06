@@ -106,7 +106,9 @@ func TestTranscriptionVAD(t *testing.T) {
 	cl.send(`{"type":"session.update","event_id":"u2","session":{"type":"transcription","audio":{"input":{"transcription":{"language":"en"}}}}}`)
 	cl.send(`{"type":"input_audio_buffer.commit","event_id":"c1"}`)
 	evs := cl.until("conversation.item.input_audio_transcription.completed")
-	got := types(evs)
+	// u2、c1 的 error 由读客户端事件的那条路直接回，识别结果从会话那条路出来，两条路互不等待：
+	// 机器忙时 error 可能排在 committed 前面或夹在中间（以前偶发失败就是这个）。顺序只查识别事件。
+	var got []string
 	var item string
 	var errs []string
 	for _, ev := range evs {
@@ -116,10 +118,12 @@ func TestTranscriptionVAD(t *testing.T) {
 		case "error":
 			e := ev["error"].(map[string]any)
 			errs = append(errs, fmt.Sprint(e["event_id"], ":", e["code"]))
+			continue
 		}
+		got = append(got, ev["type"].(string))
 	}
 	done := evs[len(evs)-1]
-	if item == "" || done["item_id"] != item || got[0] != "input_audio_buffer.committed" || got[1] != "conversation.item.added" || got[2] != "conversation.item.done" {
+	if item == "" || done["item_id"] != item || len(got) < 3 || got[0] != "input_audio_buffer.committed" || got[1] != "conversation.item.added" || got[2] != "conversation.item.done" {
 		t.Fatalf("events: %v", got)
 	}
 	tr := done["transcript"].(string)
@@ -129,7 +133,7 @@ func TestTranscriptionVAD(t *testing.T) {
 	if u := done["usage"].(map[string]any); u["type"] != "duration" || u["seconds"].(float64) < 0.9 || u["seconds"].(float64) > 1.6 { // 没报用量时按上次 completed 以来送进去的音频算，可能含下一句的开头
 		t.Fatalf("usage: %v", u)
 	}
-	// 两个 error 可能在 completed 之前或之后到。
+	// 两个 error 可能在 completed 之前、中间或之后到。
 	for len(errs) < 2 {
 		ev := cl.next()
 		if ev["type"] == "error" {

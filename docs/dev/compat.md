@@ -7,7 +7,7 @@
 | `POST /v1/chat/completions` | OpenAI Chat Completions（含 SSE） | `chat.go` |
 | `POST /v1/responses` | OpenAI Responses（含 SSE） | `responses.go` |
 | `POST /v1/messages` | Anthropic Messages（含 SSE） | `messages.go` |
-| `GET /v1/models` | OpenAI 模型列表 | `models.go` |
+| `GET /v1/models`、`GET /v1/models/{id}` | OpenAI 或 Anthropic 模型列表（按请求头分） | `models.go` |
 | `GET /v1/realtime` | OpenAI Realtime（GA，WebSocket） | `realtime.go` |
 | `GET /v1/realtime/translations` | OpenAI Realtime Translation（WebSocket） | `translations.go` |
 
@@ -123,7 +123,7 @@ print()
 
 `usage` 按 Anthropic 口径：`input_tokens` 不含缓存读写。流式事件：`message_start`（用量填 0）→ `content_block_start` → `content_block_delta`… → `content_block_stop` → `message_delta`（`stop_reason` + 真实用量）→ `message_stop`。
 
-没做：`/v1/messages/count_tokens`、Anthropic 格式的 `/v1/models`、浏览器里 Anthropic SDK 需要的 CORS 头。
+没做：`/v1/messages/count_tokens`（Vox 没有上游模型的分词器，估不准）、浏览器里 Anthropic SDK 需要的 CORS 头。
 
 ```python
 import os
@@ -147,6 +147,26 @@ profile 声明了上游模型（`Spec.Upstream`）且模型目录里查得到时
 
 ```sh
 curl -s localhost:8080/v1/models -H "Authorization: Bearer $VOX_TOKEN"
+```
+
+`GET /v1/models/{id}` 回单个模型（同样的字段），只认列表里有的 profile，没有回 404 `model_not_found`。
+
+### Anthropic 格式
+
+请求带 `anthropic-version` 头（Anthropic SDK 每个请求都带）时，`/v1/models` 和 `/v1/models/{id}` 回 Anthropic 格式，错误也是 Anthropic 格式。列的是同一批 profile，按名字排序。
+
+每项：`type: "model"`、`id`（profile 名）、`display_name`（目录里的展示名，查不到用 profile 名）、`created_at`（发布日期，查不到是 `1970-01-01T00:00:00Z`）、`lifecycle`（目录标了 deprecated 的是 `deprecated`，其余 `active`），目录里查得到时还有 `max_input_tokens`（上下文窗口）、`max_tokens`（单次最大输出）。`capabilities` 不给（那是 Anthropic 自家功能的清单）；`deprecated_at`、`retires_at`、`line` 是 null。价格等 Vox 附加字段只在 OpenAI 格式里有。
+
+分页：`after_id` / `before_id`（不能同时给）、`limit`（1–1000，默认 20），回 `has_more` / `first_id` / `last_id`，SDK 的自动翻页能用。过滤 `lifecycle[]`，不给时列 active + deprecated。游标指向不存在的 profile、`limit` 越界、未知查询参数回 400；`anthropic-workspace-id` 头回 400（Vox 没有工作区，选租户用 `X-Vox-Tenant`）。`anthropic-beta` 头和 `client.beta.models` 带的 `?beta=true` 放行，结果一样。
+
+```python
+import os
+import anthropic
+
+client = anthropic.Anthropic(base_url="http://127.0.0.1:8080", api_key=os.environ["VOX_TOKEN"])
+for m in client.models.list():          # 自动翻页
+    print(m.id, m.display_name, m.lifecycle, m.max_input_tokens)
+print(client.models.retrieve("echo").display_name)
 ```
 
 ## Realtime（`/v1/realtime`）

@@ -19,8 +19,12 @@ import (
 )
 
 // captionDriver 模拟一个实时翻译模型：每收到一帧音频，就吐一组原文 / 译文字幕快照和一段 16 kHz 音频；
-// 收到 CtlInterrupt 时记下来（输出一条 "interrupted" 文本），收到 system 消息原样回一条文本。
+// 收到 CtlInterrupt 时记下来（输出一条 "interrupted" 文本，并往 captInterrupted 里报一声），
+// 收到 system 消息原样回一条文本。它不发 turn_end。
 type captionDriver struct{}
+
+// captInterrupted：captionDriver 把 "interrupted" 交给 hub 之后报一声（hub 同步投递，此时它已在网关的订阅队列里）。
+var captInterrupted = make(chan struct{}, 1)
 
 func (captionDriver) Open(json.RawMessage) (contract.Model, error) { return captionDriver{}, nil }
 
@@ -39,6 +43,10 @@ func (captionDriver) Run(ctx context.Context, c contract.Call) error {
 		switch {
 		case f.IsControl(contract.CtlInterrupt):
 			_ = c.Out.Put(ctx, contract.Text("interrupted"))
+			select {
+			case captInterrupted <- struct{}{}:
+			default:
+			}
 		case f.Kind == contract.KindText && f.Codec == contract.CodecMessage:
 			var m contract.Message
 			_ = json.Unmarshal(f.Data, &m)
@@ -63,7 +71,44 @@ func (captionDriver) Run(ctx context.Context, c contract.Call) error {
 	return nil
 }
 
-func init() { contract.Register("rt-test-captions", captionDriver{}) }
+// lateInterruptDriver 模拟一个发 turn_end、但处理打断慢的模型：收到 CtlInterrupt 先不回，
+// 等下一个输入帧到了才回 "interrupted" + turn_end(interrupted)，再回答这一帧（"echo:<文本>" + turn_end(stop)）。
+// 这等于「客户端 cancel 后马上 response.create，模型还没来得及处理打断」——最坏的先后顺序，每次都能复现。
+type lateInterruptDriver struct{}
+
+func (lateInterruptDriver) Open(json.RawMessage) (contract.Model, error) {
+	return lateInterruptDriver{}, nil
+}
+
+func (lateInterruptDriver) Spec() contract.Spec {
+	return contract.Spec{Modes: []contract.Mode{contract.Duplex}}
+}
+
+func (lateInterruptDriver) Run(ctx context.Context, c contract.Call) error {
+	pending := false
+	for f := range c.In {
+		if f.IsControl(contract.CtlInterrupt) {
+			pending = true
+			continue
+		}
+		if f.Kind != contract.KindText || f.Codec == contract.CodecMessage {
+			continue
+		}
+		if pending {
+			pending = false
+			_ = c.Out.Put(ctx, contract.Text("interrupted"))
+			_ = c.Out.Put(ctx, contract.EndTurn(contract.TurnInterrupted))
+		}
+		_ = c.Out.Put(ctx, contract.Text("echo:"+string(f.Data)))
+		_ = c.Out.Put(ctx, contract.EndTurn(contract.TurnStop))
+	}
+	return nil
+}
+
+func init() {
+	contract.Register("rt-test-captions", captionDriver{})
+	contract.Register("rt-test-late-interrupt", lateInterruptDriver{})
+}
 
 const rtTok = "tok"
 
@@ -74,6 +119,7 @@ func rtServer(t *testing.T) *httptest.Server {
 		"echo":    {Driver: "echo"},
 		"echo16k": {Driver: "echo", Config: json.RawMessage(`{"audio":{"codec":"pcm16","rate":16000,"channels":1}}`)},
 		"capt":    {Driver: "rt-test-captions"},
+		"late":    {Driver: "rt-test-late-interrupt"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -348,12 +394,59 @@ func TestRealtimeCaptions(t *testing.T) {
 		t.Fatalf("cancel: %v", ev)
 	}
 	// 模型对打断的回应（"interrupted"）属于被取消的那一轮，丢掉；下一次 response.create 正常。
+	// 这个模型不发 turn_end，网关只能丢掉 response.create 时已经到了的残余，所以先等它真的到了
+	// （以前不等，机器忙时残余晚到，落进新 response，偶发失败）。
+	select {
+	case <-captInterrupted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("driver never saw the interrupt")
+	}
 	cl.send(`{"type":"conversation.item.create","item":{"type":"message","role":"system","content":[{"type":"input_text","text":"x"}]}}`)
 	cl.until("conversation.item.done")
 	cl.send(`{"type":"response.create"}`)
 	evs = cl.until("response.done")
 	if got := joined(evs, "response.output_text.delta", "delta"); !strings.HasSuffix(got, "system:x") || strings.Contains(got, "interrupted") {
 		t.Fatalf("after cancel: %q", got)
+	}
+}
+
+// TestRealtimeCancelThenCreate：发 turn_end 的模型，cancel 后马上 response.create、模型还没处理打断时，
+// 被取消那一轮的残余（"interrupted" 和它的 turn_end）要丢掉，不能落进新 response、更不能把新 response 收成 cancelled。
+func TestRealtimeCancelThenCreate(t *testing.T) {
+	cl := rtDial(t, rtServer(t), "model=late")
+	cl.send(`{"type":"session.update","session":{"output_modalities":["text"]}}`)
+	cl.next()
+	// 第一轮：正常回答，让网关知道这个模型发 turn_end。
+	cl.send(`{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"a"}]}}`)
+	cl.until("conversation.item.done")
+	cl.send(`{"type":"response.create"}`)
+	if evs := cl.until("response.done"); joined(evs, "response.output_text.delta", "delta") != "echo:a" {
+		t.Fatalf("first: %v", types(evs))
+	}
+	// 第二轮：开一个空 response 再取消。
+	cl.send(`{"type":"response.create"}`)
+	cl.next() // response.created
+	cl.send(`{"type":"response.cancel"}`)
+	if ev := cl.next(); ev["type"] != "response.done" || ev["response"].(map[string]any)["status"] != "cancelled" {
+		t.Fatalf("cancel: %v", ev)
+	}
+	// 第三轮：紧接着提问。
+	cl.send(`{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"b"}]}}`)
+	cl.until("conversation.item.done")
+	cl.send(`{"type":"response.create"}`)
+	evs := cl.until("response.done")
+	r := evs[len(evs)-1]["response"].(map[string]any)
+	if got := joined(evs, "response.output_text.delta", "delta"); got != "echo:b" || r["status"] != "completed" {
+		t.Fatalf("after cancel: %q status %v (%v)", got, r["status"], types(evs))
+	}
+	var created int
+	for _, ev := range evs {
+		if ev["type"] == "response.created" {
+			created++
+		}
+	}
+	if created != 1 {
+		t.Fatalf("responses opened: %d (%v)", created, types(evs))
 	}
 }
 
