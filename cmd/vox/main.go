@@ -7,6 +7,16 @@
 // 令牌首次启动时生成，存在 -token-file（缺省 ~/.config/vox/token）。
 // 兼容客户端（OpenAI Chat Completions / Responses、Anthropic Messages）：API Key 填令牌，model 填 profile 名；
 // base_url 在 OpenAI SDK 里填 http://<addr>/v1，在 Anthropic SDK 里填 http://<addr>。
+//
+// WebRTC 的 ICE 服务器缺省为空（只用本机地址候选，本机/局域网够用）。跨 NAT 时：
+//
+//	vox -ice-server stun:stun.example.org:3478     # 可重复；只写 URL
+//
+// TURN 需要凭据，写在 -config 文件里（不放命令行，免得被 ps 看到）：
+//
+//	{"tenants":[…], "webrtc":{"ice_servers":[{"urls":["turn:turn.example.org:3478"],"username":"…","credential":"…"}]}}
+//
+// WebRTC 音频需要 cgo + libopus 构建（CGO_ENABLED=0 或 -tags noopus 的构建里只有 DataChannel 可用）。
 package main
 
 import (
@@ -44,16 +54,21 @@ func main() {
 		origins = append(origins, v)
 		return nil
 	})
+	var iceURLs []string
+	flag.Func("ice-server", "WebRTC 的 STUN/TURN 服务器 URL（可重复）；TURN 凭据写在 -config 文件的 webrtc.ice_servers 里", func(v string) error {
+		iceURLs = append(iceURLs, v)
+		return nil
+	})
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(log, *addr, *cfgPath, *defTenant, *tokenFile, origins); err != nil {
+	if err := run(log, *addr, *cfgPath, *defTenant, *tokenFile, origins, iceURLs); err != nil {
 		log.Error("exit", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins []string) error {
+func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins, iceURLs []string) error {
 	if tokenFile == "" {
 		p, err := gateway.DefaultTokenPath()
 		if err != nil {
@@ -68,9 +83,12 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins [
 	// 只打印路径：日志常被贴到 issue 里，令牌本身不能进日志。
 	log.Info("auth", "token_file", tokenFile, "allowed_origins", origins)
 
-	tenants, err := loadTenants(cfgPath)
+	tenants, rtcCfg, err := loadConfig(cfgPath)
 	if err != nil {
 		return err
+	}
+	for _, u := range iceURLs {
+		rtcCfg.ICEServers = append(rtcCfg.ICEServers, rtcgw.ICEServer{URLs: []string{u}})
 	}
 	eng := engine.New(logHooks{log: log})
 	for _, tc := range tenants {
@@ -82,9 +100,18 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins [
 	}
 
 	resolve := gateway.HeaderResolver(eng, defTenant)
-	rtc, err := rtcgw.New(resolve)
+	rtc, err := rtcgw.New(resolve, rtcCfg)
 	if err != nil {
 		return err
+	}
+	// 只记 URL，不记凭据。
+	var ice []string
+	for _, s := range rtcCfg.ICEServers {
+		ice = append(ice, s.URLs...)
+	}
+	log.Info("webrtc", "ice_servers", ice, "audio", rtcgw.AudioAvailable())
+	if !rtcgw.AudioAvailable() {
+		log.Warn("webrtc", "err", rtcgw.ErrAudioUnavailable)
 	}
 	compat := compatgw.New(resolve)
 	mux := http.NewServeMux()
@@ -135,26 +162,27 @@ func run(log *slog.Logger, addr, cfgPath, defTenant, tokenFile string, origins [
 	return nil
 }
 
-func loadTenants(path string) ([]engine.TenantConfig, error) {
+func loadConfig(path string) ([]engine.TenantConfig, rtcgw.Config, error) {
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return nil, rtcgw.Config{}, err
 		}
 		var f struct {
 			Tenants []engine.TenantConfig `json:"tenants"`
+			WebRTC  rtcgw.Config          `json:"webrtc"`
 		}
 		if err := json.Unmarshal(b, &f); err != nil {
-			return nil, err
+			return nil, rtcgw.Config{}, err
 		}
-		return f.Tenants, nil
+		return f.Tenants, f.WebRTC, nil
 	}
 	local := engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{"echo": {Driver: "echo"}}}
 	if os.Getenv("DASHSCOPE_API_KEY") != "" {
 		local.Profiles["qwen"] = engine.Profile{Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen-flash"}`)}
 		local.Profiles["livetranslate"] = engine.Profile{Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen3.8-livetranslate-flash-realtime"}`)}
 	}
-	return []engine.TenantConfig{local}, nil
+	return []engine.TenantConfig{local}, rtcgw.Config{}, nil
 }
 
 // logHooks 把钩子打到日志，演示用量/延迟从哪里取。

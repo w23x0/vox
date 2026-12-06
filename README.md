@@ -23,7 +23,9 @@ drivers/dashscope/  阿里云百炼：OpenAI 兼容文本（Unary + SSE），以
 gateway/            网关共用的线上格式（JSON 帧、二进制帧头）与租户解析
 gateway/httpgw/     HTTP：控制面 + /v1/unary + /v1/stream（SSE）
 gateway/wsgw/       WebSocket：二进制音频帧 + JSON 控制帧，支持旁听已有会话
-gateway/rtcgw/      WebRTC（Pion v4）：HTTP offer/answer 信令，Opus RTP 原样进出，DataChannel 走控制
+gateway/rtcgw/      WebRTC（Pion v4）：HTTP offer/answer 信令，边界上 Opus ⇄ PCM16 转码 + 重采样，NACK/RTCP 报告/TWCC，DataChannel 走控制
+media/opus/         libopus 薄封装（cgo；CGO_ENABLED=0 或 -tags noopus 时是报「不可用」的桩）
+media/resample/     纯 Go 流式重采样（Kaiser 窗 sinc 多相 FIR，阻带约 90 dB）
 cmd/vox/            可执行入口
 cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
 
@@ -38,7 +40,8 @@ app/frontend/src/caption/  共享字幕显示模块：样式数据 → CSS、条
 
 ## 如何运行
 
-需要 Go 1.27+。
+需要 Go 1.27+。WebRTC 音频还需要 gcc 和 libopus 开发包（Debian/Ubuntu：`sudo apt install libopus-dev`）；
+没有的话用 `CGO_ENABLED=0` 或 `-tags noopus` 构建，其余功能不受影响，WebRTC 只剩 DataChannel（带音频的 offer 回 501）。
 
 ```sh
 go build -o bin/ ./cmd/...
@@ -59,6 +62,9 @@ go test ./...
 多租户：`./bin/vox -config tenants.json`，格式为
 `{"tenants":[{"id":"a","max_sessions":100,"profiles":{"qwen":{"driver":"dashscope","config":{"model":"qwen-plus"}}}}]}`，
 请求用 `X-Vox-Tenant` 头选择租户（骨架阶段尚无鉴权）。
+
+WebRTC 的 ICE 服务器缺省为空（本机/局域网够用）；`-ice-server stun:host:port` 可重复添加，
+TURN 凭据写在配置文件的 `"webrtc":{"ice_servers":[{"urls":["turn:host:3478"],"username":"…","credential":"…"}]}` 里。
 
 `VOX_ALIYUN_ENDPOINT` 可覆盖百炼地域根地址（只写协议和主机，如 `https://dashscope-intl.aliyuncs.com`），
 HTTP 与 WebSocket 路径由 driver 自己拼。
