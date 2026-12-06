@@ -107,22 +107,15 @@ func cmdSay(args []string) error {
 	}
 	if info.Node == "" && len(recv) > 0 {
 		// 本机调：本机推，等推完（会话结束后最多 engine 的宽限期）。
-		deadline := time.Now().Add(15 * time.Second)
-		for {
-			d := s.Deliveries()
-			if len(d) == len(recv) || time.Now().After(deadline) {
-				res := map[string]string{}
-				for k, v := range d {
-					res[k] = "ok"
-					if v != nil {
-						res[k] = v.Error()
-					}
-				}
-				out["delivered"] = res
-				break
+		<-s.PushDone()
+		res := map[string]string{}
+		for k, v := range s.Deliveries() {
+			res[k] = "ok"
+			if v != nil {
+				res[k] = v.Error()
 			}
-			time.Sleep(20 * time.Millisecond)
 		}
+		out["delivered"] = res
 	}
 	return json.NewEncoder(os.Stderr).Encode(out)
 }

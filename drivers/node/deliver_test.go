@@ -195,6 +195,7 @@ func TestDeliverThreeWays(t *testing.T) {
 			t.Fatalf("%s: B got %+v", c.profile, d)
 		}
 		if c.profile == "local" {
+			<-s.PushDone()
 			if errs := s.Deliveries(); len(errs) != 1 || errs[w.b.ID()] != nil {
 				t.Fatalf("local deliveries %v", errs)
 			}
@@ -211,18 +212,9 @@ func TestDeliverDenied(t *testing.T) {
 	if err != nil || got != "hi" {
 		t.Fatalf("local: %q %v", got, err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if e := s.Deliveries()[w.b.ID()]; e != nil {
-			if !errors.Is(e, vnode.ErrDenied) {
-				t.Fatalf("local push error %v", e)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no push error recorded")
-		}
-		time.Sleep(10 * time.Millisecond)
+	<-s.PushDone()
+	if e := s.Deliveries()[w.b.ID()]; !errors.Is(e, vnode.ErrDenied) {
+		t.Fatalf("local push error %v", e)
 	}
 	if _, got, err := deliverTrip(t, w.aTen, "via-r", "hi", w.recv); err != nil || got != "hi" {
 		t.Fatalf("via-r: %q %v", got, err)

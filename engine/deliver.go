@@ -218,11 +218,19 @@ func (t *Tenant) probeDeliver(route string, profiles []string, recv []contract.R
 // startPush：本机调时，会话开到每个收字方的推字连接，把文本和控制帧（错误帧除外，错误由各自的会话报）推过去。
 // 一个收字方连不上或中途断开只影响它自己，结果记在 Deliveries 里。
 func (s *Session) startPush() {
+	var wg sync.WaitGroup
 	for _, r := range s.push {
 		sub := s.out.Subscribe(queue.Reliable, pushBuf, contract.KindText, contract.KindControl)
-		go s.pushTo(r, sub)
+		wg.Go(func() { s.pushTo(r, sub) })
 	}
+	go func() { wg.Wait(); close(s.pushEnd) }()
 }
+
+// PushDone 在本机推字全部结束后关闭（每个收字方都确认收完、出错，或会话结束后过了 pushGrace）；
+// 之后 Deliveries 是最终结果。没有本机推字的会话 Start 之后立即关闭。Start 之前调用会一直等到 Start。
+//
+// 会话的 Done 不等推字：字已经出完了，收字方确认慢不该拖住会话本身。
+func (s *Session) PushDone() <-chan struct{} { return s.pushEnd }
 
 // pushGrace：会话结束后推字还能用多久（送完剩下的字、等收字方确认）。
 const pushGrace = 10 * time.Second
@@ -273,7 +281,7 @@ func (s *Session) setPushErr(node string, err error) {
 }
 
 // Deliveries 返回本机推字的每个收字方的结果（键是机器 ID，nil 表示没出错）。只有本机调、且带了收字方时才有；
-// 交给别的机器调时由那台推，这里没有。
+// 交给别的机器调时由那台推，这里没有。还在推的收字方可能还没有条目，最终结果在 PushDone 之后。
 func (s *Session) Deliveries() map[string]error {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()

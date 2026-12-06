@@ -52,6 +52,7 @@ type Session struct {
 	push    []contract.Receiver // 本机调时由会话自己推字的收字方（见 OpenOptions.Deliver）
 	pushMu  sync.Mutex
 	pushErr map[string]error // 每个收字方推字的结果（nil = 还在推或推完了没出错）
+	pushEnd chan struct{}    // 本机推字全部结束（含收字方确认）后关闭，见 PushDone
 	param   json.RawMessage
 	thread  string
 
@@ -151,14 +152,15 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	stopGraft := context.AfterFunc(t.ctx, cancelBase)
 
 	s := &Session{
-		t:      t,
-		model:  model,
-		spec:   spec,
-		prep:   prep,
-		stat:   used,
-		push:   push,
-		param:  o.Params,
-		thread: o.Thread,
+		t:       t,
+		model:   model,
+		spec:    spec,
+		prep:    prep,
+		stat:    used,
+		push:    push,
+		pushEnd: make(chan struct{}),
+		param:   o.Params,
+		thread:  o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
