@@ -1,13 +1,16 @@
 // Package dashscope 对接阿里云百炼（DashScope）。不依赖任何厂商 SDK，只用 net/http 和 WebSocket。
 //
-// 同一个 driver 按模型名分流到两种协议：
+// 同一个 driver 按模型名分流：
 //
-//	*-livetranslate-*   实时音视频翻译，WebSocket Realtime API，Duplex（见 livetranslate.go）
-//	其他                OpenAI 兼容 chat/completions，Unary / SSE 流式（见 chat.go）
+//	*-livetranslate-*        实时音视频翻译，WebSocket Realtime API，Duplex（见 livetranslate.go）
+//	名字带 asr / paraformer  语音识别，五种接口按模型名分（见 asr.go，仅对照文档 / SDK，未真测）
+//	其他                     OpenAI 兼容 chat/completions，Unary / SSE 流式（见 chat.go）
 //
 // profile 配置（全部可选）：
 //
 //	{"model": "qwen-flash", "endpoint": "https://dashscope-intl.aliyuncs.com", "api_key_env": "DASHSCOPE_API_KEY"}
+//
+// 识别模型另有 asr_api（openai / dashscope / ws / realtime / filetrans）：强制走某种接口，模型名推断不出来时必填。
 //
 // endpoint 是地域根地址（只含协议和主机），HTTP 与 WebSocket 路径由 driver 拼接；
 // 缺省读环境变量 VOX_ALIYUN_ENDPOINT，再缺省为北京地域。
@@ -42,6 +45,8 @@ type config struct {
 	// APIKey 直接给出密钥，只供进程内嵌入使用（桌面 App 从系统钥匙串取出后传进来）。
 	// 配置文件里请用 api_key_env 引用环境变量，别写明文。
 	APIKey string `json:"api_key"`
+	// ASRAPI 强制识别模型走哪种接口，见 asr.go。给了它就按识别模型处理。
+	ASRAPI string `json:"asr_api,omitempty"`
 }
 
 // upstream 返回模型目录里的引用。国际站（新加坡，dashscope-intl）和北京站在目录里是两家服务商：
@@ -91,7 +96,13 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	c.APIKey = "" // 密钥只留在 model.key 一处，config 可能被打印或序列化
 
 	if strings.Contains(c.Model, "-livetranslate-") {
+		if c.ASRAPI != "" {
+			return nil, fmt.Errorf("dashscope: asr_api does not apply to %s", c.Model)
+		}
 		return newLiveModel(c, key)
+	}
+	if c.ASRAPI != "" || isASRModel(c.Model) {
+		return newASRModel(c, key)
 	}
 	return &chatModel{
 		cfg: c, key: key,
