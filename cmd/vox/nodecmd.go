@@ -33,8 +33,9 @@ import (
 //	vox token revoke <凭证>                             撤销一张本机签出的凭证（写进撤销名单，节点不用重启）
 //	vox token show <凭证>                               看凭证内容（不验证签名）
 //	vox ping -token <凭证> [-n 5] <ws://…/v1/node>     量本机到那个节点的往返（凭证要能调、能牵线或 probe）
+//	vox listen -invite <邀请或邀请文件>               听的人：看别人的字幕（字由对方选的中继直接送来），一行一个 JSON
 //	vox listen -token <订阅凭证> -relay <ws://…/v1/node>,<只能量的凭证文件> …
-//	                                                    听的人：看别人的字幕（字由对方选的中继直接送来），一行一个 JSON
+//	                                                    同上，邀请里的东西分开给
 
 func subcommand(args []string) (handled bool, err error) {
 	if len(args) == 0 {
@@ -305,6 +306,7 @@ func cmdPing(args []string) error {
 func cmdListen(args []string) error {
 	fs := flag.NewFlagSet("vox listen", flag.ContinueOnError)
 	ip := identityFlag(fs)
+	invite := fs.String("invite", "", "说话的人给本机的邀请（vi1. 开头），或存着邀请的文件")
 	token := fs.String("token", "", "说话的人签给本机的订阅凭证")
 	every := fs.Duration("probe-every", 30*time.Second, "多久量一轮候选中继")
 	var relays []node.ListenRelay
@@ -323,8 +325,24 @@ func cmdListen(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *invite != "" {
+		v := *invite
+		if !strings.HasPrefix(strings.TrimSpace(v), node.InvitePrefix) {
+			b, err := os.ReadFile(v)
+			if err != nil {
+				return fmt.Errorf("-invite 既不是邀请也读不出文件：%w", err)
+			}
+			v = string(b)
+		}
+		inv, err := node.ParseInvite(v)
+		if err != nil {
+			return err
+		}
+		*token = inv.Token
+		relays = append(relays, inv.Relays...)
+	}
 	if *token == "" || len(relays) == 0 {
-		return errors.New("用法：vox listen -token <订阅凭证> -relay <ws://…/v1/node>,<凭证文件> [-relay …]")
+		return errors.New("用法：vox listen -invite <邀请>，或 vox listen -token <订阅凭证> -relay <ws://…/v1/node>,<凭证文件> [-relay …]")
 	}
 	id, _, err := loadIdentity(*ip)
 	if err != nil {

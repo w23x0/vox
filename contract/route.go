@@ -91,6 +91,9 @@ type Delivery struct {
 	Token func(node string) (string, error)
 	// Owner 在 conn（连到那台的流入口）上跑所有者链路，直到 ctx 取消或连接断开。
 	Owner func(ctx context.Context, conn MsgConn) error
+	// Listeners 是这条流现在的听众（机器 ID）。非 nil 时选路只算这些人报来的往返：中继记下的是所有
+	// 拿着发起方往下分的「只能量」凭证来量它的机器，其中可能有已撤销的、或别的流的听众。nil = 都算。
+	Listeners []string
 }
 
 // Preparer 是 Model 的可选接口：在读调用方的任何输入之前，先把上游准备好（连上远端节点、
@@ -133,6 +136,14 @@ type ProbeReport struct {
 	// Model / ModelSamples：那台自己调这个模型出第一个字的表现；它没调过时 ModelSamples 为 0。
 	Model        time.Duration
 	ModelSamples int
+}
+
+// ProbeDelegator 是经别的机器调的模型（node driver）的可选接口：从调那台的凭证往下分一张
+// 「只能量到那台、绑定 holder 这台机器」的凭证，给听的人定期量那台用（「B 直接看 A 的字」）。
+// url 是那台的节点调用入口，听的人由它找到流入口。那台不能代送（比如经常开节点牵线、没有直连地址）时
+// 返回 ErrNoDelivery。
+type ProbeDelegator interface {
+	DelegateProbe(holder string, notAfter time.Time) (url, token string, err error)
 }
 
 // Pinger 是 Model 的可选接口：量本机到这个模型所在机器的往返时间（不开会话、不调模型）。

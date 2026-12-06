@@ -396,6 +396,31 @@ func (m *model) Probe(ctx context.Context) (contract.ProbeReport, error) {
 	return rep, nil
 }
 
+// DelegateProbe 从调对方的凭证往下分一张「只能量、绑定 holder」的给听的人（contract.ProbeDelegator）。
+// 分凭证靠凭证里自带的末层私钥，不用本机身份；有效期不晚于手里的凭证。只有直连的对方能代送（听的人
+// 要能连到它的流入口），经常开节点牵线的回 ErrNoDelivery。
+func (m *model) DelegateProbe(holder string, notAfter time.Time) (string, string, error) {
+	if !m.canDeliver() || m.cfg.URL == "" {
+		return "", "", fmt.Errorf("%w: %s is reached through a rendezvous node, listeners can't connect to it", contract.ErrNoDelivery, m.target)
+	}
+	pub, err := stream.ParseID(holder)
+	if err != nil {
+		return "", "", err
+	}
+	tok, err := stream.ParseToken(m.cfg.Token)
+	if err != nil {
+		return "", "", err
+	}
+	if tn := tok.NotAfter(); tn.Before(notAfter) {
+		notAfter = tn
+	}
+	pt, err := tok.Attenuate(stream.Caveats{Rights: stream.RightProbe, Holder: pub, NotAfter: notAfter})
+	if err != nil {
+		return "", "", err
+	}
+	return m.cfg.URL, pt.String(), nil
+}
+
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 	defer p.stopOwner() // 对方先写完字再发 done（见 nodegw），所以调用结束时所有者链路可以断了
 	ctx, cancel := context.WithCancel(ctx)

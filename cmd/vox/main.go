@@ -32,6 +32,10 @@
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
 //	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
+//	vox listen -invite <邀请>                      # 听的人：看别人的字（字由对方选的中继直接送来）
+//
+// 自己说话让别人直接看字（「B 直接看 A 的字」）：POST /v1/captions 建一条字幕流，
+// POST /v1/captions/{id}/listeners 给听的人生成邀请，开会话时带 deliver=<流 ID>（见 gateway/httpgw）。
 //
 // /v1/node、/v1/node/stream 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
 package main
@@ -46,6 +50,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -196,8 +201,18 @@ func run(log *slog.Logger, o options) error {
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.SignalPath, Handler: nodegw.SignalHandler(rv), Public: true})
 		}
 	}
+	// 本机名下的字幕流（/v1/captions，开会话带 deliver 让中继把字直接送给听的人）：用本机身份签，存在身份文件旁边，
+	// 重启后发出去的邀请还能用。身份读不出来时这些接口回 503，别的照常。
+	var captions *node.Captions
+	if id, idPath, err := loadIdentity(o.identity); err != nil {
+		log.Warn("captions", "err", err)
+	} else if captions, err = node.NewCaptions(node.CaptionsOptions{Identity: id, Path: filepath.Join(filepath.Dir(idPath), "captions.json")}); err != nil {
+		log.Warn("captions", "err", err)
+	} else {
+		defer captions.Close()
+	}
 	handler, err := entry.New(entry.Config{
-		Engine: eng, DefaultTenant: defTenant, Token: token, Origins: origins, RTC: rtcCfg, Extra: extra,
+		Engine: eng, DefaultTenant: defTenant, Token: token, Origins: origins, RTC: rtcCfg, Extra: extra, Captions: captions,
 	})
 	if err != nil {
 		return err

@@ -26,6 +26,9 @@ type SessionInfo struct {
 	// Node 是实际调模型的机器 ID；空 = 本机。Security 是整条路线的安全等级。
 	Node     string            `json:"node,omitempty"`
 	Security contract.Security `json:"security"`
+	// Legs：带代送开的会话（OpenOptions.Deliver），选中那台时按哪几段算的（发起方 → 中继、中继出第一个字、
+	// 中继 → 每个听的人）。还缺数据、没法拼出三段时为 nil（这次是按配置顺序或缺数排后选的）。
+	Legs *Legs `json:"legs,omitempty"`
 }
 
 // Stats 是会话结束时的统计。

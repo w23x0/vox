@@ -122,6 +122,13 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	if spec != nil {
 		upstream = spec.Upstream
 	}
+	var legs *Legs
+	if o.Deliver != nil {
+		st := onlyListeners(t.stats.get(used), o.Deliver.Listeners)
+		if l, ok := LegsOf(Candidate{Node: route.Node, CandidateStats: st}, st.ListenerRTT); ok {
+			legs = &l
+		}
+	}
 
 	// 会话 ctx 有两个"父亲"：调用方 ctx 和租户 ctx。context 只能有一个父节点，
 	// 所以以调用方为父，再用 AfterFunc 把租户的取消"嫁接"过来。
@@ -143,7 +150,7 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
-			Caller: o.Caller, Via: via, Node: route.Node, Security: route.Security,
+			Caller: o.Caller, Via: via, Node: route.Node, Security: route.Security, Legs: legs,
 		},
 		ctx: sctx,
 		cancel: func() {

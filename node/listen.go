@@ -19,8 +19,8 @@ import (
 
 // ListenRelay 是一台候选中继。
 type ListenRelay struct {
-	URL   string // 它的节点调用入口（ws(s)://…/v1/node），流入口由此得出（StreamURL）
-	Probe string // A 往下分给本机的「只能量」凭证（RightProbe，绑定本机）
+	URL   string `json:"url"`   // 它的节点调用入口（ws(s)://…/v1/node），流入口由此得出（StreamURL）
+	Probe string `json:"probe"` // A 往下分给本机的「只能量」凭证（RightProbe，绑定本机）
 }
 
 // ListenOptions 是 Listen 的配置。

@@ -166,6 +166,8 @@ var (
 	// ErrNoDelivery：这个模型不能把输出直接写进调用方的流（PrepareOptions.Deliver）。
 	// 不是路断了：内核不因它把候选打进冷却。
 	ErrNoDelivery = errors.New("contract: this model can't deliver into a stream")
+	// ErrNoStream：要代送进去的流在本机不存在（见 node.Captions）。
+	ErrNoStream = errors.New("contract: no such stream")
 	// ErrThreadNotFound：Call.Thread 指向的续接句柄不可用，请用完整历史重放。
 	ErrThreadNotFound = errors.New("contract: thread not found, replay with full history")
 )

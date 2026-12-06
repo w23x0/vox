@@ -12,6 +12,7 @@ import (
 	"github.com/w23x0/Vox/gateway/httpgw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
 	"github.com/w23x0/Vox/gateway/wsgw"
+	"github.com/w23x0/Vox/node"
 )
 
 // Route 是额外挂上的一个入口。
@@ -32,7 +33,9 @@ type Config struct {
 	// Origins 是放行的浏览器 Origin；nil 用 gateway.DefaultOrigins。
 	Origins []string
 	RTC     rtcgw.Config
-	Extra   []Route
+	// Captions 是本机名下的字幕流（/v1/captions，开会话的 deliver）；nil = 没有机器身份，这些接口回 503。
+	Captions *node.Captions
+	Extra    []Route
 }
 
 // New 返回整套入口。/healthz 和 Extra 里标了 Public 的不要令牌，其余都要。
@@ -48,11 +51,15 @@ func New(c Config) (http.Handler, error) {
 	}
 	compat := compatgw.New(resolve, origins)
 	mux := http.NewServeMux()
-	mux.Handle("/", httpgw.New(resolve))
+	var deliver gateway.Deliverer
+	if c.Captions != nil {
+		deliver = c.Captions
+	}
+	mux.Handle("/", httpgw.New(resolve, httpgw.Options{Captions: c.Captions}))
 	for _, p := range compatgw.Paths {
 		mux.Handle(p, compat)
 	}
-	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins))
+	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins, deliver))
 	mux.Handle("POST /v1/rtc/offer", rtc)
 
 	public := map[string]bool{"/healthz": true}

@@ -42,6 +42,8 @@ type Candidate struct {
 	Security contract.Security `json:"security"`       // 按第一跳算的安全等级（准备后可能更低，见 Route）
 	// Deliver：这次要那台把字直接送给听的人（OpenOptions.Deliver），Selector 该按整段延迟排（见 LatencySelector）。
 	Deliver bool `json:"deliver,omitempty"`
+	// Legs 是按现有数据拼出的三段（只在对外展示时填，见 routeInfo；听的人是所有报过的人，不分流）。
+	Legs *Legs `json:"legs,omitempty"`
 	CandidateStats
 }
 
@@ -362,6 +364,9 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 			continue
 		}
 		st := t.stats.get(c)
+		if o.Deliver != nil {
+			st = onlyListeners(st, o.Deliver.Listeners)
+		}
 		if o.Deliver != nil && (node == "" || !st.ProbedAt.IsZero() && !st.Relay) {
 			// 代送只找中继：用户自己的机器（含本机）是端点，不替人托管流；量过、说自己不能代送的也跳过。
 			continue
@@ -464,7 +469,11 @@ func (t *Tenant) routeInfo(rc RouteConfig) *RouteInfo {
 		if s := specOf(t.models[c].model); s != nil {
 			node = s.Node
 		}
-		ri.Candidates = append(ri.Candidates, Candidate{Profile: c, Node: node, Security: t.hopSecurity(node), CandidateStats: t.stats.get(c)})
+		cand := Candidate{Profile: c, Node: node, Security: t.hopSecurity(node), CandidateStats: t.stats.get(c)}
+		if l, ok := LegsOf(cand, cand.ListenerRTT); ok {
+			cand.Legs = &l
+		}
+		ri.Candidates = append(ri.Candidates, cand)
 	}
 	return ri
 }
