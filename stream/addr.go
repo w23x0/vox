@@ -81,6 +81,10 @@ func ParseAddr(s string) (Addr, error) {
 	return a, nil
 }
 
+// NodeAddr 是「这台机器作为节点」的地址：流 ID 全零，留给调模型（RightCall）和牵线（RightSignal）的凭证用。
+// 随机生成的流 ID 碰上全零的概率可以忽略，所以和真正的流不会混。
+func NodeAddr(owner ed25519.PublicKey) Addr { return Addr{Owner: owner} }
+
 // Equal 报告两个地址是否相同。
 func (a Addr) Equal(b Addr) bool { return a.ID == b.ID && a.Owner.Equal(b.Owner) }
 

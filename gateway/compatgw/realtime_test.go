@@ -418,7 +418,7 @@ func TestRealtimeHandshake(t *testing.T) {
 		}
 	}
 	hdr := http.Header{"Authorization": {"Bearer " + rtTok}}
-	for q, want := range map[string]int{"": 400, "model=nope": 404, "model=echo&intent=transcription": 400, "model=echo&params=[1]": 400} {
+	for q, want := range map[string]int{"": 400, "model=nope": 404, "model=echo&intent=other": 400, "intent=transcription&model=nope": 404, "intent=transcription&params=[1]": 400, "model=echo&params=[1]": 400} {
 		_, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/realtime?"+q, &websocket.DialOptions{HTTPHeader: hdr})
 		if err == nil || resp == nil || resp.StatusCode != want {
 			t.Errorf("%q: want %d, got %v %v", q, want, resp, err)

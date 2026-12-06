@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 // Mode 是交互形态。三种形态共用同一个 Model.Run——区别只在调用方怎么喂输入、怎么读输出：
@@ -33,6 +34,16 @@ func (m Mode) String() string {
 
 // MarshalText 让 Mode 在 JSON 里显示为名字而不是数字。
 func (m Mode) MarshalText() ([]byte, error) { return []byte(m.String()), nil }
+
+// UnmarshalText 是 MarshalText 的逆操作（Spec 要跨节点传）。
+func (m *Mode) UnmarshalText(b []byte) error {
+	v, ok := ParseMode(string(b))
+	if !ok {
+		return fmt.Errorf("contract: unknown mode %q", b)
+	}
+	*m = v
+	return nil
+}
 
 // ParseMode 是 String 的逆操作。
 func ParseMode(s string) (Mode, bool) {

@@ -102,6 +102,16 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - 协议与传输：`Conn` 接口（有序、可靠、按消息分界），握手 challenge → hello（凭证 + 可选身份证明）→ welcome / 错误码。`Host` 托管流，凭证到期主动断开；`HostOptions.Relay` 开中继模式，所有者 `Publication.Forward` 把流转发进来，中继只凭地址里的所有者公钥验凭证，加密流里拒收明文和非所有者的密钥帧。传输三种：同进程 `Pipe`（走同一套握手，不另开捷径）、`stream/streamws`（WebSocket，直连或经中继）、`stream/streamrtc`（WebRTC DataChannel 点对点，HTTP 一次 POST 换 offer/answer）。`Uplink` 往别人托管的流里发帧。
   - 命令行 `cmd/voxstream`：`relay`、`publish`（从标准输入签凭证 / 撤销 / 换密钥）、`subscribe`、`id`。
   - 验证：单测（Go 1.27.4，`-race` 连跑 10 次）覆盖凭证、加密、各类拒绝、到期断开、撤销连带子凭证并换密钥、经中继订阅 / 撤销 / 关闭、中继冒充所有者被拒、WebSocket 中继、WebRTC 点对点（含 32 KB 大消息、拒绝原因穿过 DataChannel）。本机多进程联调（一个中继、一个所有者内核、多个订阅方进程）17 项全过：点对点 WebRTC、直连 WebSocket、经中继各收到解密帧；持有者不符、缺身份证明、越权 Kind、只有发布权去订阅、加密流无密钥都被拒；3 秒凭证经中继和点对点都按时断开、重连被拒；撤销后经中继和点对点的连接都被断开、重连被拒，换密钥后其他人照常收。
+- **多人互通 第 2 项「跨机器调模型与选路」**（分支 claude/project-thread-45arhr，2026-12-06）。
+  - 凭证（`stream`）加权限 RightCall（调这个节点的模型）、RightSignal（经这个节点牵线）和 profile 范围（往下分只能收窄）；节点地址 = 机器公钥 + 全零流 ID。
+  - 节点间调用协议（新包 `node`）跑在 `stream.Conn` 上，没走原计划的 /v1/ws：调用方出示节点主人签的凭证并签挑战，节点也签这次握手证明自己是凭证里那台机器；WebRTC 上把双方 DTLS 指纹算进握手，牵线的人偷换 SDP 夹在中间时签名对不上。错误跨节点保留分类。
+  - 牵线：常开节点只转交 offer / answer（`node.Rendezvous`），之后两台机器点对点；`streamrtc.Link` 一对机器一条长期连接，每次调用开一条新通道。网关新入口 `gateway/nodegw`：`/v1/node`、`/v1/node/signal`、挂到常开节点的重连循环、撤销名单文件（改了一秒内生效）。本机令牌照旧。
+  - 新 driver `node`：把远端节点当上游（`url` 直连或 `rendezvous` 牵线），连不上就让内核换路。命令行 `vox -node / -signal / -register`、`vox id`、`vox token issue|revoke|show`。
+  - 选路（`engine`）：路线 profile 列候选；安全等级 direct / own / other（第一跳是本机、在 `my_machines` 里、还是别人的机器，再和远端报的那段取较弱的），低于 `min_security` 的不用，这条在选法之前、换选法也改不了；默认按首字延迟（第一帧输入到第一帧输出，滑动平均）挑，没测过的先试一次，最近失败的冷却；`WithSelector` 可换。会话信息带 caller / via / node / security，路线没有可用候选回 503。
+  - 验证：单测（含 `-race`）；本机多进程联调（常开节点、被调节点、调用方三个进程，各自独立身份）15 项全过：牵线后点对点经 B 调到模型、会话信息带 B 和 own、B 记下调用方、常开节点上没有会话；范围外 profile、持有者不符、过期、运行中撤销、别的节点签的凭证都被拒；路线先试没测过的候选、之后挑快的，B 重启成慢节点后走一次就换回直连，B 下线后退回直连。脚本留在频道文件 `vox-node-mp/run.sh`。
+  - 同一分支顺带做了 dictate 讨论定下的两处内核缺口：
+    - dashscope 语音识别：模型名带 `asr` / `paraformer` 的走识别，按名字分五种接口（兼容 chat 整段、原生同步整段、run-task 流式、Realtime 协议流式、上传 OSS 后异步转写），推断不出要求配 `asr_api`。整段接口 Unary，流式接口 Duplex（原文字幕快照）+ Unary。**仅对照官方 SDK / 文档，未真测**；和 dictate 清单有两处不同（qwen3-asr-flash-realtime 走 Realtime 协议不是 run-task；filetrans 要带 OssResourceResolve 头，qwen3 的 filetrans 用 `file_url`），按官方的写。
+    - 兼容接口转写会话 `/v1/realtime?intent=transcription`：模型用 `?model=` 或 `transcription.model` 指定；VAD 模式用 Duplex、模型断出的每句变成 committed + 增量 + completed，手动模式每次 commit 一次 Unary；completed 带 usage（token 或时长）。echo 加 `asr` 模式扮识别模型；官方 openai Python SDK 两种模式、两种指定模型的方式和拒绝路径打 echo 全过（`gateway/compatgw/testdata/transcription_sdk.py`）。
 
 ---
 
@@ -112,8 +122,8 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 工作项：
 
 1. **流与凭证（内核，新包）**（已完成，2026-12-06，见「已完成」）。其中机器身份和凭证会被第 2 项复用；流的跨机器分发（Vox 之间传字幕、网页观看）先放着，等真有场景再接。
-2. **跨机器调模型与选路（内核）**：合并原「中继服务」「中继代调模型」「选路」。
-   - 新 driver：把另一台 Vox 内核当上游，走自家协议（/v1/ws、/v1/rtc）开会话，帧原样往返。
+2. **跨机器调模型与选路（内核）**（已完成，2026-12-06，见「已完成」；顺带做了 dictate 要的阿里云识别模型和兼容转写入口）：合并原「中继服务」「中继代调模型」「选路」。
+   - 新 driver：把另一台 Vox 内核当上游，帧原样往返（实际走 `stream.Conn` 上的节点协议，没用 /v1/ws、/v1/rtc，见「已完成」）。
    - 网关认机器身份 + 凭证（复用 `stream` 的身份和凭证链），不再只有一个本机令牌；能区分是谁、给多少权限，留限频 / 连接数 / 存活时间的钩子。
    - 节点互连：常开节点帮两个节点交换连接信息（信令），之后点对点直连（内核已有 WebRTC）；只连主人允许的节点。常开节点也能用它自己的密钥或免费模型替别人调；额度只留计费钩子，不做运营。
    - 选路：按实测延迟在可用上游里选，带安全等级，用户可设最低等级；选法可替换，不写死。
@@ -220,7 +230,11 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 ## 已知问题
 
 - App 的流水线写死了阿里云的两个实时翻译模型（`app/pipeline/pipeline.go` 的 `Profiles`），违反「App 不写死模型厂商」，多人互通第 3 项改。
-- 网关鉴权只有一个本机令牌，别的机器连进来分不清是谁、没法分权限，多人互通第 2 项改。
+- 跨机器调模型：只在一台机器上联调过（loopback），**跨机器、NAT 后面的点对点没测**；可配 STUN，没有 TURN（这一期不做）。限频 / 连接数只留了钩子。
+- 节点 `url` 直连用明文 ws 时没有通道绑定，防不了中间人，跨网络要用 wss；只有 WebRTC 链路把 DTLS 指纹绑进了握手。
+- 选路只在开会话时选，会话中途不换路；准备时间（连远端、牵线）不算进延迟；profile 列表里路线的安全等级报的是候选里最弱的那个。远端拒绝凭证时，调用方自己网关回的是 502（上游错误），不是 401 / 403。pion 在没有 IPv6 的机器上会打 mDNS 的告警日志，不影响连接。
+- dashscope 语音识别**完全没真测**（没有可用密钥）：run-task 的 `language_hints` 参数名只来自 dictate 的清单；qwen-audio-3.x 原生接口是否认 `asr_options` 没把握；Realtime 识别的用量没解析；录音文件转写只按文档写了 OSS 上传和轮询。拿到密钥后五种接口各跑一次。
+- 兼容转写会话：只用 echo 的 `asr` 模式打通过，没接真识别模型跑过。VAD 模式下 driver 不报用量时，completed 的时长按上次 completed 以来送进去的音频算，可能带上下一句的开头；不发 `input_audio_buffer.speech_started / stopped`（模型不报说话起止）；客户端断开时直接取消会话，没定稿的那句丢掉。
 - 「流与凭证」：只在一台机器上联调过（loopback 和本机网卡），**跨机器、NAT 后面的直连没测**；`streamrtc` 只收本机地址候选，命令行没开 STUN/TURN 配置（这一期不做 TURN）。浏览器端没测（网页客户端暂缓）。
 - 「流与凭证」的中继：任何人都能往中继转发新流、没有限频 / 连接数 / 存活时间限制（第 2 项只留钩子，不做官方服务的登录）。订阅一个还没转发上来的流立即回「没有这个流」，不等待；最后一条发布链路断开时中继上的流立刻关闭、订阅方被断开，没有宽限期。所有者转发用的凭证默认 24 小时，到期中继断开链路，靠调用方重连（`voxstream publish` 会自动重连）；重连时所有者把完整撤销名单重发给中继。
 - 「流与凭证」的加密流里，非所有者用 `Uplink` 往里发帧要事先拿到流密钥（选项里给），也就是说加密流里的发布权等于能解密；所有者不会把密钥包给只有发布权的连接。

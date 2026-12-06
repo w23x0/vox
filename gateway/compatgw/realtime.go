@@ -62,7 +62,8 @@ package compatgw
 // 工具调用、MCP、图片 / 音频内容条目、out-of-band response（response.input / conversation:"none"）、
 // 单次 response 的 instructions、输出长度上限、VAD 调参（threshold、silence_duration_ms……）、
 // create_response / interrupt_response = false、降噪、语速、G.711（pcmu / pcma）、条目删除 / 截断 / 读取、
-// WebRTC 专用的 output_audio_buffer.clear、转写会话（?intent=transcription）、加入通话（?call_id=）。
+// WebRTC 专用的 output_audio_buffer.clear、加入通话（?call_id=）。
+// 转写会话（?intent=transcription）是另一套事件，见 transcription.go。
 // 原因写在各自的错误消息里。
 //
 // # 鉴权
@@ -121,6 +122,14 @@ type rtConfig struct {
 }
 
 func (s *server) realtime(w http.ResponseWriter, r *http.Request) {
+	if q := r.URL.Query(); q.Has("intent") {
+		if q.Get("intent") != "transcription" {
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_value", fmt.Sprintf("unknown intent %q; only transcription", q.Get("intent")))
+			return
+		}
+		s.transcription(w, r)
+		return
+	}
 	st, ok := s.acceptWS(w, r, false)
 	if !ok {
 		return
@@ -168,7 +177,7 @@ func (s *server) acceptWS(w http.ResponseWriter, r *http.Request, needAudioIn bo
 		writeOpenAIError(w, http.StatusBadRequest, "unsupported_parameter", "joining a call (call_id) is not supported: Vox has no SIP/WebRTC call sessions")
 		return st, false
 	case q.Has("intent"):
-		writeOpenAIError(w, http.StatusBadRequest, "unsupported_parameter", "transcription sessions (intent) are not supported; open a realtime session and enable audio.input.transcription")
+		writeOpenAIError(w, http.StatusBadRequest, "unsupported_parameter", "intent is only accepted on /v1/realtime (intent=transcription)")
 		return st, false
 	}
 	model := q.Get("model")
@@ -176,14 +185,7 @@ func (s *server) acceptWS(w http.ResponseWriter, r *http.Request, needAudioIn bo
 		writeOpenAIError(w, http.StatusBadRequest, "missing_model", "the model query parameter is required (a Vox profile name)")
 		return st, false
 	}
-	var spec *contract.Spec
-	found := false
-	for _, p := range t.Profiles() {
-		if p.Name == model {
-			spec, found = p.Spec, true
-			break
-		}
-	}
+	spec, found := findProfile(t, model)
 	if !found {
 		writeOpenAIError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("%v: %q", engine.ErrUnknownProfile, model))
 		return st, false

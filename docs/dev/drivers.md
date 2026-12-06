@@ -11,17 +11,20 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | `echo` | 回环，不连上游 | 全部 | 测试用，不需要密钥 |
 | `dashscope` | 其他模型名：OpenAI 兼容 chat/completions | Unary / 流式 | **真测过**（qwen-flash + 官方 openai SDK）。错误映射只真测到 `Arrearage`（欠费）；`finish_reason` = length / content_filter 仅对照 SDK |
 | | `*-livetranslate-*`：实时音视频翻译 WebSocket | Duplex | **真测过**（桌面 App M1）。`error` 事件处理、用量字段仅对照 SDK |
+| | 名字带 `asr` 或 `paraformer*`：语音识别，五种接口（兼容 chat、原生同步、run-task WebSocket、Realtime WebSocket、录音文件异步） | Unary；流式两种也能 Duplex | **仅对照文档 / SDK**（dashscope-sdk-python，2026-12 文档），见 `drivers/dashscope/asr.go` 文件头 |
 | `openai` | 其他：Chat Completions；`*realtime*`：GA `/v1/realtime`；`*translate*`：`/v1/realtime/translations` | Unary / 流式；Duplex | **仅对照文档**（openai-python 3.65） |
 | `gemini` | Live API（BidiGenerateContent）；`*translate*` 走翻译配置 | Duplex | **仅对照文档**（google-genai 3.7） |
+| `node` | 远端 Vox 节点的一个 profile（节点协议，直连或经常开节点牵线后点对点） | 跟对方 profile 一样 | 本机多进程联调过，跨机器 / NAT 没测 |
 
 每个 driver 包的文件头写了配置项、调用参数和「没把握」的地方，以那里为准。概要：
 
 | driver | profile 配置 | 调用参数（`params`） |
 |---|---|---|
-| `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量） | `max_tokens`（Unary / 流式按字符截断） |
-| `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice` |
+| `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量）、`delay_ms`（假装慢路，测选路）、`asr`（扮识别模型：只收音频，「文字」是音频时长，测转写入口） | `max_tokens`（Unary / 流式按字符截断） |
+| `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`；识别：`language`（`source_language` 同义）、`enable_itn` |
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality` |
+| `node` | `url` 或 `rendezvous` + `signal_token`（二选一）、`token` / `token_file`（对方签的调用凭证）、`profile`（对方的 profile 名）、`identity`、`ice_servers` | 原样转给对方 |
 
 密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
 

@@ -73,6 +73,13 @@ func (p *pipeEnd) Recv(ctx context.Context) ([]byte, error) {
 	case m := <-p.in:
 		return m, nil
 	case <-p.done:
+		// 关闭前已经送达的消息照样交出去（和 TCP 一样）：对端常常是「发一条错误就关」，
+		// select 在两边都就绪时随机挑，不补这一步会偶尔把错误原因丢成 ErrConnClosed。
+		select {
+		case m := <-p.in:
+			return m, nil
+		default:
+		}
 		return nil, ErrConnClosed
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -90,6 +97,12 @@ const (
 	frameVersion = 1
 	frameHeader  = 19
 )
+
+// AppendFrame 把帧按上面的二进制布局追加到 dst。给别的跑在 Conn 上的协议（如节点间调用）复用。
+func AppendFrame(dst []byte, f contract.Frame) []byte { return encodeFrame(dst, f) }
+
+// DecodeFrame 是 AppendFrame 的逆操作。
+func DecodeFrame(b []byte) (contract.Frame, error) { return decodeFrame(b) }
 
 func encodeFrame(dst []byte, f contract.Frame) []byte {
 	dst = append(dst, frameVersion, byte(f.Kind))

@@ -1,0 +1,309 @@
+// Package node 是「远端 Vox 节点」driver：把另一台机器上的一个 profile 当成本机的模型上游。
+//
+// 两种连法，配置里二选一：
+//
+//	{"url": "ws://192.168.1.20:8787/v1/node", …}             直接连对方的节点入口（同一局域网、或对方有公网地址）
+//	{"rendezvous": "wss://always-on.example/v1/node/signal",   经常开节点牵线，之后点对点（WebRTC）
+//	 "signal_token": "vt1.…", …}                               常开节点主人签给本机的牵线凭证
+//
+// 共同的配置：
+//
+//	"token":    "vt1.…"     对方节点主人签给本机的调用凭证（RightCall）；也可以用 "token_file"
+//	"profile":  "qwen"      对方的 profile 名
+//	"identity": "…"         本机身份文件；空 = 内核默认位置（和 vox id 打印的是同一个）
+//	"ice_servers": ["stun:…"]  点对点用的 STUN；不配只用本机地址候选（局域网够用，跨 NAT 多半连不上）
+//
+// 对方是哪台机器由凭证决定（凭证里的地址就是对方节点的身份），握手时对方要证明自己就是它。
+//
+// 每次会话在开始前准备（contract.Preparer）：连上对方、握手、对方开会话。准备失败时内核换路线里的
+// 下一个候选，调用方感觉不到。点对点链路两台机器之间只建一条，之后每次调用只在上面开一条新通道。
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"github.com/w23x0/Vox/contract"
+	vnode "github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/stream"
+	"github.com/w23x0/Vox/stream/streamrtc"
+	"github.com/w23x0/Vox/stream/streamws"
+)
+
+func init() { contract.Register("node", Driver{}) }
+
+// Driver 的配置见包注释。
+type Driver struct{}
+
+type config struct {
+	URL         string   `json:"url,omitempty"`
+	Rendezvous  string   `json:"rendezvous,omitempty"`
+	SignalToken string   `json:"signal_token,omitempty"`
+	Token       string   `json:"token,omitempty"`
+	TokenFile   string   `json:"token_file,omitempty"`
+	Profile     string   `json:"profile"`
+	Identity    string   `json:"identity,omitempty"`
+	ICEServers  []string `json:"ice_servers,omitempty"`
+}
+
+// testRTCSettings 给测试注入 WebRTC 网络设置（只用回环地址）。
+var testRTCSettings func(*webrtc.SettingEngine)
+
+// describeTimeout：启动时后台问一次对方的能力声明，问不到不影响启动（对方可能还没开机）。
+const describeTimeout = 5 * time.Second
+
+func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
+	var c config
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("node: config: %w", err)
+	}
+	if (c.URL == "") == (c.Rendezvous == "") {
+		return nil, errors.New("node: config: url 和 rendezvous 必须且只能给一个")
+	}
+	if c.Rendezvous != "" && c.SignalToken == "" {
+		return nil, errors.New("node: config: 经常开节点牵线需要 signal_token")
+	}
+	if c.Profile == "" {
+		return nil, errors.New("node: config: 没写对方的 profile")
+	}
+	if c.TokenFile != "" {
+		if c.Token != "" {
+			return nil, errors.New("node: config: token 和 token_file 只能给一个")
+		}
+		b, err := os.ReadFile(c.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("node: config: %w", err)
+		}
+		c.Token = strings.TrimSpace(string(b))
+	}
+	tok, err := stream.ParseToken(c.Token)
+	if err != nil {
+		return nil, fmt.Errorf("node: config: token: %w", err)
+	}
+	addr := tok.Addr()
+	if !addr.Equal(stream.NodeAddr(addr.Owner)) {
+		return nil, errors.New("node: config: token 不是调节点用的凭证")
+	}
+	path := c.Identity
+	if path == "" {
+		if path, err = stream.DefaultIdentityPath(); err != nil {
+			return nil, err
+		}
+	}
+	id, err := stream.LoadOrCreateIdentity(path)
+	if err != nil {
+		return nil, fmt.Errorf("node: identity: %w", err)
+	}
+	m := &model{cfg: c, id: id, target: stream.EncodeID(addr.Owner)}
+	m.rtc.Settings = testRTCSettings
+	for _, u := range c.ICEServers {
+		m.rtc.ICEServers = append(m.rtc.ICEServers, webrtc.ICEServer{URLs: []string{u}})
+	}
+	m.spec = contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex}, Node: m.target}
+	go m.refresh()
+	return m, nil
+}
+
+type model struct {
+	cfg    config
+	id     *stream.Identity
+	target string // 对方节点的机器 ID
+	rtc    streamrtc.Config
+
+	mu   sync.Mutex
+	spec contract.Spec // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
+	link *streamrtc.Link
+	// 测试用：不经网络直接拿连接。
+	dialHook func(ctx context.Context) (stream.Conn, error)
+}
+
+// Spec 返回对方 profile 的能力声明。Node 永远是对方的机器 ID：路线的第一跳就是它。
+func (m *model) Spec() contract.Spec {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.spec
+}
+
+func (m *model) learn(s *contract.Spec) {
+	if s == nil {
+		return
+	}
+	cp := *s
+	cp.Node = m.target
+	m.mu.Lock()
+	m.spec = cp
+	m.mu.Unlock()
+}
+
+func (m *model) refresh() {
+	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
+	defer cancel()
+	conn, err := m.dial(ctx)
+	if err != nil {
+		return
+	}
+	if w, err := vnode.Describe(ctx, conn, m.dialOpts(), m.cfg.Profile); err == nil {
+		m.learn(w.Spec)
+	}
+}
+
+func (m *model) dialOpts() vnode.DialOptions {
+	return vnode.DialOptions{Identity: m.id, Token: m.cfg.Token}
+}
+
+// dial 拿一条到对方的连接：直连就新开一条 WebSocket；牵线就在点对点链路上开一条新通道（链路没有或断了先建）。
+func (m *model) dial(ctx context.Context) (stream.Conn, error) {
+	if m.dialHook != nil {
+		return m.dialHook(ctx)
+	}
+	if m.cfg.URL != "" {
+		return streamws.Dial(ctx, m.cfg.URL)
+	}
+	l, err := m.peer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// 对方重启过（或网络换了）而链路还没被判定断开时，在旧链路上开通道会一直等不到打开。
+	// 给它几秒，不行就丢掉旧链路重新牵线一次。
+	octx, cancel := context.WithTimeout(ctx, linkOpenTimeout)
+	c, err := l.Open(octx)
+	cancel()
+	if err == nil || ctx.Err() != nil {
+		return c, err
+	}
+	l.Close()
+	if l, err = m.peer(ctx); err != nil {
+		return nil, err
+	}
+	return l.Open(ctx)
+}
+
+// linkOpenTimeout：在已有链路上开一条通道的上限。活着的链路上只要一个往返。
+const linkOpenTimeout = 3 * time.Second
+
+func (m *model) peer(ctx context.Context) (*streamrtc.Link, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock() // 建链期间别的会话等着用同一条，不各建各的
+	if m.link != nil {
+		select {
+		case <-m.link.Done():
+		default:
+			return m.link, nil
+		}
+	}
+	l, err := streamrtc.DialLink(ctx, m.rtc, func(ctx context.Context, offer []byte) ([]byte, error) {
+		conn, err := streamws.Dial(ctx, m.cfg.Rendezvous)
+		if err != nil {
+			return nil, fmt.Errorf("node: 连常开节点：%w", err)
+		}
+		return vnode.Connect(ctx, conn, vnode.DialOptions{Identity: m.id, Token: m.cfg.SignalToken}, m.target, offer)
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.link = l
+	return l, nil
+}
+
+// Prepare 连上对方、握手、让对方开好会话。之后的 Run 只搬帧。
+func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contract.Prepared, error) {
+	conn, err := m.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := vnode.Open(ctx, conn, m.dialOpts(), vnode.Request{
+		Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread,
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.learn(call.Welcome.Spec)
+	p := &prepared{model: m, call: call, spec: m.Spec()}
+	return p, nil
+}
+
+// Run 不经准备直接调用时（内核总会先准备，这里只是让 model 自己也是个完整的 Model）。
+func (m *model) Run(ctx context.Context, c contract.Call) error {
+	p, err := m.Prepare(ctx, contract.PrepareOptions{Mode: c.Mode, Params: c.Params, Thread: c.Thread})
+	if err != nil {
+		return err
+	}
+	defer p.Close()
+	return p.Run(ctx, c)
+}
+
+type prepared struct {
+	model *model
+	call  *vnode.ClientCall
+	spec  contract.Spec
+}
+
+func (p *prepared) Spec() contract.Spec { return p.spec }
+
+// Route 是对方报的那一段：它自己直连厂商就是 direct，它又经别的节点转就是那一段的等级。
+func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
+
+func (p *prepared) Close() error { return p.call.Close() }
+
+func (p *prepared) Run(ctx context.Context, c contract.Call) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { p.call.Close() }) // 本机取消 → 断开 → 对方取消会话
+	defer stop()
+	go func() {
+		for {
+			select {
+			case f, ok := <-c.In:
+				if !ok {
+					_ = p.call.End(ctx)
+					return
+				}
+				if err := p.call.Send(ctx, f); err != nil {
+					cancel()
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	for {
+		f, err := p.call.Recv(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if f.IsControl(contract.CtlError) {
+			continue // 错误由 done 带回来；对方的错误帧不转，免得调用方看到两次
+		}
+		// 序号和时间戳由本机内核重新编；对方的编号对本机的订阅者没有意义。
+		f.Seq, f.TS = 0, 0
+		if err := c.Out.Put(ctx, f); err != nil {
+			return err
+		}
+	}
+	usage, err := p.call.Result()
+	if usage != nil && c.Report != nil {
+		c.Report(*usage)
+	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}

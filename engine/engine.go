@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,10 +27,12 @@ var (
 	ErrTooManySessions = errors.New("engine: tenant session limit reached")
 )
 
-// Profile = driver 名 + 透传给 driver 的 JSON 配置。
+// Profile = driver 名 + 透传给 driver 的 JSON 配置；或者是一条路线（Route，见 route.go），
+// 两者只能有一个。
 type Profile struct {
-	Driver string          `json:"driver"`
+	Driver string          `json:"driver,omitempty"`
 	Config json.RawMessage `json:"config,omitempty"`
+	Route  *RouteConfig    `json:"route,omitempty"`
 }
 
 // TenantConfig 描述一个租户。
@@ -37,14 +40,17 @@ type TenantConfig struct {
 	ID          string             `json:"id"`
 	Profiles    map[string]Profile `json:"profiles"`
 	MaxSessions int                `json:"max_sessions,omitempty"` // 0 = 不限
+	// MyMachines 是「我自己的机器」（机器 ID）。经这些机器调模型算 own，经别的机器算 other。
+	MyMachines []string `json:"my_machines,omitempty"`
 }
 
 // Engine 是内核实例。一个进程里可以有多个（测试、嵌入时很方便），彼此完全隔离。
 type Engine struct {
-	hooks  Hooks
-	cat    func() *catalog.Catalog // 计费查价用的模型目录
-	ctx    context.Context         // 所有租户 ctx 的根；Close 取消它即可关停一切
-	cancel context.CancelFunc
+	hooks    Hooks
+	selector Selector
+	cat      func() *catalog.Catalog // 计费查价用的模型目录
+	ctx      context.Context         // 所有租户 ctx 的根；Close 取消它即可关停一切
+	cancel   context.CancelFunc
 
 	mu       sync.RWMutex
 	tenants  map[string]*Tenant
@@ -60,13 +66,18 @@ func WithCatalog(c *catalog.Catalog) Option {
 	return func(e *Engine) { e.cat = func() *catalog.Catalog { return c } }
 }
 
+// WithSelector 换掉默认的选路方法（LatencySelector）。安全等级的过滤在 Selector 之前，换不掉。
+func WithSelector(s Selector) Option {
+	return func(e *Engine) { e.selector = s }
+}
+
 // New 创建引擎。hooks 为 nil 时使用 NopHooks。
 func New(hooks Hooks, opts ...Option) *Engine {
 	if hooks == nil {
 		hooks = NopHooks{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	e := &Engine{hooks: hooks, cat: catalog.Default, ctx: ctx, cancel: cancel, tenants: map[string]*Tenant{}}
+	e := &Engine{hooks: hooks, selector: LatencySelector{}, cat: catalog.Default, ctx: ctx, cancel: cancel, tenants: map[string]*Tenant{}}
 	for _, o := range opts {
 		o(e)
 	}
@@ -109,7 +120,15 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 		return nil, errors.New("engine: tenant id is empty")
 	}
 	models := make(map[string]boundModel, len(cfg.Profiles))
+	routes := map[string]RouteConfig{}
 	for name, p := range cfg.Profiles {
+		if p.Route != nil {
+			if p.Driver != "" || len(p.Config) > 0 {
+				return nil, fmt.Errorf("engine: profile %q: route and driver are mutually exclusive", name)
+			}
+			routes[name] = *p.Route
+			continue
+		}
 		d, ok := contract.Lookup(p.Driver)
 		if !ok {
 			return nil, fmt.Errorf("engine: profile %q: driver %q not compiled in (have %v)", name, p.Driver, contract.Drivers())
@@ -120,6 +139,17 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 		}
 		models[name] = boundModel{driver: p.Driver, model: m}
 	}
+	for name, rc := range routes {
+		if len(rc.Candidates) == 0 {
+			return nil, fmt.Errorf("engine: route %q has no candidates", name)
+		}
+		for _, c := range rc.Candidates {
+			if _, ok := models[c]; !ok {
+				// 路线不能嵌套路线：嵌套后安全等级和延迟统计都说不清是哪一段的。
+				return nil, fmt.Errorf("engine: route %q: candidate %q is not a driver profile", name, c)
+			}
+		}
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -129,7 +159,9 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	t := &Tenant{
 		id: cfg.ID, e: e, ctx: ctx, cancel: cancel,
-		models: models, max: cfg.MaxSessions,
+		models: models, routes: routes, max: cfg.MaxSessions,
+		mine:     slices.Clone(cfg.MyMachines),
+		stats:    &routeStats{m: map[string]*CandidateStats{}},
 		sessions: map[string]*Session{},
 	}
 	e.tenants[cfg.ID] = t
@@ -172,8 +204,11 @@ type Tenant struct {
 	e      *Engine
 	ctx    context.Context
 	cancel context.CancelFunc
-	models map[string]boundModel // 创建后只读，无需加锁
+	models map[string]boundModel  // 创建后只读，无需加锁
+	routes map[string]RouteConfig // 同上
+	mine   []string               // 同上
 	max    int
+	stats  *routeStats
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -185,15 +220,25 @@ func (t *Tenant) ID() string { return t.id }
 // ProfileInfo 是对外展示的 profile 摘要（不含配置，配置里可能有敏感项）。
 type ProfileInfo struct {
 	Name   string         `json:"name"`
-	Driver string         `json:"driver"`
-	Spec   *contract.Spec `json:"spec,omitempty"` // 模型未声明能力时为 nil
+	Driver string         `json:"driver,omitempty"`
+	Spec   *contract.Spec `json:"spec,omitempty"` // 模型未声明能力时为 nil；路线取第一个声明了能力的候选
+	Route  *RouteInfo     `json:"route,omitempty"`
 }
 
 // Profiles 列出租户可用的 profile。
 func (t *Tenant) Profiles() []ProfileInfo {
-	out := make([]ProfileInfo, 0, len(t.models))
+	out := make([]ProfileInfo, 0, len(t.models)+len(t.routes))
 	for n, m := range t.models {
 		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
+	}
+	for n, rc := range t.routes {
+		pi := ProfileInfo{Name: n, Route: t.routeInfo(rc)}
+		for _, c := range rc.Candidates {
+			if pi.Spec = specOf(t.models[c].model); pi.Spec != nil {
+				break
+			}
+		}
+		out = append(out, pi)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

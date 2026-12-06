@@ -185,9 +185,11 @@ func post(ctx context.Context, url string, offer *webrtc.SessionDescription) (*w
 	return &answer, nil
 }
 
-// conn 把一条 DataChannel 包成 stream.Conn。关闭时连同 PeerConnection 一起关。
+// conn 把一条 DataChannel 包成 stream.Conn。pc 非 nil 时这条连接独占 PeerConnection，关闭时一起关；
+// 为 nil 时 PeerConnection 归 Link 管，关闭只关这条 DataChannel。
 type conn struct {
 	pc     *webrtc.PeerConnection
+	link   *Link
 	dc     *webrtc.DataChannel
 	in     chan []byte
 	low    chan struct{}
@@ -195,10 +197,26 @@ type conn struct {
 	once   sync.Once
 	pcDown chan struct{}
 	pcOnce sync.Once
+	// rclosed：对端关了这条 DataChannel（链路上的连接用它判断「对方收到最后一条了」）。
+	rclosed chan struct{}
+	rOnce   sync.Once
 }
 
 func wrap(pc *webrtc.PeerConnection, dc *webrtc.DataChannel) *conn {
-	c := &conn{pc: pc, dc: dc, in: make(chan []byte, recvBuf), low: make(chan struct{}, 1), done: make(chan struct{}), pcDown: make(chan struct{})}
+	c := wrapDC(dc, nil)
+	c.pc = pc
+	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
+		switch st {
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateClosed:
+			c.pcOnce.Do(func() { close(c.pcDown) })
+			c.Close()
+		}
+	})
+	return c
+}
+
+func wrapDC(dc *webrtc.DataChannel, l *Link) *conn {
+	c := &conn{dc: dc, link: l, in: make(chan []byte, recvBuf), low: make(chan struct{}, 1), done: make(chan struct{}), pcDown: make(chan struct{}), rclosed: make(chan struct{})}
 	dc.SetBufferedAmountLowThreshold(lowWater)
 	dc.OnBufferedAmountLow(func() {
 		select {
@@ -213,13 +231,9 @@ func wrap(pc *webrtc.PeerConnection, dc *webrtc.DataChannel) *conn {
 		case <-c.done:
 		}
 	})
-	dc.OnClose(func() { c.shut(false) })
-	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
-		switch st {
-		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateClosed:
-			c.pcOnce.Do(func() { close(c.pcDown) })
-			c.Close()
-		}
+	dc.OnClose(func() {
+		c.rOnce.Do(func() { close(c.rclosed) })
+		c.shut(false)
 	})
 	return c
 }
@@ -274,6 +288,21 @@ func (c *conn) shut(wait bool) {
 			deadline := time.Now().Add(time.Second)
 			for c.dc.BufferedAmount() > 0 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
+			}
+			if c.pc == nil {
+				// 链路上的连接：PeerConnection 不归它关。先等对端关这条通道（它读完最后一条就会关），
+				// 再自己关——SCTP 的流重置可能抢在还没送达的数据前面，直接关会丢掉最后那条（比如拒绝原因）。
+				if wait {
+					select {
+					case <-c.rclosed:
+					case <-time.After(2 * time.Second):
+					}
+				}
+				_ = c.dc.Close()
+				if c.link != nil {
+					c.link.forget(c)
+				}
+				return
 			}
 			_ = c.dc.Close()
 			if wait {

@@ -71,7 +71,19 @@ func (id *Identity) PublicKey() ed25519.PublicKey {
 }
 
 // ID 返回机器身份的文本形式（base64url 公钥），给人看、写日志用。
-func (id *Identity) ID() string { return b64.EncodeToString(id.PublicKey()) }
+func (id *Identity) ID() string { return EncodeID(id.PublicKey()) }
+
+// EncodeID 把一台机器的身份公钥写成文本（和 Identity.ID 一样）。
+func EncodeID(pub ed25519.PublicKey) string { return b64.EncodeToString(pub) }
+
+// ParseID 是 EncodeID 的逆操作。
+func ParseID(s string) (ed25519.PublicKey, error) {
+	b, err := b64.DecodeString(s)
+	if err != nil || len(b) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("stream: 机器身份无效：%q", s)
+	}
+	return ed25519.PublicKey(b), nil
+}
 
 // signCtx 用于域分离：同一把密钥签的凭证、持有者证明、密钥信封，彼此不能被挪用。
 func signCtx(ctx string, parts ...[]byte) []byte {
