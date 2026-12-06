@@ -23,7 +23,12 @@ package openai
 //	response.output_audio_transcript.delta / .done   译文 / 回答字幕（Caption target，ID = item_id）
 //	response.output_text.delta                       纯文本增量帧（输出模态为 text 时）
 //	conversation.item.input_audio_transcription.*    原文字幕（Caption source，ID = item_id；要开转写才有）
-//	response.done                                    用量（每个 response 一份，非累计）
+//	response.done                                    用量（每个 response 一份，非累计），然后发 contract.CtlTurnEnd
+//	                                                 （原因按 status / status_details，见 errors.go 的 responseTurnEnd）
+//
+// 错误：握手被拒按 HTTP 状态码和错误体归成 contract.UpstreamError；error 事件按 errors.go 的规则分可恢复和致命
+// （握手阶段致命；之后不结束会话，发 TurnEnd{Reason: error}，服务端随后关连接才算致命）。
+// response.done 的 status = failed 只是这一轮失败，发 TurnEnd{Reason: error}，会话继续。
 //
 // 没把握的地方：
 //   - usage.input_token_details 里 text/audio/image_tokens 是否含缓存部分：参考文档的 response.done 样例里
@@ -32,7 +37,8 @@ package openai
 //   - 转写模型的用量（conversation.item.input_audio_transcription.completed 里的 usage）是另一个模型、另一份价目，
 //     契约的 Usage 只对应 Spec.Upstream 一个模型，所以不报。开了转写的会话，计费会少算这部分。
 //   - 译文字幕的 Ref 取「response 开始时最近一次提交的用户音频条目」，没有上游字段直接给出这个对应关系。
-//   - error 事件一律当致命错误结束会话（除了 response_cancel_not_active），上游实际有些错误是可恢复的。
+//   - error 事件的可恢复 / 致命只按「服务端随后关不关连接」判断（SDK 和文档都没有按错误码区分的说明）；
+//     有 response 进行中时来的 error 不单独发 TurnEnd，假定那个 response 会自己以 response.done 收尾。
 
 import (
 	"context"
@@ -140,7 +146,7 @@ func (m *realtimeModel) Run(ctx context.Context, c contract.Call) error {
 
 	conn, resp, err := websocket.Dial(ctx, m.wsURL(), &websocket.DialOptions{HTTPHeader: authHeader(m.key)})
 	if err != nil {
-		return wsx.DialError(vendor, err, resp)
+		return dialError(err, resp)
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(readLimit)
@@ -267,13 +273,9 @@ type rtEvent struct {
 	Transcript string      `json:"transcript"`
 	Error      *errorEvent `json:"error"`
 	Response   struct {
-		Status        string `json:"status"`
-		StatusDetails *struct {
-			Type   string      `json:"type"`
-			Reason string      `json:"reason"`
-			Error  *errorEvent `json:"error"`
-		} `json:"status_details"`
-		Usage *rtUsage `json:"usage"`
+		Status        string         `json:"status"`
+		StatusDetails *statusDetails `json:"status_details"`
+		Usage         *rtUsage       `json:"usage"`
 	} `json:"response"`
 }
 
@@ -325,18 +327,19 @@ type rtReceiver struct {
 	refs     map[string]string // 回答条目 → 对应的用户条目
 	lastUser string            // 最近一次提交的用户音频条目
 	respUser string            // 当前 response 开始时的 lastUser
+	lastErr  *errorEvent       // 最近一条 error 事件；之后服务端关连接时作为结束原因
 }
 
 func (r *rtReceiver) decode(m wsx.Msg) (rtEvent, error) {
 	var ev rtEvent
 	if m.Err != nil {
-		return ev, wsx.ReadError(vendor, m.Err)
+		return ev, closedError(m.Err, r.lastErr)
 	}
 	if err := json.Unmarshal(m.Data, &ev); err != nil {
 		return ev, fmt.Errorf("openai: bad event: %w", err)
 	}
-	if ev.Type == "error" && ev.Error != nil && ev.Error.Code != "response_cancel_not_active" {
-		return ev, ev.Error.err()
+	if ev.Type == "error" && ev.Error != nil && !ignorable(ev.Error) {
+		r.lastErr = ev.Error
 	}
 	return ev, nil
 }
@@ -358,6 +361,10 @@ func (r *rtReceiver) handshake(ctx context.Context, conn *websocket.Conn, update
 			return err
 		}
 		switch ev.Type {
+		case "error": // 握手阶段的 error：会话配置被拒，致命
+			if ev.Error != nil && !ignorable(ev.Error) {
+				return fmt.Errorf("openai: %w", ev.Error.classify(0))
+			}
 		case "session.created":
 			if err := writeJSON(ctx, conn, update); err != nil {
 				return err
@@ -403,6 +410,11 @@ func (r *rtReceiver) loop(ctx context.Context) error {
 func (r *rtReceiver) handle(ctx context.Context, ev rtEvent) error {
 	out := r.call.Out
 	switch ev.Type {
+	case "error":
+		// 可恢复（见 errors.go）：没有 response 在进行时，告诉订阅者这一轮失败了；有的话等它的 response.done。
+		if ev.Error != nil && !ignorable(ev.Error) && !r.st.active.Load() {
+			return out.Put(ctx, eventTurnEnd(ev.Error).Frame())
+		}
 	case "input_audio_buffer.committed":
 		r.lastUser = ev.ItemID
 	case "response.created":
@@ -444,12 +456,7 @@ func (r *rtReceiver) handle(ctx context.Context, ev rtEvent) error {
 		if u := ev.Response.Usage; u != nil {
 			r.call.Report(u.toContract())
 		}
-		if ev.Response.Status == "failed" {
-			if d := ev.Response.StatusDetails; d != nil && d.Error != nil {
-				return d.Error.err()
-			}
-			return errors.New("openai: response failed")
-		}
+		return out.Put(ctx, responseTurnEnd(ev.Response.Status, ev.Response.StatusDetails).Frame())
 	}
 	return nil
 }

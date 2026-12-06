@@ -2,7 +2,7 @@
 //
 // **仅对照官方文档 / SDK，未真测**：我们没有 OpenAI 密钥。协议对照 openai-python 3.65.0（录下的握手和消息在
 // testdata/sdk_*.json，录制脚本 drivers/testdata/sdk_capture.py）和 developers.openai.com 的 API 参考里的事件样例。
-// 拿到密钥后第一件事是真跑一次，核对本文件和 translation.go / realtime.go 顶部列的「没把握」各项。
+// 拿到密钥后第一件事是真跑一次，核对本文件和 translation.go / realtime.go 顶部列的「没把握」各项，以及 errors.go 的错误归类。
 //
 // 同一个 driver 按模型名分流到三种协议（可用配置 api 强制指定）：
 //
@@ -139,20 +139,4 @@ func transcription(cfgModel, paramModel string) string {
 		return ""
 	}
 	return m
-}
-
-// errorEvent 是两种 WebSocket 协议共用的 error 事件
-// （https://developers.openai.com/api/reference/resources/realtime/server-events.md#error）。
-type errorEvent struct {
-	Type    string `json:"type"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Param   string `json:"param"`
-}
-
-func (e *errorEvent) err() error {
-	if e.Code != "" {
-		return fmt.Errorf("openai: %s: %s (%s)", e.Code, e.Message, e.Type)
-	}
-	return fmt.Errorf("openai: %s (%s)", e.Message, e.Type)
 }

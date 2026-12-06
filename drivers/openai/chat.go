@@ -7,6 +7,12 @@ package openai
 // usage 字段对照 openai-python 3.65.0 types/completion_usage.py：prompt_tokens / completion_tokens 是总数，
 // prompt_tokens_details.cached_tokens、completion_tokens_details.reasoning_tokens 是其中的细分。
 // 本 driver 只发文本，音频 token 细分不会出现，不解析。
+//
+// 结束：最后一帧输出之后发 contract.CtlTurnEnd，原因按 finish_reason（stop / length / content_filter，见 errors.go 的
+// finishReason）；流式要等到 [DONE] 才发（finish_reason 在最后一个带内容的块里，usage 在其后的块里）。
+// 错误：非 200 按错误体和状态码归成 contract.UpstreamError；流里来了错误块（openai-python _streaming.py：
+// data 里带 error 就抛 APIError）同样归类返回。OpenAI 的内容审核走 finish_reason = content_filter，不走错误块，
+// 所以不需要 dashscope 那种「已出字后被拦按 content_filter 收尾」的特判。
 
 import (
 	"bufio"
@@ -61,8 +67,8 @@ func (m *chatModel) Run(ctx context.Context, c contract.Call) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("openai: HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return httpError(resp.StatusCode, body) // 归类见 errors.go
 	}
 	if c.Mode == contract.ServerStream {
 		return readSSE(ctx, resp.Body, c)
@@ -160,6 +166,7 @@ func readUnary(ctx context.Context, r io.Reader, c contract.Call) error {
 			Message struct {
 				Content string `json:"content"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *chatUsage `json:"usage"`
 	}
@@ -170,12 +177,17 @@ func readUnary(ctx context.Context, r io.Reader, c contract.Call) error {
 	if len(resp.Choices) == 0 {
 		return errors.New("openai: no choices in response")
 	}
-	return c.Out.Put(ctx, contract.Text(resp.Choices[0].Message.Content))
+	ch := resp.Choices[0]
+	if err := c.Out.Put(ctx, contract.Text(ch.Message.Content)); err != nil {
+		return err
+	}
+	return c.Out.Put(ctx, finishReason(ch.FinishReason).Frame())
 }
 
 func readSSE(ctx context.Context, r io.Reader, c contract.Call) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	var finish string
 	for sc.Scan() {
 		data, ok := strings.CutPrefix(sc.Text(), "data:")
 		if !ok {
@@ -183,21 +195,30 @@ func readSSE(ctx context.Context, r io.Reader, c contract.Call) error {
 		}
 		data = strings.TrimSpace(data)
 		if data == "[DONE]" {
-			return nil
+			return c.Out.Put(ctx, finishReason(finish).Frame())
 		}
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
 					Content string `json:"content"`
 				} `json:"delta"`
+				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage *chatUsage `json:"usage"`
+			Usage *chatUsage      `json:"usage"`
+			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("openai: bad SSE chunk: %w", err)
 		}
+		if e := string(chunk.Error); e != "" && e != "null" && e != "{}" && e != `""` && e != "false" {
+			a, _ := errorBody([]byte(data))
+			return fmt.Errorf("openai: %w", a.classify(0))
+		}
 		chunk.Usage.report(c)
 		for _, ch := range chunk.Choices {
+			if ch.FinishReason != nil && *ch.FinishReason != "" {
+				finish = *ch.FinishReason
+			}
 			if ch.Delta.Content == "" {
 				continue
 			}

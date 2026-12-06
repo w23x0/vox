@@ -4,7 +4,7 @@
 // **仅对照官方文档 / SDK，未真测**：我们没有 Google 密钥。协议对照 google-genai（Python）3.7.0
 // （录下的握手和消息在 testdata/sdk_*.json，录制脚本 drivers/testdata/sdk_capture.py）和 ai.google.dev 的文档
 // （https://ai.google.dev/api/live.md.txt、https://ai.google.dev/gemini-api/docs/live-api/live-translate.md.txt，2026-12-06 取）。
-// 拿到密钥后第一件事是真跑一次，核对 live.go 顶部列的「没把握」各项。
+// 拿到密钥后第一件事是真跑一次，核对 live.go 顶部列的「没把握」各项，以及 errors.go 的错误归类（尤其是关闭码）。
 //
 // 两种模型走同一个协议，只差 setup 里的几项：
 //
