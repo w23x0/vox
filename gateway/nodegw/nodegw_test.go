@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -211,5 +212,99 @@ func TestRevocationFileReload(t *testing.T) {
 	}
 	if _, err := ReadRevocations(path); err == nil {
 		t.Fatal("bad line accepted")
+	}
+}
+
+// 进行中的长会话：撤销凭证或 Admit 改口后，Recheck 立即断开它，对方从 done 里看到原因；
+// Admit 不放行的新调用以 ErrDenied 拒绝；Active 列出进行中的调用方；TenantFunc 每次现取租户。
+func TestRecheckCutsLiveCalls(t *testing.T) {
+	f := newFixture(t)
+	ten := f.srv.Tenant
+	f.srv.Tenant = nil
+	f.srv.TenantFunc = func() (*engine.Tenant, error) { return ten, nil }
+	var mu sync.Mutex
+	allowed := map[string]bool{f.a.ID(): true}
+	f.srv.Admit = func(c node.Caller, _ node.Request) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if !allowed[c.ID] {
+			return errors.New("不在名单里")
+		}
+		return nil
+	}
+
+	// 不在名单里的机器：凭证本身没问题，也被拒。
+	if _, err := f.call(t, f.c, f.issue(t, stream.Caveats{Holder: f.c.PublicKey()}), node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Duplex}); !errors.Is(err, node.ErrDenied) {
+		t.Fatalf("unlisted: %v", err)
+	}
+
+	open := func(tok *stream.Token) *node.ClientCall {
+		call, err := f.call(t, f.a, tok, node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Duplex})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return call
+	}
+	finish := func(call *node.ClientCall) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for {
+			if _, err := call.Recv(ctx); err != nil {
+				_, res := call.Result()
+				if err != io.EOF && res == nil {
+					return err
+				}
+				return res
+			}
+		}
+	}
+
+	// 1) 移出名单（Admit 改口）
+	call := open(f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}))
+	if act := f.srv.Active(); len(act) != 1 || act[0].Caller != f.a.ID() || act[0].Profile != "echo" {
+		t.Fatalf("active = %+v", act)
+	}
+	if n := f.srv.Recheck(); n != 0 {
+		t.Fatalf("nothing changed but cut %d", n)
+	}
+	mu.Lock()
+	allowed[f.a.ID()] = false
+	mu.Unlock()
+	if n := f.srv.Recheck(); n != 1 {
+		t.Fatalf("cut %d, want 1", n)
+	}
+	if err := finish(call); !errors.Is(err, node.ErrDenied) {
+		t.Fatalf("after unlisting: %v", err)
+	}
+
+	// 2) 撤销凭证
+	mu.Lock()
+	allowed[f.a.ID()] = true
+	mu.Unlock()
+	tok := f.issue(t, stream.Caveats{Holder: f.a.PublicKey()})
+	call = open(tok)
+	ids := tok.IDs()
+	if err := AppendRevocation(f.revokeLog, ids[len(ids)-1], ""); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // 撤销名单每秒最多重读一次
+	if n := f.srv.Recheck(); n != 1 {
+		t.Fatalf("cut %d, want 1", n)
+	}
+	if err := finish(call); !errors.Is(err, stream.ErrRevoked) {
+		t.Fatalf("after revoke: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(f.srv.Active()) != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if act := f.srv.Active(); len(act) != 0 {
+		t.Fatalf("still active: %+v", act)
+	}
+
+	// 3) 租户暂时没有（App 一把密钥都没填）：以「没有路线」拒绝。
+	f.srv.TenantFunc = func() (*engine.Tenant, error) { return nil, errors.New("还没填密钥") }
+	if _, err := f.call(t, f.a, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Unary}); !errors.Is(err, node.ErrNoRoute) {
+		t.Fatalf("no tenant: %v", err)
 	}
 }

@@ -53,11 +53,9 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
-	"github.com/w23x0/Vox/gateway/compatgw"
-	"github.com/w23x0/Vox/gateway/httpgw"
+	"github.com/w23x0/Vox/gateway/entry"
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
-	"github.com/w23x0/Vox/gateway/wsgw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream/streamrtc"
 
@@ -153,11 +151,6 @@ func run(log *slog.Logger, o options) error {
 		log.Info("tenant", "id", t.ID(), "profiles", t.Profiles())
 	}
 
-	resolve := gateway.HeaderResolver(eng, defTenant)
-	rtc, err := rtcgw.New(resolve, rtcCfg)
-	if err != nil {
-		return err
-	}
 	// 只记 URL，不记凭据。
 	var ice []string
 	for _, s := range rtcCfg.ICEServers {
@@ -167,16 +160,8 @@ func run(log *slog.Logger, o options) error {
 	if !rtcgw.AudioAvailable() {
 		log.Warn("webrtc", "err", rtcgw.ErrAudioUnavailable)
 	}
-	compat := compatgw.New(resolve, origins)
-	mux := http.NewServeMux()
-	mux.Handle("/", httpgw.New(resolve))
-	for _, p := range compatgw.Paths {
-		mux.Handle(p, compat)
-	}
-	mux.Handle("GET /v1/ws", wsgw.New(resolve, origins))
-	mux.Handle("POST /v1/rtc/offer", rtc)
 
-	public := map[string]bool{"/healthz": true}
+	var extra []entry.Route
 	var nodeSrv *nodegw.Server
 	if o.node || o.signal {
 		id, idPath, err := loadIdentity(o.identity)
@@ -194,28 +179,19 @@ func run(log *slog.Logger, o options) error {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
 			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
-			mux.Handle("GET /v1/node", nodegw.Handler(nodeSrv))
-			public["/v1/node"] = true
+			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
 		if o.signal {
-			mux.Handle("GET /v1/node/signal", nodegw.SignalHandler(node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})))
-			public["/v1/node/signal"] = true
+			rv := node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})
+			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.SignalPath, Handler: nodegw.SignalHandler(rv), Public: true})
 		}
 	}
-
-	// Guard 套在整个 mux 外面（预检要先于按方法分发的路由应答），见 gateway.Guard。
-	handler := gateway.Guard(mux, gateway.GuardConfig{
-		Token:   token,
-		Origins: origins,
-		Public:  func(r *http.Request) bool { return public[r.URL.Path] },
-		Deny: func(w http.ResponseWriter, r *http.Request, code int, msg string) {
-			if compatgw.Owns(r.URL.Path) {
-				compatgw.Deny(w, r, code, msg)
-				return
-			}
-			gateway.DenyJSON(w, r, code, msg)
-		},
+	handler, err := entry.New(entry.Config{
+		Engine: eng, DefaultTenant: defTenant, Token: token, Origins: origins, RTC: rtcCfg, Extra: extra,
 	})
+	if err != nil {
+		return err
+	}
 
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -234,6 +210,24 @@ func run(log *slog.Logger, o options) error {
 		}
 		_ = srv.Shutdown(sctx)
 	}()
+
+	if nodeSrv != nil {
+		// 撤销名单改了（vox token revoke）之后，进行中的会话也要断开，不只拦新连接。
+		go func() {
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if n := nodeSrv.Recheck(); n > 0 {
+						log.Info("node", "cut_revoked_calls", n)
+					}
+				}
+			}
+		}()
+	}
 
 	if o.register != "" {
 		b, err := os.ReadFile(o.registerTok)

@@ -28,6 +28,8 @@ gateway/httpgw/     HTTP：控制面 + /v1/unary + /v1/stream（SSE）
 gateway/compatgw/   兼容接口：OpenAI Chat / Responses / Realtime / Realtime Translation、Anthropic Messages、/v1/models
 gateway/wsgw/       WebSocket：二进制音频帧 + JSON 控制帧，支持旁听已有会话
 gateway/rtcgw/      WebRTC（Pion v4）：HTTP offer/answer 信令，边界上 Opus ⇄ PCM16 转码 + 重采样，NACK/RTCP 报告/TWCC，DataChannel 走控制
+gateway/nodegw/     节点入口与牵线：别的 Vox 节点凭本机签的凭证调本机的模型
+gateway/entry/      一整套本机入口的组装（套上令牌和 Origin 检查），cmd/vox 和桌面 App 共用
 media/opus/         libopus 薄封装（cgo；CGO_ENABLED=0 或 -tags noopus 时是报「不可用」的桩）
 media/resample/     纯 Go 流式重采样（Kaiser 窗 sinc 多相 FIR，阻带约 90 dB）
 cmd/vox/            可执行入口
@@ -36,6 +38,7 @@ cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
 app/                桌面 App（独立 Go 模块，内核以库的形式进程内嵌入；Wails v3 + React）
 app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
 app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
+app/nodeentry/      节点入口：让名单里的机器凭本机签的凭证连进来借模型（单独端口，默认关）
 app/captionfeed/    字幕快照格式 v1（jsonl 录制），各显示出口共用的输入
 app/captionstyle/   通用字幕样式数据（扁平 JSON，字段对齐 ASS / Google Cast / CEA-708 / WebVTT），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用

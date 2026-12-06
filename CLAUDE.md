@@ -14,7 +14,7 @@ Vox v2 是用 Go 写的模型调用内核，加一个 Linux 桌面 App（`app/`�
 | `engine` | 会话生命周期、钩子、计费 |
 | `hub` / `queue` | 一对多扇出、订阅者队列 |
 | `drivers/*` | dashscope（阿里云，唯一真测过的；语音识别部分未真测）、openai、gemini（仅对照官方 SDK / 文档）、echo、node（远端 Vox 节点当上游） |
-| `gateway/*` | HTTP / WS / WebRTC 自家协议（试验，0.x），`compatgw` 兼容 OpenAI / Anthropic 格式（承诺稳定），`nodegw` 节点入口与牵线 |
+| `gateway/*` | HTTP / WS / WebRTC 自家协议（试验，0.x），`compatgw` 兼容 OpenAI / Anthropic 格式（承诺稳定），`nodegw` 节点入口与牵线，`entry` 本机入口组装（cmd/vox 和 App 共用） |
 | `stream` / `node` | 机器身份、凭证、帧加密与流；节点间调用协议和牵线 |
 | `catalog` | 模型目录与价格 |
 | `media` | Opus（cgo 调 libopus）、重采样 |

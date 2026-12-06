@@ -25,6 +25,12 @@ import (
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
+// 入口路径。
+const (
+	Path       = "/v1/node"        // 调用入口（Handler）
+	SignalPath = "/v1/node/signal" // 常开节点的牵线入口（SignalHandler）
+)
+
 // 输出订阅的容量，和 wsgw 一样：音频跟不上就丢旧帧，文本 / 控制不丢。
 const (
 	audioBuf = 50
@@ -33,12 +39,105 @@ const (
 
 // Server 把节点协议连接接到一个租户上。
 type Server struct {
-	Tenant   *engine.Tenant
-	Identity *stream.Identity
+	Tenant *engine.Tenant
+	// TenantFunc 非 nil 时代替 Tenant，每次调用现取：桌面 App 换密钥会重建租户，节点入口要跟着用新的。
+	// 返回错误时这次调用以「没有路线」拒绝（对方会换路）。
+	TenantFunc func() (*engine.Tenant, error)
+	Identity   *stream.Identity
 	// Revoked 查撤销名单；nil 不查。
 	Revoked func(stream.TokenID) bool
-	// Admit 在握手通过、开会话之前调用，可以做限流、按调用方限并发等；返回错误就拒绝。nil 全放行。
+	// Admit 在握手通过、开会话之前调用，可以做限流、按调用方限并发、按名单放行等；返回错误就拒绝。nil 全放行。
+	// Recheck 时对进行中的调用会再调一次。
 	Admit func(node.Caller, node.Request) error
+
+	mu    sync.Mutex
+	calls map[*activeCall]struct{}
+}
+
+// activeCall 是一条进行中的调用（含能力查询），Recheck 据此断开已不再允许的。
+type activeCall struct {
+	caller node.Caller
+	req    node.Request
+	cut    context.CancelCauseFunc // 带上断开原因，好让 done 告诉对方为什么被断
+}
+
+// ActiveCall 是一条进行中的调用，给界面显示「谁正在用」。
+type ActiveCall struct {
+	Caller  string // 调用方机器 ID
+	Profile string
+}
+
+func (s *Server) tenant() (*engine.Tenant, error) {
+	if s.TenantFunc != nil {
+		return s.TenantFunc()
+	}
+	if s.Tenant == nil {
+		return nil, errors.New("没有租户")
+	}
+	return s.Tenant, nil
+}
+
+func (s *Server) track(c *activeCall) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.calls == nil {
+		s.calls = map[*activeCall]struct{}{}
+	}
+	s.calls[c] = struct{}{}
+}
+
+func (s *Server) untrack(c *activeCall) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.calls, c)
+}
+
+// Recheck 按当前的撤销名单和 Admit 重新检查每条进行中的调用，不再允许的立即断开，返回断开了几条。
+//
+// 握手时的检查只管「能不能开始」；节点主人撤销凭证、把机器移出名单之后，已经在跑的长会话（实时翻译一开就是几小时）
+// 也应该停下，所以主人改了规则后要调它（cmd/vox 每秒调一次，桌面 App 在改名单时调）。
+func (s *Server) Recheck() int {
+	s.mu.Lock()
+	calls := make([]*activeCall, 0, len(s.calls))
+	for c := range s.calls {
+		calls = append(calls, c)
+	}
+	s.mu.Unlock()
+	n := 0
+	for _, c := range calls {
+		if err := s.allowed(c.caller, c.req); err != nil {
+			c.cut(err)
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) allowed(c node.Caller, req node.Request) error {
+	if s.Revoked != nil && c.Grant != nil {
+		for _, id := range c.Grant.IDs {
+			if s.Revoked(id) {
+				return stream.ErrRevoked
+			}
+		}
+	}
+	if s.Admit != nil {
+		if err := s.Admit(c, req); err != nil {
+			return fmt.Errorf("%w：%v", node.ErrDenied, err)
+		}
+	}
+	return nil
+}
+
+// Active 列出进行中的调用。
+func (s *Server) Active() []ActiveCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ActiveCall, 0, len(s.calls))
+	for c := range s.calls {
+		out = append(out, ActiveCall{Caller: c.caller.ID, Profile: c.req.Profile})
+	}
+	return out
 }
 
 // Serve 处理一条连接（一次调用或一次能力查询），返回时连接已关闭。
@@ -53,21 +152,30 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		sc.Reject(fmt.Errorf("%w：这里只接调用，不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
 	}
-	if s.Admit != nil {
-		if err := s.Admit(caller, req); err != nil {
-			sc.Reject(fmt.Errorf("%w：%v", node.ErrDenied, err))
-			return err
-		}
-	}
-	if req.Op == node.OpDescribe {
-		return s.describe(ctx, sc, req)
+	ten, err := s.tenant()
+	if err != nil {
+		sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
+		return err
 	}
 
 	// 凭证到期就断开：会话 ctx 的期限跟着凭证走（长连接的实时翻译不会因为开始时有效就一直用下去）。
 	// 加上和验证时一样的时钟偏差容忍，否则「刚过期、还在容忍范围内」的凭证会握手成功、会话却立刻被掐掉。
-	cctx, cancel := context.WithDeadline(ctx, caller.Grant.NotAfter.Add(stream.DefaultSkew))
+	pctx, cut := context.WithCancelCause(ctx)
+	defer cut(nil)
+	cctx, cancel := context.WithDeadline(pctx, caller.Grant.NotAfter.Add(stream.DefaultSkew))
 	defer cancel()
-	sess, err := s.Tenant.Open(cctx, engine.OpenOptions{
+	live := &activeCall{caller: caller, req: req, cut: cut}
+	s.track(live)
+	defer s.untrack(live)
+	// 先登记再检查：主人在这之后改规则，Recheck 一定能看到这条。
+	if err := s.allowed(caller, req); err != nil {
+		sc.Reject(err)
+		return err
+	}
+	if req.Op == node.OpDescribe {
+		return s.describe(cctx, sc, ten, req)
+	}
+	sess, err := ten.Open(cctx, engine.OpenOptions{
 		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID,
 	})
 	if err != nil {
@@ -88,9 +196,15 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}
 	sess.Start()
 
+	// 收发不直接用会话的 cctx：WebSocket 的读写在 ctx 取消时会直接关连接，那样会话被 Recheck 断开或凭证到期时，
+	// done（带断开原因）就发不出去了。io 晚 2 秒再跟着停，只为兜住对方不读、写卡住的情况；
+	// 正常情况下会话结束后 Done 会关连接，读循环随之退出。
+	ioctx, stopIO := context.WithCancel(ctx)
+	defer stopIO()
+	defer context.AfterFunc(cctx, func() { time.AfterFunc(2*time.Second, stopIO) })()
 	go func() {
 		for {
-			f, end, err := sc.Recv(cctx)
+			f, end, err := sc.Recv(ioctx)
 			if err != nil {
 				// 对方断开（或我们发完 done 自己关了连接）：会话已结束时 Cancel 什么都不做。
 				sess.Cancel()
@@ -128,7 +242,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		if f.IsControl(contract.CtlError) {
 			continue
 		}
-		if err := sc.Send(cctx, f); err != nil {
+		if err := sc.Send(ioctx, f); err != nil {
 			sess.Cancel()
 			break
 		}
@@ -138,17 +252,21 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	if u, ok := sess.Usage(); ok {
 		up = &u
 	}
-	sc.Done(sess.Err(), up)
+	err = sess.Err()
+	if cause := context.Cause(pctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		err = cause // 被 Recheck 断开：告诉对方是撤销还是被拒，而不是笼统的「取消」
+	}
+	sc.Done(err, up)
 	return nil
 }
 
-func (s *Server) describe(ctx context.Context, sc *node.ServerConn, req node.Request) error {
+func (s *Server) describe(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant, req node.Request) error {
 	defer sc.Close()
-	for _, p := range s.Tenant.Profiles() {
+	for _, p := range ten.Profiles() {
 		if p.Name != req.Profile {
 			continue
 		}
-		r, _ := s.Tenant.ProfileRoute(p.Name)
+		r, _ := ten.ProfileRoute(p.Name)
 		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: r})
 	}
 	sc.Reject(node.ErrUnknownProfile)
