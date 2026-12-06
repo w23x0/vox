@@ -141,8 +141,12 @@ var upstreamStatus = map[contract.ErrorClass]int{
 // HTTPStatus 把引擎/会话错误映射为 HTTP 状态码。
 //
 // 上游错误（contract.UpstreamError）按 driver 归好的类映射：参数错 / 内容审核 400、鉴权 401、
-// 无权或欠费 403、上游没有该模型 404、限流 429，上游自身故障 502。
+// 无权或欠费 403、上游没有该模型 404、限流 429，上游自身故障 502。路线没有能用的候选 503。
 func HTTPStatus(err error) int {
+	if errors.Is(err, engine.ErrNoRoute) {
+		// 路线的几个候选都不能用：里面可能夹着各种上游错误，但对调用方来说就是「暂时没路」。
+		return http.StatusServiceUnavailable
+	}
 	var ue *contract.UpstreamError
 	if errors.As(err, &ue) {
 		if s, ok := upstreamStatus[ue.Class]; ok {

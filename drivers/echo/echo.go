@@ -10,6 +10,8 @@
 //	{"upstream":"alibaba-cn/qwen-flash"}   在 Spec 里声明背后的模型，内核据此查价
 //	{"usage":{"input_tokens":10,…}}         每次调用结束时（含出错、被取消）原样上报这份用量
 //
+// 验证选路用：{"delay_ms":300} 让每次调用的第一帧输出晚这么久才发（假装是一条慢路）。
+//
 // 轮次结束（contract.CtlTurnEnd）：
 //
 //   - Unary / ServerStream：输入里的文本（纯文本帧、消息帧里的文字）按顺序回成纯文本增量——这样兼容接口
@@ -25,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/w23x0/Vox/contract"
 )
@@ -38,6 +41,7 @@ type config struct {
 	Audio    *contract.AudioFormat `json:"audio,omitempty"`
 	Upstream string                `json:"upstream,omitempty"`
 	Usage    *contract.Usage       `json:"usage,omitempty"`
+	DelayMS  int                   `json:"delay_ms,omitempty"`
 }
 
 func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
@@ -47,7 +51,10 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 			return nil, fmt.Errorf("echo: config: %w", err)
 		}
 	}
-	m := model{usage: c.Usage}
+	if c.DelayMS < 0 {
+		return nil, fmt.Errorf("echo: delay_ms must be >= 0")
+	}
+	m := model{usage: c.Usage, delay: time.Duration(c.DelayMS) * time.Millisecond}
 	if c.Audio == nil && c.Upstream == "" {
 		return m, nil
 	}
@@ -64,6 +71,7 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 
 type model struct {
 	usage *contract.Usage // 非 nil 时每次调用结束上报一次
+	delay time.Duration   // 第一帧输出前的延迟
 }
 
 // Run 支持全部三种形态：逐帧回送，直到输入关闭或 ctx 取消。轮次结束信号见包注释。
@@ -83,7 +91,20 @@ func (m model) Run(ctx context.Context, c contract.Call) error {
 	if p.MaxTokens != nil {
 		left = max(*p.MaxTokens, 0)
 	}
-	put := func(f contract.Frame) error { return c.Out.Put(ctx, f) }
+	delay := m.delay
+	put := func(f contract.Frame) error {
+		if delay > 0 {
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-t.C:
+			}
+			delay = 0
+		}
+		return c.Out.Put(ctx, f)
+	}
 	for {
 		select {
 		case <-ctx.Done():

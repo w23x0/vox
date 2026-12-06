@@ -18,6 +18,14 @@ type SessionInfo struct {
 	// Upstream 是背后的厂商模型（模型目录里的 "provider/id"，来自 Spec.Upstream）；空 = 没声明。
 	Upstream string    `json:"upstream,omitempty"`
 	Started  time.Time `json:"started"`
+
+	// Caller 是发起这次调用的一方，由网关填（远端节点的机器 ID 等）；空 = 网关没说。
+	Caller string `json:"caller,omitempty"`
+	// Via：Profile 是路线时，实际选中的候选 profile；否则为空。Driver / Upstream 都按它填。
+	Via string `json:"via,omitempty"`
+	// Node 是实际调模型的机器 ID；空 = 本机。Security 是整条路线的安全等级。
+	Node     string            `json:"node,omitempty"`
+	Security contract.Security `json:"security"`
 }
 
 // Stats 是会话结束时的统计。

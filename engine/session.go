@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,8 @@ type OpenOptions struct {
 	Timeout time.Duration // 0 = 不设整体超时（Duplex 通常不设）
 	// Thread 是续接句柄，原样交给 Call.Thread（语义见那里）。
 	Thread string
+	// Caller 原样记进 SessionInfo.Caller。
+	Caller string
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。
@@ -36,6 +39,9 @@ type Session struct {
 	t      *Tenant
 	info   SessionInfo
 	model  contract.Model
+	spec   *contract.Spec
+	prep   contract.Prepared // 准备好的模型（远端节点的会话等）；会话结束时关闭
+	stat   string            // 记延迟统计用的 profile 名（路线时是候选）
 	param  json.RawMessage
 	thread string
 
@@ -55,6 +61,7 @@ type Session struct {
 
 	outSeq   [contract.KindControl + 1]atomic.Uint64 // 输出序号，按 Kind 各自计数
 	firstOut atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
+	firstIn  atomic.Int64                            // 第一帧输入相对 Started 的时间（纳秒），0 = 还没有
 	framesIn atomic.Uint64
 	framesOu atomic.Uint64
 
@@ -68,9 +75,10 @@ type Session struct {
 // Open 创建会话但不启动。ctx 是调用方（通常是网关连接）的生命周期：
 // 它被取消，会话就被取消；租户被关闭，会话也被取消。
 func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
-	bm, ok := t.models[o.Profile]
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrUnknownProfile, o.Profile)
+	if _, ok := t.models[o.Profile]; !ok {
+		if _, ok := t.routes[o.Profile]; !ok {
+			return nil, fmt.Errorf("%w: %q", ErrUnknownProfile, o.Profile)
+		}
 	}
 	if o.Mode < contract.Unary || o.Mode > contract.Duplex {
 		return nil, fmt.Errorf("engine: invalid mode %d", o.Mode)
@@ -81,6 +89,31 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	// 等某个 driver 或中继真的开始产生句柄，这个检查改成"问模型认不认这个句柄"。
 	if o.Thread != "" {
 		return nil, contract.ErrThreadNotFound
+	}
+	if err := t.ctx.Err(); err != nil {
+		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
+	}
+
+	// 选路、准备在会话登记之前：准备可能要连远端，失败了直接换候选或报错，
+	// 不让一个半成品会话出现在会话表和钩子里。
+	used, bm, prep, _, err := t.pick(ctx, o.Profile, o)
+	if err != nil {
+		return nil, err
+	}
+	model, spec := bm.model, specOf(bm.model)
+	if prep != nil {
+		model = prep
+		if ps := specOf(prep); ps != nil {
+			spec = ps
+		}
+	}
+	route := t.routeOf(bm.model, prep)
+	var via, upstream string
+	if used != o.Profile {
+		via = used
+	}
+	if spec != nil {
+		upstream = spec.Upstream
 	}
 
 	// 会话 ctx 有两个"父亲"：调用方 ctx 和租户 ctx。context 只能有一个父节点，
@@ -94,12 +127,16 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 
 	s := &Session{
 		t:      t,
-		model:  bm.model,
+		model:  model,
+		spec:   spec,
+		prep:   prep,
+		stat:   used,
 		param:  o.Params,
 		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
-			Mode: o.Mode, Upstream: upstreamOf(bm.model), Started: time.Now(),
+			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
+			Caller: o.Caller, Via: via, Node: route.Node, Security: route.Security,
 		},
 		ctx: sctx,
 		cancel: func() {
@@ -117,11 +154,13 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	if err := t.ctx.Err(); err != nil { // 租户/引擎已关停，不再接新会话
 		t.mu.Unlock()
 		s.cancel()
+		s.closePrep()
 		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
 	}
 	if t.max > 0 && len(t.sessions) >= t.max {
 		t.mu.Unlock()
 		s.cancel()
+		s.closePrep()
 		return nil, ErrTooManySessions
 	}
 	t.sessions[s.info.ID] = s
@@ -147,10 +186,16 @@ func (s *Session) Info() SessionInfo { return s.info }
 
 // Spec 返回会话所用模型的能力声明；模型未声明时 ok 为 false。
 func (s *Session) Spec() (spec contract.Spec, ok bool) {
-	if p := specOf(s.model); p != nil {
-		return *p, true
+	if s.spec != nil {
+		return *s.spec, true
 	}
 	return contract.Spec{}, false
+}
+
+func (s *Session) closePrep() {
+	if s.prep != nil {
+		s.prep.Close()
+	}
 }
 
 // Context 返回会话 ctx（会话结束后被取消）。
@@ -164,6 +209,9 @@ func (s *Session) Subscribe(p queue.Policy, size int, kinds ...contract.Kind) *h
 // Send 送入一帧输入。音频不会阻塞（满了丢旧）；文本/控制在模型跟不上时阻塞（背压）。
 func (s *Session) Send(ctx context.Context, f contract.Frame) error {
 	s.framesIn.Add(1)
+	if s.firstIn.Load() == 0 {
+		s.firstIn.CompareAndSwap(0, int64(max(time.Since(s.info.Started), 1)))
+	}
 	if f.Kind == contract.KindAudio {
 		return s.audioIn.Put(ctx, f)
 	}
@@ -278,6 +326,8 @@ func (s *Session) finish(err error) {
 		s.t.mu.Lock()
 		delete(s.t.sessions, s.info.ID)
 		s.t.mu.Unlock()
+		s.closePrep()
+		s.record(err)
 
 		s.err = err
 		// 走到这里时 Run 已经返回（或从没启动），不会再有 Report，读到的就是最终用量。
@@ -295,6 +345,23 @@ func (s *Session) finish(err error) {
 		close(s.done) // close 建立 happens-before：Done 之后读 s.err 是安全的
 		s.t.e.sessions.Done()
 	})
+}
+
+// record 把这次会话记进选路统计。延迟取「第一帧输入 → 第一帧输出」：这才是这条路线本身的快慢；
+// 从 Started 算会把调用方迟迟不说话的时间也算进来。准备（连远端）的时间不算——Duplex 里
+// 调用方是在 Open 返回之后才开始说话的，准备时间不落在它感受到的延迟上。
+// 没出一帧就出错算这条路失败；被调用方取消、或没输入就结束的不算数。
+func (s *Session) record(err error) {
+	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstOut.Load())
+	now := time.Now()
+	switch {
+	case out > 0 && in > 0 && out >= in:
+		s.t.stats.sample(s.stat, out-in, now)
+	case out > 0 && in == 0:
+		s.t.stats.sample(s.stat, out, now) // 不需要输入的模型（有，但少）
+	case out == 0 && err != nil && !errors.Is(err, context.Canceled):
+		s.t.stats.fail(s.stat, now)
+	}
 }
 
 // output 是交给模型的 Sink：统一编号、补时间戳、记首帧延迟，然后交给 hub 扇出。
