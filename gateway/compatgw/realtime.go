@@ -42,7 +42,10 @@ package compatgw
 // 一条连接上见过一次 turn_end 之后，就不再按「安静」猜边界。没发过 turn_end 的 driver 保留兜底：
 // 模型安静 rtIdle（1 秒）就收尾。两种情况下 response.create 之后迟迟没有输出都等 rtFirstWait（10 秒）。
 // 译文字幕（Caption，target）换了一句话 ID，也算上一轮结束。response.cancel 给模型发 CtlInterrupt，
-// 之后模型的残余输出丢弃，直到下一个 turn_end、模型安静下来或下一次 response.create。
+// 之后模型的残余输出丢弃，直到被取消那一轮的 turn_end、或模型安静下来。cancel 之后紧接着 response.create 时：
+// 发过 turn_end 的 driver 继续丢到那个 turn_end 为止（driver 按顺序处理输入，打断的回应一定排在新条目的回答前面），
+// 那个 turn_end 不收掉新开的 response；没发过 turn_end 的 driver 没有边界可等，只把已经排在队列里的残余丢掉就解除，
+// 还没到的残余会落进新的 response。
 //
 // turn_end 走控制订阅，音频走另一条订阅；处理 turn_end 前先把音频订阅里已经到了的帧写完
 // （hub 按 Put 顺序同步投递到各订阅，所以这一轮的音频此时都已在队列里）。
@@ -905,7 +908,12 @@ func (rc *rtConn) createResponse(f fields) error {
 		return err
 	}
 	// 先开 response 再送条目：模型的回答可能马上就来，要落进这个 response 而不是另开一个。
-	rc.muted = false
+	if rc.muted && !rc.turnSignals {
+		// 没有 turn_end 可等：新条目还没送进去，此刻已经排在队列里的输出一定属于被取消的那一轮，丢掉再解除。
+		// 发过 turn_end 的 driver 保持静音，由被取消那一轮的 turn_end 解除（见 turnEnd）。
+		rc.drainOutput()
+		rc.muted = false
+	}
 	rc.openResponse(mods, metadata)
 	rc.idle.Reset(rc.firstWait)
 	pending := rc.pending
@@ -1080,7 +1088,9 @@ func (rc *rtConn) turnEnd(t contract.TurnEnd) {
 	rc.drainAudio()
 	if rc.muted { // 被 response.cancel 掉的那一轮到此说完了，之后的输出属于新的一轮
 		rc.muted = false
-		rc.idle.Stop()
+		if rc.resp == nil { // 已经 response.create 了的话，留着它等第一段输出的计时
+			rc.idle.Stop()
+		}
 		return
 	}
 	switch t.Reason {
@@ -1094,6 +1104,22 @@ func (rc *rtConn) turnEnd(t contract.TurnEnd) {
 		rc.finishResponse("failed", "", rc.errorObject(turnErr(t)))
 	default:
 		rc.finishResponse("completed", "", nil)
+	}
+}
+
+// drainOutput 不阻塞地处理两条订阅里已经排着的帧（静音时就是丢掉）。
+func (rc *rtConn) drainOutput() {
+	rc.drainAudio()
+	for rc.other != nil {
+		select {
+		case f, ok := <-rc.other.C():
+			if !ok {
+				return // 订阅关闭由主循环处理（ended）
+			}
+			rc.output(f)
+		default:
+			return
+		}
 	}
 }
 
@@ -1124,7 +1150,7 @@ func (rc *rtConn) keepAlive() {
 
 // quiet 报告这一帧要不要丢掉（cancel 之后的残余输出），丢的同时顺延静默计时。
 func (rc *rtConn) quiet() bool {
-	if rc.muted {
+	if rc.muted && rc.resp == nil { // 新 response 已经开了的话不动它等第一段输出的计时
 		rc.idle.Reset(rc.idleAfter)
 	}
 	return rc.muted
