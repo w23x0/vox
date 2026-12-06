@@ -112,6 +112,12 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
   - 同一分支顺带做了 dictate 讨论定下的两处内核缺口：
     - dashscope 语音识别：模型名带 `asr` / `paraformer` 的走识别，按名字分五种接口（兼容 chat 整段、原生同步整段、run-task 流式、Realtime 协议流式、上传 OSS 后异步转写），推断不出要求配 `asr_api`。整段接口 Unary，流式接口 Duplex（原文字幕快照）+ Unary。**仅对照官方 SDK / 文档，未真测**；和 dictate 清单有两处不同（qwen3-asr-flash-realtime 走 Realtime 协议不是 run-task；filetrans 要带 OssResourceResolve 头，qwen3 的 filetrans 用 `file_url`），按官方的写。
     - 兼容接口转写会话 `/v1/realtime?intent=transcription`：模型用 `?model=` 或 `transcription.model` 指定；VAD 模式用 Duplex、模型断出的每句变成 committed + 增量 + completed，手动模式每次 commit 一次 Unary；completed 带 usage（token 或时长）。echo 加 `asr` 模式扮识别模型；官方 openai Python SDK 两种模式、两种指定模型的方式和拒绝路径打 echo 全过（`gateway/compatgw/testdata/transcription_sdk.py`）。
+- **多人互通 第 3 项「App 补齐」**（分支 claude/project-thread-ip8uu2，2026-12-06；用户说先不看界面，直接合）。
+  - 内核：`contract.LiveTranslate`（模型声明能做实时翻译、源 / 目标语种、能否自动识别源语种）和 `contract.Presetter`（driver 报厂商名、密钥环境变量、凭一把密钥就能用的预设）。dashscope、openai、gemini 三家的实时翻译模型都声明了；dashscope 的 `endpoint` 可写 `auto`：先试北京站，密钥被拒再试国际站，记住试通的那边。
+  - App：密钥按厂商各存一把（钥匙串 `<厂商>-api-key`，阿里云沿用旧条目）；「模型」页填 / 换 / 删密钥、列出内核报的模型和语种能力；翻译面板加模型选择（默认自动），语种列可用模型的并集，做不到的置灰写原因。流水线按能力挑模型（`pipeline.Pick`），App 不再认识具体厂商。
+  - 谁在调模型：从会话信息（`SessionInfo.Node / Security`）读，面板显示「本机 · 直连 阿里云百炼」，经别人的节点时醒目提示。
+  - App 开内核接口：127.0.0.1:8080，和 `cmd/vox` 同一套入口、同一个本机令牌，默认打开、只听本机；「接口」页有开关、地址、复制令牌（Go 直接写剪贴板）、本机身份、允许连接的机器名单（存 `$XDG_CONFIG_HOME/vox/app-api.json`，0600）。
+  - 验证：内核 `go vet / go test / CGO_ENABLED=0 go build` 全过；App `wails3 generate bindings`、前端 build、`go vet / go test / go build -tags gtk3,production` 全过；新增单测覆盖地域回退、模型列举与挑选、置灰原因、路线文字、名单存取。**没在真桌面上看过界面，没用真密钥跑过。**
 
 ---
 
@@ -129,7 +135,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
    - 选路：按实测延迟在可用上游里选，带安全等级，用户可设最低等级；选法可替换，不写死。
    - 不做：TURN、多地节点、账号、拿用户自己的密钥代调。
    - 验收：本机多进程联调：A 经常开节点交换信息后点对点连到 B，经 B 调到模型；未经允许 / 凭证不对 / 过期 / 撤销被拒；B 变慢时自动换回直连。
-3. **App 补齐**（做完，在分支 claude/project-thread-ip8uu2 上等用户本机看过界面再合，见「进行中」）
+3. **App 补齐**（已完成，2026-12-06，见「已完成」；界面还没在真桌面上看过）
    - 流水线不再写死阿里云的两个实时翻译模型，改成向内核要「实时翻译」能力；可选厂商来自内核（阿里云 / OpenAI / Gemini 自己的密钥，或经别的机器），能力不同的按能力置灰并说明。
    - 显示这次是哪台机器调的模型、安全等级多少。
    - App 作为节点开接口：默认只听本机，插件和 OBS 字幕页从这里连；设置里可以允许指定的机器连进来（名单 + 机器凭证）。
@@ -142,12 +148,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 ## 进行中
 
-- **多人互通 第 3 项「App 补齐」**（分支 claude/project-thread-ip8uu2，2026-12-06；代码和测试都过了，界面要用户本机看过再合进 main，合并时把这条移到「已完成」）。
-  - 内核：`contract.LiveTranslate`（模型声明能做实时翻译、源 / 目标语种、能否自动识别源语种）和 `contract.Presetter`（driver 报厂商名、密钥环境变量、凭一把密钥就能用的预设）。dashscope、openai、gemini 三家的实时翻译模型都声明了；dashscope 的 `endpoint` 可写 `auto`：先试北京站，密钥被拒再试国际站，记住试通的那边。
-  - App：密钥按厂商各存一把（钥匙串 `<厂商>-api-key`，阿里云沿用旧条目）；「模型」页填 / 换 / 删密钥、列出内核报的模型和语种能力；翻译面板加模型选择（默认自动），语种列可用模型的并集，做不到的置灰写原因。流水线按能力挑模型（`pipeline.Pick`），App 不再认识具体厂商。
-  - 谁在调模型：从会话信息（`SessionInfo.Node / Security`）读，面板显示「本机 · 直连 阿里云百炼」，经别人的节点时醒目提示。
-  - App 开内核接口：127.0.0.1:8080，和 `cmd/vox` 同一套入口、同一个本机令牌，默认打开、只听本机；「接口」页有开关、地址、复制令牌（Go 直接写剪贴板）、本机身份、允许连接的机器名单（存 `$XDG_CONFIG_HOME/vox/app-api.json`，0600）。
-  - 验证：内核 `go vet / go test / CGO_ENABLED=0 go build` 全过；App `wails3 generate bindings`、前端 build、`go vet / go test / go build -tags gtk3,production` 全过；新增单测覆盖地域回退、模型列举与挑选、置灰原因、路线文字、名单存取。**没在真桌面上看过界面，没用真密钥跑过。**
+（暂无）
 
 ---
 
