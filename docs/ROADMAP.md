@@ -31,6 +31,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 | 部署形态 | 就四种：自用（本机）、第三方自部署、官方中继、浏览器客户端连中继（暂缓）。**官方中继和其余几种边界分明**：它在内核之上另外承载账号、额度、免费模型、TURN 兜底等内容，按独立产品看待，不是「内核开个中继开关」。 | 用户 2026-12-06 确认。 |
 | 桌面 App 不开对外接口 | OpenAI 兼容接口只在内核程序 `cmd/vox` 上提供，App 不内置开关；验证靠沙盒和直接调接口自测。 | 用户没有这个使用场景。 |
 | 阿里云实时协议基准 | 以官方 Python SDK `dashscope/dashscope-sdk-python` 源码为准并跟踪提交；当前对照 v2.1.5。 | 官方文档常滞后于 SDK。 |
+| 没有密钥的厂商怎么验证 | 只有阿里云有真密钥。其他厂商的 driver 不靠真调用验证，而是对照厂商自己发布的东西：官方 SDK 发出的请求字节、官方文档里的事件样例；每个 driver 标「真测过 / 仅对照文档」。我们自己的对外接口（兼容层、网关）用官方客户端 SDK 打 echo driver 真测，不需要任何密钥。 | 后续会接很多我们没有 API 的模型。 |
 
 ---
 
@@ -68,12 +69,12 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 
 开发机：Ubuntu 26.04，KDE Plasma 6 Wayland，PipeWire 1.6；Go 1.27.4 在 `~/.local/go`。
 
+- **WebRTC 音频**（已合并）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`；`-tags noopus` / `CGO_ENABLED=0` 时退化成桩）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。发布包动态链接 libopus（`release.yml` 已改）。
 ---
 
 ## 进行中
 
-- **字幕显示体验第一轮**：观看平台和 9 个变体已就绪，**等用户观看打分**（`cd app && ./view.sh`）。
-- **WebRTC 音频**（P3 第 12 项前半，分支 `feat/webrtc-opus` 0c1a374，**待合并**）：网关边界 Opus ⇄ PCM16（cgo 调系统 libopus，`media/opus`）+ 纯 Go 重采样（`media/resample`）；Pion 自带的 NACK / RTCP 报告 / TWCC；ICE 服务器可配置，默认为空、不内置第三方 TURN。真测：16k/24k/44.1k/48k 往返相关系数约 0.997；10% 丢包下开 NACK 帧完整率 100%（关掉约 91%）。合并前提：开发机装 `libopus-dev`（否则默认构建在 pkg-config 失败）。发布包决定动态链接 libopus（桌面 Linux 普遍已有 libopus0），合并后把 `release.yml` 的 `vox` 改成带 cgo 构建。
+- **字幕显示体验第一轮**：观看平台和 9 个变体已就绪，用户观看打分中（`cd app && ./view.sh`）；后续迭代放在单独的对话里做。
 
 ---
 
@@ -102,7 +103,7 @@ Vox v2 是用 Go 写的**模型调用内核**：用一套统一契约对接各�
 11. **Windows 平台**：音频采集、虚拟麦克风、悬浮窗都要另做一套。Discord 语音依赖它。
 
 ### P3 —— 跨机器与中继
-12. **WebRTC 完整化**：cgo 调 libopus（PCM ⇄ Opus）、NACK 等拦截器、STUN/TURN。
+12. ~~WebRTC 完整化~~（已完成；TURN 兜底归到第 13 项的官方中继）。
 13. **机器身份与配对、账号体系、官方中继**（账号管理、免费模型与额度、TURN 兜底）。
 14. **Discord 语音**：复刻 `CalvBot/vencord-voicestreams` 思路（读 Discord 剪辑录制的共享内存，拿到每人独立 PCM + userId），在它的仓库里对接我们的接口。App 支持下载、装载插件。仅 Windows；用未公开接口、违反 ToS，因此只做外部插件，不进官方发行包。
 15. **原生字幕渲染器 + SteamVR 悬浮层**（一起做）：渲染器输出 RGBA，经共享内存交给各出口。
