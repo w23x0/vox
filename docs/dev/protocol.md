@@ -103,6 +103,8 @@ curl -sN localhost:8080/v1/stream -H "Authorization: Bearer $VOX_TOKEN" -d '{"pr
 
 开会话时带上流 ID：`/v1/unary`、`/v1/stream` 请求体里 `"deliver":"<id>"`，`/v1/ws` 加 `&deliver=<id>`。路线只在能代送的候选里选（按 A → 中继 + 出第一个字 + 中继 → 听的人的平均），选了谁、三段多长看 `GET /v1/sessions/{id}`。流不存在 404，路线里没有能代送的候选 422。
 
+字幕流在中继上跨调用留着：一问一答连着调也行，听的人在两次调用之间不掉线。最后一次调用结束 10 分钟后本机断开到那台的链路（中继那边 30 分钟没有新调用也会清掉），听的人随之断开，下次调用时自己重找；换了一台中继调，旧那台上闲着的流马上关掉，听的人去新那台。
+
 ```sh
 id=$(curl -s localhost:8080/v1/captions -H "Authorization: Bearer $VOX_TOKEN" -d '{}' | jq -r .id)
 curl -s localhost:8080/v1/captions/$id/listeners -H "Authorization: Bearer $VOX_TOKEN" -d "{\"machine\":\"<B 的 vox id>\",\"profile\":\"r\"}" | jq -r .invite

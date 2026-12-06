@@ -22,6 +22,7 @@ type relayNode struct {
 	id  *stream.Identity
 	url string // 节点调用入口
 	tok *stream.Token
+	srv *nodegw.Server
 }
 
 func newRelay(t *testing.T, name, echoCfg string, streams bool) *relayNode {
@@ -44,7 +45,7 @@ func newRelay(t *testing.T, name, echoCfg string, streams bool) *relayNode {
 	mux.Handle(vnode.StreamPath, nodegw.StreamHandler(srv))
 	hs := httptest.NewServer(mux)
 	t.Cleanup(hs.Close)
-	return &relayNode{id: id, url: ws(hs.URL) + nodegw.Path}
+	return &relayNode{id: id, url: ws(hs.URL) + nodegw.Path, srv: srv}
 }
 
 // callTok 是这台签给 a 的调用凭证（同一台只签一次：听的人的「只能量」凭证要从 A 手里这张往下分）。

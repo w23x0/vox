@@ -281,7 +281,8 @@ func (m *model) peer(ctx context.Context) (l *streamrtc.Link, reused bool, err e
 // Prepare 连上对方、握手、让对方开好会话。之后的 Run 只搬帧。
 //
 // 带 Deliver 时请对方把输出直接写进发起方的流：给对方签一张绑定它的写流凭证放进请求，对方接下之后
-// 连它的流入口跑所有者链路（验听的人、包密钥、撤销），直到这次调用结束。经常开节点牵线（点对点）的机器
+// 连它的流入口跑所有者链路（验听的人、包密钥、撤销）。链路由 Delivery 留着跨调用用（那台上的流跟着常驻），
+// 这次调用结束只是不再占用它。经常开节点牵线（点对点）的机器
 // 这期不代送：它们是用户自己的机器，没有对听的人开放的流入口。
 func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contract.Prepared, error) {
 	var dreq *vnode.Deliver
@@ -312,14 +313,14 @@ func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contrac
 			call.Close()
 			return nil, fmt.Errorf("%w：对方没接下（不认 deliver 的老版本）", contract.ErrNoDelivery)
 		}
-		sc, err := m.dialStream(ctx)
+		release, err := o.Deliver.Attach(ctx, m.target, func(ctx context.Context) (contract.MsgConn, error) {
+			return m.dialStream(ctx)
+		})
 		if err != nil {
 			call.Close()
 			return nil, fmt.Errorf("node: 连对方的流入口：%w", err)
 		}
-		octx, cancel := context.WithCancel(context.Background())
-		p.stopOwner = cancel
-		go func() { _ = o.Deliver.Owner(octx, sc) }()
+		p.stopOwner = release
 	}
 	return p, nil
 }
@@ -338,7 +339,7 @@ type prepared struct {
 	model     *model
 	call      *vnode.ClientCall
 	spec      contract.Spec
-	stopOwner context.CancelFunc // 代送时断开所有者链路
+	stopOwner func() // 代送时：这次调用不再占用所有者链路（链路本身由 Delivery 留着）
 }
 
 func (p *prepared) Spec() contract.Spec { return p.spec }
@@ -422,7 +423,7 @@ func (m *model) DelegateProbe(holder string, notAfter time.Time) (string, string
 }
 
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {
-	defer p.stopOwner() // 对方先写完字再发 done（见 nodegw），所以调用结束时所有者链路可以断了
+	defer p.stopOwner() // 对方先写完字再发 done（见 nodegw），所以调用结束时可以不再占用所有者链路
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { p.call.Close() }) // 本机取消 → 断开 → 对方取消会话

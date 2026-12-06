@@ -53,8 +53,11 @@ type Server struct {
 	// 流托管在这里（用 NewStreamHost 建，入口见 StreamHandler）。为空时带 deliver 的调用回 no_deliver。
 	// 用户自己的机器（桌面 App）不开：它们是端点，不替人托管流。
 	Streams *stream.Host
+	// DeliverIdle：代送的流多久没有调用往里写字就清掉（断开所有者链路和听的人）；零值 DefaultDeliverIdle。
+	DeliverIdle time.Duration
 
 	mu        sync.Mutex
+	delivered map[string]*deliveredStream
 	calls     map[*activeCall]struct{}
 	listeners map[string]listenerRTT
 }

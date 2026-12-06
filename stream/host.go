@@ -77,6 +77,17 @@ func (h *Host) Streams() int {
 	return len(h.streams)
 }
 
+// Drop 关掉 a 这条流：断开它上面所有的订阅方和发布方（对方收到「流已关闭」）。没有这条流时返回 false。
+// 调模型的中继靠它清掉长时间没人往里写字的流（见 nodegw）。
+func (h *Host) Drop(a Addr) bool {
+	st := h.lookup(a)
+	if st == nil {
+		return false
+	}
+	st.close()
+	return true
+}
+
 func (h *Host) lookup(a Addr) *hosted {
 	h.mu.Lock()
 	defer h.mu.Unlock()

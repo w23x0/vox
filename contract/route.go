@@ -82,15 +82,17 @@ type MsgConn interface {
 }
 
 // Delivery 是「把字直接写进发起方的字幕流」需要的东西，由流的所有者（发起方内核里的 stream.Publication）提供，
-// 见 node.Delivery。调模型的那台拿 Token 往流里写；流托管在那台上，所有者经 Owner 连过去，
+// 见 node.Delivery。调模型的那台拿 Token 往流里写；流托管在那台上，所有者经 Attach 连过去，
 // 负责验听的人的身份、把密钥包给他们、撤销。
 type Delivery struct {
 	Stream string // 流地址
 	Sealed bool
 	// Token 给调模型的那台（机器 ID）签一张绑定它的凭证：能往流里发，加密流还能订阅（好拿密钥）。
 	Token func(node string) (string, error)
-	// Owner 在 conn（连到那台的流入口）上跑所有者链路，直到 ctx 取消或连接断开。
-	Owner func(ctx context.Context, conn MsgConn) error
+	// Attach 让所有者链路连到 node（机器 ID）那台的流入口（dial 连过去），返回这次调用用完时调的 release。
+	// 链路在调用之间留着：那台上的流跟着它常驻，听的人一直连着，撤销照常生效；没人用一段时间后才断开。
+	// 同一条流已经连着那台时不再 dial。
+	Attach func(ctx context.Context, node string, dial func(context.Context) (MsgConn, error)) (release func(), err error)
 	// Listeners 是这条流现在的听众（机器 ID）。非 nil 时选路只算这些人报来的往返：中继记下的是所有
 	// 拿着发起方往下分的「只能量」凭证来量它的机器，其中可能有已撤销的、或别的流的听众。nil = 都算。
 	Listeners []string

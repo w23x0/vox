@@ -297,6 +297,9 @@ func (p *Publication) sendKeyLocked(ctx context.Context, pub, kem []byte, k Key)
 type ForwardOptions struct {
 	// TTL：发给自己的发布凭证的有效期，到期中继会断开链路，调用方重连即可。零值 24 小时。
 	TTL time.Duration
+	// OnReady：中继接受了链路、撤销名单也补发了之后调用一次（可为 nil）。调用方据此确认流在中继上
+	// 有了所有者链路撑着，再放手让别的发布方断开。
+	OnReady func()
 }
 
 // forwardLink 是一条到中继的转发链路。
@@ -376,6 +379,9 @@ func (p *Publication) Forward(ctx context.Context, conn Conn, o ForwardOptions) 
 	}()
 	if e := p.st.revoked.entries(); len(e) > 0 {
 		l.sendRevoke(e)
+	}
+	if o.OnReady != nil {
+		o.OnReady()
 	}
 
 	go l.readLoop()
