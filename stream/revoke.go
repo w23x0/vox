@@ -52,3 +52,14 @@ func (r *Revocations) Len() int {
 	defer r.mu.Unlock()
 	return len(r.m)
 }
+
+// entries 返回名单的快照（转发链路建立时，把已有的撤销一次性告诉中继）。
+func (r *Revocations) entries() map[TokenID]time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[TokenID]time.Time, len(r.m))
+	for id, until := range r.m {
+		out[id] = until
+	}
+	return out
+}

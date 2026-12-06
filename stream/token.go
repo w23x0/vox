@@ -207,6 +207,9 @@ func (t *Token) IDs() []TokenID {
 	return ids
 }
 
+// NotAfter 返回整条链叠加后的过期时间。不验证签名，只给撤销名单决定记多久用。
+func (t *Token) NotAfter() time.Time { return time.Unix(t.effective().notAfter, 0) }
+
 func newBlock(c Caveats, addr *Addr) (block, []byte, error) {
 	if c.Rights&^rightsAll != 0 {
 		return block{}, nil, fmt.Errorf("%w：未知权限位", ErrBadToken)
