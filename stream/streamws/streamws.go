@@ -1,43 +1,15 @@
-// Package streamws 让流协议跑在 WebSocket 上：经中继转发、浏览器订阅都走它。
+// Package streamws 把 WebSocket 连接适配成 stream.Conn，供节点协议使用。
 //
-// 一条 WebSocket 连接就是一条 stream.Conn，每条二进制消息就是一条协议消息。
-// 鉴权全在流协议里（凭证 + 身份证明），这一层不认 cookie、不认 HTTP 头里的令牌。
+// 每条二进制 WebSocket 消息对应一条协议消息；鉴权在节点协议内完成。
 package streamws
 
 import (
 	"context"
-	"net/http"
-	"strings"
 
 	"github.com/coder/websocket"
 
 	"github.com/w23x0/Vox/stream"
 )
-
-// Options 是 Handler 的配置。
-type Options struct {
-	// Origins：允许跨源连接的浏览器来源（如 "https://app.example.org"）。
-	// 默认只放行同源；非浏览器客户端不带 Origin，不受影响。
-	Origins []string
-}
-
-// Handler 返回一个 http.Handler：每个 WebSocket 连接交给 h.Serve。
-func Handler(h *stream.Host, o Options) http.Handler {
-	pats := make([]string, len(o.Origins))
-	for i, s := range o.Origins {
-		pats[i] = strings.TrimRight(s, "/")
-	}
-	opts := &websocket.AcceptOptions{OriginPatterns: pats}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, opts)
-		if err != nil {
-			return
-		}
-		c.SetReadLimit(stream.MaxMessage + 1)
-		// hijack 之后 r.Context() 只在 handler 返回时取消；断开靠读错误发现。
-		_ = h.Serve(r.Context(), Wrap(c))
-	})
-}
 
 // Dial 连上 url（ws:// 或 wss://）。
 func Dial(ctx context.Context, url string) (stream.Conn, error) {
@@ -68,7 +40,7 @@ func (w *conn) Recv(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 		if typ != websocket.MessageBinary {
-			// 协议只用二进制消息；文本消息说明对端不是流协议客户端。
+			// 协议只用二进制消息；文本消息说明对端不是节点协议客户端。
 			w.c.Close(websocket.StatusUnsupportedData, "binary only")
 			return nil, stream.ErrBadRequest
 		}

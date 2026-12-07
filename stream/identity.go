@@ -18,16 +18,10 @@ import (
 const SeedSize = 32
 
 // 派生子密钥用的标签。主种子只用来派生，从不直接当密钥用，
-// 这样签名密钥和收密钥用的 KEM 密钥互不相关，换掉其中一种算法也不影响另一种。
-const (
-	labelSign = "vox identity sign v1"
-	labelKEM  = "vox identity kem v1"
-)
+// 换掉签名算法也不影响主种子格式。
+const labelSign = "vox identity sign v1"
 
-// Identity 是一台机器的身份（ROADMAP「账号与机器身份」的机器那一半，提前在这里做，
-// 因为签凭证要用它）。
-//
-// 只存一个 32 字节主种子，派生出 Ed25519 签名密钥和 X-Wing 收密钥用的密钥（wrap.go）。
+// Identity 是一台机器的身份，用 32 字节主种子派生出 Ed25519 签名密钥。
 // 私钥的存放由调用方决定：App 放系统钥匙串（Seed / IdentityFromSeed），内核和服务器放文件（LoadOrCreateIdentity）。
 type Identity struct {
 	seed [SeedSize]byte

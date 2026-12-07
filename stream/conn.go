@@ -29,6 +29,9 @@ var ErrConnClosed = errors.New("stream: 连接已关闭")
 // ErrTooLarge：消息超过 MaxMessage。
 var ErrTooLarge = errors.New("stream: 消息太大")
 
+// ErrBadRequest：收到了不符合协议的消息（如 WebSocket 文本消息）。
+var ErrBadRequest = errors.New("stream: 请求格式不对")
+
 // Pipe 返回同进程里相连的一对 Conn。同进程订阅也走完整的握手和凭证检查，
 // 和跨机器走的是同一套代码——少一条只在本机才走的路径，就少一处没测到的地方。
 func Pipe() (Conn, Conn) {

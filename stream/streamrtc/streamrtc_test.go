@@ -1,90 +1,67 @@
 package streamrtc
 
 import (
+	"bytes"
 	"context"
-	"errors"
-	"net/http/httptest"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/stream"
 )
 
-var local = Config{Settings: func(se *webrtc.SettingEngine) {
+func loopbackOnly(se *webrtc.SettingEngine) {
 	se.SetIncludeLoopbackCandidate(true)
-	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
-}}
-
-// 两个「内核」点对点直连：bob 用机器身份订阅加密流，所有者把密钥包给他；
-// 然后撤销，bob 被断开且收到的是「已撤销」而不是笼统的连接断开。
-func TestPeerToPeer(t *testing.T) {
-	owner, _ := stream.NewIdentity()
-	bob, _ := stream.NewIdentity()
-	h := stream.NewHost(stream.HostOptions{})
-	defer h.Close()
-	srv := httptest.NewServer(Handler(h, local))
-	defer srv.Close()
-	p, err := h.Publish(owner, stream.PublishOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, _ := p.Issue(stream.Caveats{Rights: stream.RightSubscribe, NotAfter: time.Now().Add(time.Hour), Holder: bob.PublicKey()})
-
-	ctx := context.Background()
-	c, err := Dial(ctx, srv.URL, local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := stream.Subscribe(ctx, c, stream.SubscribeOptions{Token: tok.String(), Identity: bob})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	waitFor(t, func() bool { return p.Members() == 1 })
-	big := make([]byte, 32<<10) // 接近单条消息上限，确认大消息能过 DataChannel
-	for i := range big {
-		big[i] = byte(i)
-	}
-	p.Put(ctx, contract.Frame{Kind: contract.KindText, Codec: "text/plain", Data: []byte("直连")})
-	p.Put(ctx, contract.Frame{Kind: contract.KindImage, Codec: "image/raw", Data: big})
-	for _, want := range []int{4 + 2, len(big)} {
-		select {
-		case f := <-s.C():
-			if len(f.Data) != want {
-				t.Fatalf("收到 %d 字节，想要 %d", len(f.Data), want)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("等帧超时：%v", s.Err())
-		}
-	}
-
-	p.RevokeToken(tok)
-	for range s.C() {
-	}
-	if err := s.Err(); !errors.Is(err, stream.ErrRevoked) {
-		t.Fatalf("撤销后的原因：%v", err)
-	}
-
-	// 握手被拒的原因也要穿过 DataChannel 送到。
-	c2, err := Dial(ctx, srv.URL, local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := stream.Subscribe(ctx, c2, stream.SubscribeOptions{Token: tok.String(), Identity: bob}); !errors.Is(err, stream.ErrRevoked) {
-		t.Fatalf("撤销后重连：%v", err)
-	}
+	se.SetIPFilter(func(ip net.IP) bool { return ip.IsLoopback() })
 }
 
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("等待超时")
+func TestLinkRoundTripAndLargeMessage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cfg := Config{Settings: loopbackOnly}
+	var srvLink *Link
+	cliLink, err := DialLink(ctx, cfg, func(sctx context.Context, offer []byte) ([]byte, error) {
+		var ans []byte
+		var err error
+		srvLink, ans, err = AcceptLink(sctx, cfg, offer, func(c stream.Conn) {
+			defer c.Close()
+			for {
+				msg, err := c.Recv(ctx)
+				if err != nil {
+					return
+				}
+				if err := c.Send(ctx, msg); err != nil {
+					return
+				}
+			}
+		})
+		return ans, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cliLink.Close()
+	defer srvLink.Close()
+
+	c, err := cliLink.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	for _, payload := range [][]byte{[]byte("hello-rtc"), bytes.Repeat([]byte("a"), 32<<10)} {
+		if err := c.Send(ctx, payload); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		got, err := c.Recv(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("回环内容不一致：len %d vs %d", len(got), len(payload))
+		}
 	}
 }

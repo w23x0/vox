@@ -304,106 +304,11 @@ func TestRevocationsPrune(t *testing.T) {
 	}
 }
 
-func TestKeyString(t *testing.T) {
-	k, _ := NewKey(7)
-	back, err := ParseKey(k.String())
-	if err != nil || back != k {
-		t.Fatalf("往返失败：%v", err)
-	}
-}
-
-func TestSealOpen(t *testing.T) {
-	addr := mustAddr(t, mustIdentity(t))
-	k, _ := NewKey(1)
-	s, err := NewSealer(addr, k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := NewOpener(addr, k)
-
-	in := contract.Frame{Kind: contract.KindText, Seq: 1, TS: 1234, Codec: contract.CodecCaption, Data: []byte(`{"text":"你好"}`)}
-	sf, err := s.Seal(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sf.Codec != CodecSealed || bytes.Contains(sf.Data, in.Data) || sf.Kind != in.Kind || sf.Seq != in.Seq || sf.TS != in.TS {
-		t.Fatalf("加密帧不对：%+v", sf)
-	}
-	out, err := o.Open(sf)
-	if err != nil || out.Codec != in.Codec || !bytes.Equal(out.Data, in.Data) || out.TS != in.TS {
-		t.Fatalf("解密不对：%+v %v", out, err)
-	}
-	if _, err := o.Open(sf); !errors.Is(err, ErrReplay) {
-		t.Errorf("重放：%v", err)
-	}
-
-	sf2, _ := s.Seal(contract.Frame{Kind: contract.KindText, Seq: 2, Codec: "text", Data: []byte("x")})
-	for name, mut := range map[string]func(*contract.Frame){
-		"改 Kind": func(f *contract.Frame) { f.Kind = contract.KindAudio },
-		"改 Seq":  func(f *contract.Frame) { f.Seq = 5 },
-		"改 TS":   func(f *contract.Frame) { f.TS = 99 },
-		"改密文":    func(f *contract.Frame) { f.Data = bytes.Clone(f.Data); f.Data[len(f.Data)-1] ^= 1 },
-	} {
-		f := sf2
-		mut(&f)
-		if _, err := NewOpener(addr, k).Open(f); !errors.Is(err, ErrOpen) {
-			t.Errorf("%s 应解密失败：%v", name, err)
-		}
-	}
-	if _, err := NewOpener(mustAddr(t, mustIdentity(t)), k).Open(sf2); !errors.Is(err, ErrOpen) {
-		t.Errorf("挪到别的流应解密失败：%v", err)
-	}
-	if _, err := s.Seal(contract.Frame{Kind: contract.KindText, Seq: 2}); err == nil {
-		t.Error("序号不递增应拒绝加密（防 nonce 重复）")
-	}
-	if _, err := s.Seal(contract.Frame{Kind: contract.KindText}); !errors.Is(err, ErrUnnumbered) {
-		t.Error("未编号帧应拒绝加密")
-	}
-	// 跳号（丢帧）不算错。
-	sf9, _ := s.Seal(contract.Frame{Kind: contract.KindText, Seq: 9, Codec: "text"})
-	if _, err := o.Open(sf9); err != nil {
-		t.Errorf("跳号应能解开：%v", err)
-	}
-}
-
-func TestSealRekeyAndRestart(t *testing.T) {
-	addr := mustAddr(t, mustIdentity(t))
-	k1, _ := NewKey(1)
-	s, _ := NewSealer(addr, k1)
-	kept := NewOpener(addr, k1)    // 留下来的订阅方
-	revoked := NewOpener(addr, k1) // 被撤销的订阅方
-
-	f1, _ := s.Seal(contract.Frame{Kind: contract.KindText, Seq: 1, Codec: "text", Data: []byte("a")})
-	if _, err := revoked.Open(f1); err != nil {
-		t.Fatal(err)
-	}
-	k2, _ := k1.Next()
-	if err := s.Rekey(k2); err != nil {
-		t.Fatal(err)
-	}
-	kept.AddKey(k2)
-	f2, _ := s.Seal(contract.Frame{Kind: contract.KindText, Seq: 1, Codec: "text", Data: []byte("b")})
-	if out, err := kept.Open(f2); err != nil || string(out.Data) != "b" {
-		t.Errorf("新纪元：%v", err)
-	}
-	if _, err := revoked.Open(f2); !errors.Is(err, ErrUnknownEpoch) {
-		t.Errorf("被撤销的人解不开新纪元：%v", err)
-	}
-	// 在途的旧纪元帧还能解，丢掉旧密钥后就不能了。
-	f1b := f1
-	f1b.Seq = 1
-	kept.DropKeysBefore(2)
-	if _, err := kept.Open(f1b); !errors.Is(err, ErrUnknownEpoch) {
-		t.Errorf("丢掉旧密钥后：%v", err)
-	}
-
-	// 发布方重启（同一把密钥、序号从 1 重来）：换了盐，不会和之前的帧撞 nonce，订阅方照常解开。
-	s2, _ := NewSealer(addr, k2)
-	r, _ := s2.Seal(contract.Frame{Kind: contract.KindText, Seq: 1, Codec: "text", Data: []byte("c")})
-	if bytes.Equal(r.Data[5:13], f2.Data[5:13]) {
-		t.Fatal("重启后盐应该不同")
-	}
-	if out, err := kept.Open(r); err != nil || string(out.Data) != "c" {
-		t.Errorf("重启后的发布方：%v", err)
+func TestFrameRoundTrip(t *testing.T) {
+	in := contract.Frame{Kind: contract.KindText, Seq: 7, TS: 123456, Codec: contract.CodecCaption, Data: []byte(`{"text":"你好"}`)}
+	raw := AppendFrame(nil, in)
+	out, err := DecodeFrame(raw)
+	if err != nil || out.Kind != in.Kind || out.Seq != in.Seq || out.TS != in.TS || out.Codec != in.Codec || !bytes.Equal(out.Data, in.Data) {
+		t.Fatalf("帧编解码往返失败：%v %+v", err, out)
 	}
 }
