@@ -19,9 +19,12 @@ queue/              单个接收方的有界帧队列：Reliable（满则阻塞�
 hub/                一对多分发：一个来源 → N 个订阅者，各自队列与策略，按 Kind 过滤
 engine/             租户与会话生命周期：context 级联取消、超时、会话上限、用量/延迟钩子
 drivers/echo/       回环 driver，冒烟验证整条链路用
-drivers/dashscope/  阿里云百炼：OpenAI 兼容文本（Unary + SSE），以及实时音视频翻译（livetranslate，WebSocket Duplex）
+drivers/dashscope/  阿里云百炼：OpenAI 兼容文本（Unary + SSE）、实时音视频翻译（livetranslate）、语音识别（ASR，未真测）
 drivers/openai/     OpenAI：Chat、Realtime、Realtime Translation（仅对照文档 / SDK，未真测）
 drivers/gemini/     Gemini Live：实时对话与翻译（仅对照文档 / SDK，未真测）
+drivers/node/       远端 Vox 节点上游（把另一台机器上的模型当候选上游）
+stream/             机器身份（Ed25519）、能力式凭证、撤销名单、Conn 抽象（streamws / streamrtc）
+node/               节点间模型调用协议与信令牵线
 catalog/            模型目录：上下文、模态、价格（models.dev + LiteLLM 快照 + 补充表）
 gateway/            网关共用的线上格式（JSON 帧、二进制帧头）、协议版本号、鉴权与租户解析
 gateway/httpgw/     HTTP：控制面 + /v1/unary + /v1/stream（SSE）
@@ -39,6 +42,7 @@ app/                桌面 App（独立 Go 模块，内核以库的形式进程�
 app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
 app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
 app/nodeentry/      节点入口：让名单里的机器凭本机签的凭证连进来借模型（单独端口，默认关）
+app/borrow/         借用列表：添加和管理别的机器借给本机的模型
 app/captionfeed/    字幕快照格式 v1（jsonl 录制），各显示出口共用的输入
 app/captionstyle/   通用字幕样式数据（扁平 JSON，字段对齐 ASS / Google Cast / CEA-708 / WebVTT），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用
@@ -107,17 +111,13 @@ API Key：界面里填写后存进系统钥匙串（Secret Service，KDE 上是 
 
 两条流水线：
 
-- **听进来**：选一个正在出声的程序（比如浏览器），只抓它自己的声音，译音播到系统默认输出设备，字幕显示在窗口里。
-- **说出去**：麦克风 → 译音输出到「Vox 虚拟麦克风」。第一次开始时会建好这个设备，App 退出时删除；
-  在 Discord 等软件里把输入设备选成它即可。
+- **听懂别人**：选一个正在出声的程序（比如浏览器、游戏），只抓它自己的声音，译音播到系统默认输出设备，字幕显示在窗口与悬浮字幕里。
+- **让别人听懂我**：麦克风 → 译音输出到「Vox 虚拟麦克风」（并在开启时发往 VRChat 聊天框）。第一次开始时会建好这个设备，App 退出时删除；在 Discord 等软件里把输入设备选成它即可。
 
 **悬浮字幕**：把字幕叠在所有窗口（包括全屏视频、游戏）上面，鼠标点穿、不抢焦点。
 只支持带 wlr-layer-shell 协议的 Wayland 桌面（KDE Plasma、Sway、Hyprland、labwc 等），基于 gtk-layer-shell；
 GNOME 和 X11 会话不支持，界面里开关会置灰并写明原因。
-外观由一份通用样式数据（`app/captionstyle`，JSON）决定，主窗口「悬浮字幕」页里逐项可调，实时生效。
-
-源语言选「自动识别」用 `qwen3.8-livetranslate-flash-realtime`；指定源语言时只能用 `qwen3.5-livetranslate-flash-realtime`
-（3.8 不支持指定源语种）。
+外观与显示预设由通用样式数据（`app/captionstyle`，JSON）决定，在「设置 → 悬浮字幕」里可调，实时生效。
 
 不开界面排查（同一套流水线代码）：
 

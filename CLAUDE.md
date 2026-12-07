@@ -1,25 +1,25 @@
 # Vox 开发约定
 
-Vox v2 是用 Go 写的模型调用内核，加一个 Linux 桌面 App（`app/`，Wails v3 + React）。开工前先读：
+Vox v2 是用 Go 写的模型调用内核，加一个 Linux 桌面实时翻译 App（`app/`，Wails v3 + React）。开工前先读：
 
-1. `docs/ROADMAP.md`：「已拍板的决定」是约束，「下一期主阶段：多人互通」是当前要做的工作项。
-2. `docs/SCENARIOS.md`：使用场景和语音路线，以及按两个方向看各应用怎么接。
+1. `docs/ROADMAP.md`：当前目标、已定边界、现状（诚实区分真测与未真测）与暂不做清单。
+2. `docs/SCENARIOS.md`：实际使用场景与语音路线。
 3. `docs/dev/`：开发者文档（快速开始、鉴权、兼容接口、协议、driver）。
 
 ## 目录
 
 | 目录 | 内容 |
 |---|---|
-| `contract` | 帧、Kind、Call、Usage、TurnEnd 等契约类型 |
-| `engine` | 会话生命周期、钩子、计费 |
-| `hub` / `queue` | 一对多扇出、订阅者队列 |
-| `drivers/*` | dashscope（阿里云，唯一真测过的；语音识别部分未真测）、openai、gemini（仅对照官方 SDK / 文档）、echo、node（远端 Vox 节点当上游） |
-| `gateway/*` | HTTP / WS / WebRTC 自家协议（试验，0.x），`compatgw` 兼容 OpenAI / Anthropic 格式（承诺稳定），`nodegw` 节点入口与牵线，`entry` 本机入口组装（cmd/vox 和 App 共用） |
-| `stream` / `node` | 机器身份、凭证、帧加密与流；节点间调用协议和牵线 |
-| `catalog` | 模型目录与价格 |
-| `media` | Opus（cgo 调 libopus）、重采样 |
+| `contract` | 帧、Kind、Call、Usage、TurnEnd、Route 等契约类型（零外部依赖） |
+| `engine` | 租户、会话生命周期、选路、计费钩子 |
+| `hub` / `queue` | 一对多扇出、有界帧队列 |
+| `drivers/*` | `dashscope`（阿里云；ASR 部分未真测）、`openai`、`gemini`（均仅对照 SDK/文档，未真测）、`echo`、`node`（远端 Vox 节点当上游） |
+| `gateway/*` | `compatgw`（OpenAI / Anthropic 兼容接口，承诺稳定）、`httpgw`/`wsgw`/`rtcgw`（自家协议 0.x，试验）、`nodegw`（节点入口与牵线）、`entry`（本机入口组装，cmd/vox 和 App 共用） |
+| `stream` / `node` | 机器身份、能力凭证、撤销名单、Conn 传输封装（WS/WebRTC）；节点间调用协议与信令牵线 |
+| `catalog` | 模型目录与价格快照 |
+| `media` | Opus（cgo 调 libopus）、纯 Go 重采样 |
 | `cmd/vox` | 内核命令行；`cmd/voxprobe` 调试客户端 |
-| `app` | 桌面 App（独立 go.mod），`app/frontend/src/caption` 是与 Wails 解耦的字幕显示引擎 |
+| `app` | 桌面 App（独立 `go.mod`），`app/frontend/src/caption` 为与 Wails 解耦的字幕显示引擎 |
 
 ## 构建与测试
 
@@ -41,14 +41,13 @@ cd app && wails3 generate bindings -ts -i -f '-tags gtk3'
 go vet -tags gtk3 ./... && go test -tags gtk3 ./... && go build -tags gtk3,production .
 ```
 
-## 约定
+## 工程约束
 
-- **验证要和改动相称**：编译 + 单测 + 本机多进程联调就够。不搭重型沙盒，做不了的验证（没有密钥、没有 Windows）在说明里写清楚没测，不要用假的上游 mock 冒充真测。
-- **没有厂商密钥**：新 driver 对照厂商官方 SDK 实际发出的请求和官方文档样例来验证，样例注明出处，代码里标「仅对照文档 / SDK，未真测」。
-- **不要硬对齐外部标准**：外部格式当查漏清单，不当对齐目标。兼容接口是例外（它的目的就是兼容）。
+- **先跑通真机闭环，再做优化扩张**：核心路径没在真机 / 真模型 / 真桌面验证前，不为低概率或极低收益的边缘场景叠加多层协议（例如多跳委托、动态续期、复杂分布式选路）。
+- **诚实区分验证层级**：`echo` + loopback 单测只证明代码逻辑自洽，不等于真机 / 真模型 / 跨网络可用。未真测项必须直白标明，不包装成「已全量跑通」。
+- **文档保持精简**：`docs/ROADMAP.md` 只记录当前有效约束、清晰目标和真实缺口，不堆砌历史辩论过程和冗长自我辩解。
+- **没有厂商密钥时**：driver 对照官方 SDK 实际字节和文档样例验证，代码里明确标注「仅对照文档 / SDK，未真测」。
 - **不支持的参数和事件明确报错**，不要悄悄忽略。
-- **密钥**：不提交任何密钥。本地开发的密钥放 `.env`（已 gitignore）或系统钥匙串，代码只从环境变量 / 钥匙串读取。
-- **提交**：只 add 具体文件，不要 `git add -A` / `git commit -a`。提交信息用中文，写清楚做了什么、为什么。
-- **文档和注释用中文**，简洁，讲「为什么」。
-- **完成一项就更新 `docs/ROADMAP.md`**（「已完成」「已知问题」），未测到的地方写进「已知问题」。
+- **密钥**：不提交任何密钥；从系统钥匙串或本地 `.env` 读取。
+- **提交**：只 add 具体文件，不用 `git add -A` / `git commit -a`。提交信息用中文，简明说明做了什么、为什么。
 - v1（分支 `legacy/v1-rust`）已归档，不参考它的代码和设计。
