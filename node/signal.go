@@ -90,7 +90,7 @@ func (r *Rendezvous) register(ctx context.Context, sc *ServerConn) error {
 	id := sc.Caller().ID
 	reg := &registration{sc: sc, done: make(chan struct{})}
 	// 凭证到期就断开，被调方得拿新凭证重新挂。
-	ctx, cancel := context.WithDeadline(ctx, sc.Expires())
+	ctx, cancel := context.WithDeadline(ctx, sc.Caller().Grant.NotAfter.Add(stream.DefaultSkew))
 	defer cancel()
 	if err := sc.Welcome(ctx, Welcome{}); err != nil {
 		sc.Close()

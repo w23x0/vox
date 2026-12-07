@@ -49,24 +49,9 @@ type Server struct {
 	// Admit 在握手通过、开会话之前调用，可以做限流、按调用方限并发、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的调用会再调一次。
 	Admit func(node.Caller, node.Request) error
-	// Inbox 收别的机器推给本机的字（「A 说的话到 B 看到的字」里本机是 B）。nil 表示本机不收字，推字一律拒绝。
-	// 放行照样走 Admit：Caller.Origin 是字是谁的，Request.Op 是 node.OpDeliver。
-	Inbox Inbox
-	// RTC 是本机替 A 推字、收字方在路由器后面时，经常开节点牵线连它用的 WebRTC 配置（ICE 服务器）。
-	RTC streamrtc.Config
-	// PeerIdle 是那些点对点链路闲置多久关掉；0 用 PeerIdle 常量。
-	PeerIdle time.Duration
-	// Limiter 限每台调用方的连接数、替它连收字方的个数和速度（见 limit.go）。nil 不限；cmd/vox 和 App 用 DefaultLimits。
-	Limiter *Limiter
-	// Skew 是验凭证时允许的时钟偏差，到期断开按同一个值；0 用 stream.DefaultSkew。
-	Skew time.Duration
 
-	mu     sync.Mutex
-	calls  map[*activeCall]struct{}
-	locals map[*localPusher]struct{} // 本机替人调、收字方就是本机的推字，Recheck 一并检查
-
-	peersMu sync.Mutex
-	peers   map[string]*node.Peer // 「收字方 ID + 牵线入口」→ 点对点链路
+	mu    sync.Mutex
+	calls map[*activeCall]struct{}
 }
 
 // activeCall 是一条进行中的调用（含能力查询），Recheck 据此断开已不再允许的。
@@ -125,20 +110,6 @@ func (s *Server) Recheck() int {
 			n++
 		}
 	}
-	// 本机是收字方、字由本机替 A 调出来（X = B）：不走推字连接，每推一帧会自己查，但没字可推时要靠这里，
-	// 名单里关掉 A 的「可以给我送字」、委托到期都立刻断，内核报成「没送到」回给 A。
-	s.mu.Lock()
-	locals := make([]*localPusher, 0, len(s.locals))
-	for p := range s.locals {
-		locals = append(locals, p)
-	}
-	s.mu.Unlock()
-	for _, p := range locals {
-		if err := p.r.check(); err != nil {
-			p.cut(err)
-			n++
-		}
-	}
 	return n
 }
 
@@ -171,33 +142,27 @@ func (s *Server) Active() []ActiveCall {
 
 // Serve 处理一条连接（一次调用或一次能力查询），返回时连接已关闭。
 func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
-	sc, err := node.Accept(ctx, conn, node.AcceptOptions{Identity: s.Identity, Revoked: s.Revoked, Skew: s.Skew})
+	sc, err := node.Accept(ctx, conn, node.AcceptOptions{Identity: s.Identity, Revoked: s.Revoked})
 	if err != nil {
 		return err
 	}
 	req, caller := sc.Request(), sc.Caller()
-	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList && req.Op != node.OpPing && req.Op != node.OpDeliver {
+	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList {
 		// 牵线归常开节点（node.Rendezvous），调用入口不接。
 		sc.Reject(fmt.Errorf("%w：这里只接调用，不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
 	}
-	if req.Op == node.OpDeliver && s.Inbox == nil {
-		sc.Reject(fmt.Errorf("%w：本机不收别的机器推来的字", node.ErrDenied))
-		return node.ErrDenied
-	}
-	var ten *engine.Tenant
-	if req.Op != node.OpDeliver {
-		if ten, err = s.tenant(); err != nil {
-			sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
-			return err
-		}
+	ten, err := s.tenant()
+	if err != nil {
+		sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
+		return err
 	}
 
 	// 凭证到期就断开：会话 ctx 的期限跟着凭证走（长连接的实时翻译不会因为开始时有效就一直用下去）。
 	// 加上和验证时一样的时钟偏差容忍，否则「刚过期、还在容忍范围内」的凭证会握手成功、会话却立刻被掐掉。
 	pctx, cut := context.WithCancelCause(ctx)
 	defer cut(nil)
-	cctx, cancel := context.WithDeadline(pctx, sc.Expires())
+	cctx, cancel := context.WithDeadline(pctx, caller.Grant.NotAfter.Add(stream.DefaultSkew))
 	defer cancel()
 	live := &activeCall{caller: caller, req: req, cut: cut}
 	s.track(live)
@@ -207,45 +172,14 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		sc.Reject(err)
 		return err
 	}
-	// 限频、限连接数：按出示凭证的那台算（中继替 A 推字时算中继，A 让本机替它去连收字方时算 A）。
-	release, err := s.Limiter.begin(caller.ID, s.outbound(req))
-	if err != nil {
-		sc.Reject(err)
-		return err
-	}
-	handedOff := false // 调用开始推字之后，连接数等推字也结束再还
-	defer func() {
-		if !handedOff {
-			release()
-		}
-	}()
-	if req.Op == node.OpPing {
-		// 量往返不碰租户里的任何东西，Welcome 之后只回 pong。凭证和 Admit 照样过了上面那关。
-		// 带了收字方时先量本机到它们的往返，放在 welcome 里（发起方按整段延迟选由谁调）。
-		w := node.Welcome{Down: s.measureDown(cctx, caller, req.Deliver)}
-		if err := sc.Welcome(cctx, w); err != nil {
-			sc.Close()
-			return err
-		}
-		return sc.ServePing(cctx)
-	}
-	if req.Op == node.OpDeliver {
-		return s.serveDeliver(cctx, ctx, sc, caller)
-	}
 	if req.Op == node.OpDescribe {
 		return s.describe(cctx, sc, ten, req)
 	}
 	if req.Op == node.OpList {
 		return s.list(cctx, sc, ten, caller)
 	}
-	recv, err := s.receivers(caller, req.Deliver)
-	if err != nil {
-		sc.Reject(err)
-		return err
-	}
 	sess, err := ten.Open(cctx, engine.OpenOptions{
 		Profile: req.Profile, Mode: req.Mode, Params: req.Params, Thread: req.Thread, Caller: caller.ID, Lent: true,
-		Deliver: recv,
 	})
 	if err != nil {
 		sc.Reject(wireErr(err))
@@ -254,15 +188,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	audio := sess.Subscribe(queue.Realtime, audioBuf, contract.KindAudio)
 	other := sess.Subscribe(queue.Reliable, otherBuf, contract.KindText, contract.KindImage, contract.KindControl)
 	info := sess.Info()
-	// 这次调用当前的收字方：说话中途换（deliver，整组替换，验不过的那一个报「没送到」、不断开调用）
-	// 和续期（redeliver，按当前这组验）都按它来。开始时没带收字方的调用也认，中途可以加。
-	cr := &callRecv{s: s, caller: caller, cur: recv}
-	sc.OnDeliver = func(ds []contract.Delegation) { _ = sess.SetDeliver(cr.update(ds)) }
-	sc.OnRedeliver(func(ds []contract.Delegation) { s.redeliver(caller, cr.current(), ds) })
-	w := node.Welcome{
-		Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security},
-		Delivering: len(recv) > 0, Renews: true, Updates: true,
-	}
+	w := node.Welcome{Session: info.ID, Route: contract.Route{Node: info.Node, Security: info.Security}}
 	if spec, ok := sess.Spec(); ok {
 		w.Spec = &spec
 	}
@@ -280,13 +206,6 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	sess.Start()
-	handedOff = true
-	go func() {
-		<-sess.Done()
-		<-sess.PushDone() // 会话结束后推字还会收个尾（engine.pushGrace），收完才算不再替它连着收字方
-		release()
-		cr.release()
-	}()
 
 	go func() {
 		for {
@@ -308,7 +227,6 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}()
 
 	ac, oc := audio.C(), other.C()
-	timed := !sc.WantsTiming()
 	for ac != nil || oc != nil {
 		var f contract.Frame
 		var ok bool
@@ -333,16 +251,6 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 			sess.Cancel()
 			break
 		}
-		// 第一个字转出去之后报一次本机量到的「收到第一帧输入 → 出第一个字」，调用方据此拆出网络那一段。
-		if !timed && f.Kind == contract.KindText {
-			if d, ok := sess.FirstText(); ok {
-				timed = true
-				if err := sc.SendTiming(ioctx, node.Timing{FirstTextUS: max(d.Microseconds(), 1)}); err != nil {
-					sess.Cancel()
-					break
-				}
-			}
-		}
 	}
 	<-sess.Done()
 	var up *contract.Usage
@@ -352,15 +260,6 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	err = sess.Err()
 	if cause := context.Cause(pctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		err = cause // 被 Recheck 断开：告诉对方是撤销还是被拒，而不是笼统的「取消」
-	}
-	// 每个收字方最后送到没有，随 done 报给发起方。推字在会话结束后还要收尾（等收字方确认），等一会儿；
-	// 等不到的照当时的情况报（多半还是「在送」，发起方据此知道没等到确认）。
-	if len(sess.Deliveries()) > 0 {
-		select {
-		case <-sess.PushDone():
-		case <-time.After(pushDoneWait):
-		}
-		sc.SetDeliveries(deliveryList(sess.Deliveries()))
 	}
 	sc.Done(err, up)
 	return nil
@@ -372,7 +271,7 @@ func (s *Server) describe(ctx context.Context, sc *node.ServerConn, ten *engine.
 		if p.Name != req.Profile {
 			continue
 		}
-		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: lentRoute, Latency: latencyOf(ten, p.Name)})
+		return sc.Welcome(ctx, node.Welcome{Spec: p.Spec, Route: lentRoute})
 	}
 	sc.Reject(node.ErrUnknownProfile)
 	return node.ErrUnknownProfile
@@ -389,18 +288,9 @@ func (s *Server) list(ctx context.Context, sc *node.ServerConn, ten *engine.Tena
 		if c.Grant != nil && !c.Grant.AllowsScope(p.Name) {
 			continue
 		}
-		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: lentRoute, Latency: latencyOf(ten, p.Name)})
+		out = append(out, node.Profile{Name: p.Name, Spec: p.Spec, Route: lentRoute})
 	}
 	return sc.Welcome(ctx, node.Welcome{Profiles: out})
-}
-
-// latencyOf 是本机自己调这个 profile 出第一个字的表现（没调过为 nil），见 engine.Tenant.ModelLatency。
-func latencyOf(t *engine.Tenant, name string) *node.Latency {
-	d, n := t.ModelLatency(name)
-	if n == 0 {
-		return nil
-	}
-	return &node.Latency{FirstTextMS: max(d.Milliseconds(), 1), Samples: n}
 }
 
 // wireErr 把开会话的错误换成节点协议认识的错误值（对方据此判断要不要换路）。

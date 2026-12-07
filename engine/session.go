@@ -33,37 +33,20 @@ type OpenOptions struct {
 	// Lent：这次是替别的机器调（节点入口填）。只用本机自己的模型，不再经任何机器转：
 	// 路由只由发起的那台选，见 Tenant.Lendable。
 	Lent bool
-	// Deliver 是这次调用的字还要推给的收字方（「A 说的话到 B 看到的字」）。带了它，选路按整段延迟
-	// （发起方 → 调的那台 → 出第一个字 → 收字方）在本机、中继、收字方自己之间挑；挑中本机时会话自己推，
-	// 挑中别的机器时把委托交给它、由它推。字照样回给本机的订阅者。
-	Deliver []contract.Receiver
-
-	rset *remoteSet // Open 填：别的机器调时交给它的那组收字方，中途换过跟着变，续期按它重新分委托
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。
 //
 // 先 Subscribe 再 Start，是为了保证订阅者不会错过模型的第一帧输出。
 type Session struct {
-	t     *Tenant
-	info  SessionInfo
-	model contract.Model
-	spec  *contract.Spec
-	prep  contract.Prepared // 准备好的模型（远端节点的会话等）；会话结束时关闭
-	stat  string            // 记延迟统计用的 profile 名（路线时是候选）
-	first string            // 第一跳的机器（委托交给它，见 deliver.go）；空 = 本机调、本机推字
-
-	// 收字方和送字情况（见 deliver.go），pushMu 保护。
-	pushMu     sync.Mutex
-	recv       []contract.Receiver          // 现在的收字方（OpenOptions.Deliver，SetDeliver 换）
-	rset       *remoteSet                   // 别的机器调时它手上的那组（续期用）
-	runs       map[string]*pushRun          // 本机推字：每个收字方正在跑的那一路
-	deliv      map[string]contract.Delivery // 每个收字方现在的情况
-	pushClosed bool                         // 会话已结束，不再开新的一路
-	pushWG     sync.WaitGroup
-	pushEnd    chan struct{} // 会话结束、本机推字全部收尾后关闭，见 PushDone
-	param      json.RawMessage
-	thread     string
+	t      *Tenant
+	info   SessionInfo
+	model  contract.Model
+	spec   *contract.Spec
+	prep   contract.Prepared // 准备好的模型（远端节点的会话等）；会话结束时关闭
+	stat   string            // 记延迟统计用的 profile 名（路线时是候选）
+	param  json.RawMessage
+	thread string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -82,7 +65,6 @@ type Session struct {
 	outSeq   [contract.KindControl + 1]atomic.Uint64 // 输出序号，按 Kind 各自计数
 	firstOut atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
 	firstIn  atomic.Int64                            // 第一帧输入相对 Started 的时间（纳秒），0 = 还没有
-	firstTxt atomic.Int64                            // 第一个文本帧输出相对 Started 的时间（纳秒），0 = 还没有
 	framesIn atomic.Uint64
 	framesOu atomic.Uint64
 
@@ -117,7 +99,6 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 
 	// 选路、准备在会话登记之前：准备可能要连远端，失败了直接换候选或报错，
 	// 不让一个半成品会话出现在会话表和钩子里。
-	o.rset = &remoteSet{recv: o.Deliver}
 	used, bm, prep, _, err := t.pick(ctx, o.Profile, o)
 	if err != nil {
 		return nil, err
@@ -130,16 +111,6 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 		}
 	}
 	route := t.routeOf(bm.model, prep)
-	var first string // 本机调时本机推；别的机器调时委托已在准备时交给它
-	if sp := specOf(bm.model); sp != nil {
-		first = sp.Node
-	}
-	var legs *Legs
-	if len(o.Deliver) > 0 {
-		if l, ok := t.legsFor(Candidate{Profile: used, Node: first, CandidateStats: t.stats.get(used)}, o.Deliver); ok {
-			legs = &l
-		}
-	}
 	var via, upstream string
 	if used != o.Profile {
 		via = used
@@ -158,22 +129,17 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	stopGraft := context.AfterFunc(t.ctx, cancelBase)
 
 	s := &Session{
-		t:       t,
-		model:   model,
-		spec:    spec,
-		prep:    prep,
-		stat:    used,
-		first:   first,
-		recv:    o.Deliver,
-		rset:    o.rset,
-		pushEnd: make(chan struct{}),
-		param:   o.Params,
-		thread:  o.Thread,
+		t:      t,
+		model:  model,
+		spec:   spec,
+		prep:   prep,
+		stat:   used,
+		param:  o.Params,
+		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
 			Caller: o.Caller, Via: via, Node: route.Node, Security: route.Security,
-			Deliver: receiverIDs(o.Deliver), Legs: legs,
 		},
 		ctx: sctx,
 		cancel: func() {
@@ -203,7 +169,6 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	t.sessions[s.info.ID] = s
 	t.e.sessions.Add(1)
 	t.mu.Unlock()
-	go s.waitPush()
 
 	// 兜底：如果调用方拿到会话后既没 Start 也没 Cancel 就走了，ctx 取消时这里负责回收，
 	// 保证会话不会永远挂在租户表里。
@@ -291,7 +256,6 @@ func (s *Session) Start() {
 	}
 	in := make(chan contract.Frame)
 	go s.pump(in)
-	s.startDeliver()
 	go func() {
 		err := s.model.Run(s.ctx, contract.Call{
 			Mode:   s.info.Mode,
@@ -390,9 +354,6 @@ func (s *Session) finish(err error) {
 // 从 Started 算会把调用方迟迟不说话的时间也算进来。准备（连远端）的时间不算——Duplex 里
 // 调用方是在 Open 返回之后才开始说话的，准备时间不落在它感受到的延迟上。
 // 没出一帧就出错算这条路失败；被调用方取消、或没输入就结束的不算数。
-//
-// 另记「调模型的那台出第一个字」（CandidateStats.Model）：本机调的就是本机量到的；经别的机器调的
-// 用那台自己报的（contract.Timed），不含两台之间的网络。对方不报（老版本）就不记这一项。
 func (s *Session) record(err error) {
 	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstOut.Load())
 	now := time.Now()
@@ -404,33 +365,6 @@ func (s *Session) record(err error) {
 	case out == 0 && err != nil && !errors.Is(err, context.Canceled):
 		s.t.stats.fail(s.stat, now)
 	}
-	if d, ok := s.modelFirstText(); ok {
-		s.t.stats.sampleModel(s.stat, d)
-	}
-}
-
-// modelFirstText 是「真正调模型的那台：收到第一帧输入 → 出第一个字」。
-func (s *Session) modelFirstText() (time.Duration, bool) {
-	if s.info.Node != "" {
-		if t, ok := s.prep.(contract.Timed); ok {
-			return t.FirstText()
-		}
-		return 0, false
-	}
-	return s.FirstText()
-}
-
-// FirstText 是本机这个会话「第一帧输入 → 第一个文本帧输出」；还没出字时 ok 为 false。
-// 经别的机器调时它包含两台之间的网络（那台自己量的见 contract.Timed）。
-func (s *Session) FirstText() (time.Duration, bool) {
-	in, txt := time.Duration(s.firstIn.Load()), time.Duration(s.firstTxt.Load())
-	switch {
-	case txt > 0 && in > 0 && txt >= in:
-		return txt - in, true
-	case txt > 0 && in == 0:
-		return txt, true
-	}
-	return 0, false
 }
 
 // output 是交给模型的 Sink：统一编号、补时间戳、记首帧延迟，然后交给 hub 扇出。
@@ -439,18 +373,10 @@ type output Session
 
 func (o *output) Put(ctx context.Context, f contract.Frame) error {
 	s := (*Session)(o)
-	if d, ok := contract.ParseDelivery(f); ok {
-		// 调模型的那台报回来的送字情况（见 deliver.go）：记下、照样发给订阅者，但它不是模型输出，不算首帧。
-		s.noteRemote(d)
-		return s.out.Put(ctx, s.stamp(f))
-	}
 	f = s.stamp(f)
 	elapsed := time.Since(s.info.Started)
 	if s.firstOut.CompareAndSwap(0, int64(elapsed)) {
 		s.t.e.hooks.FirstOutput(s.info, elapsed)
-	}
-	if f.Kind == contract.KindText {
-		s.firstTxt.CompareAndSwap(0, int64(elapsed))
 	}
 	s.framesOu.Add(1)
 	return s.out.Put(ctx, f)

@@ -331,9 +331,6 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 	if err := s.sys.Status(); err != nil {
 		return errNoAudio(err)
 	}
-	if cfg.Kind == pipeline.Speak {
-		cfg.Deliver = s.receiversLocked()
-	}
 	p, err := pipeline.Start(s.sys, s.tenant, cfg, pipeline.Callbacks{
 		Status: func(st pipeline.Status) { s.app.Event.Emit(eventStatus, st) },
 		Caption: func(c pipeline.Caption) {

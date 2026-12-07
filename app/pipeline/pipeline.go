@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
@@ -28,8 +27,6 @@ type Kind string
 const (
 	Listen Kind = "listen"
 	Speak  Kind = "speak"
-	// Remote 不是本机的流水线：别的机器推给本机的字（本机是收字方 B），字幕带 From / Peer。
-	Remote Kind = "remote"
 )
 
 // Config 是一条流水线的设置。
@@ -44,9 +41,6 @@ type Config struct {
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
-	// Deliver 是 Speak 的字还要送到的机器（「经别的电脑」里勾了「把我说的话送过去」的）。由谁调模型、
-	// 怎么送到由内核按整段延迟定（engine.OpenOptions.Deliver），App 只管列出来。
-	Deliver []contract.Receiver `json:"-"`
 }
 
 // 状态值。
@@ -65,16 +59,6 @@ type Status struct {
 	Detail string `json:"detail,omitempty"`
 	// Route 是这条流水线由哪台机器、经哪条路调哪个模型；选定模型后就有。
 	Route *Route `json:"route,omitempty"`
-	// Deliver 是 Speak 的字送到的每台机器各自送到没有（不论由谁调模型，结果都报回本机）；没有收字方时为空。
-	Deliver []Delivery `json:"deliver,omitempty"`
-}
-
-// Delivery 是一台收字方的送字情况。
-type Delivery struct {
-	Node  string                 `json:"node"`
-	Name  string                 `json:"name"` // 名单里起的名字，没起过时是身份前几位
-	State contract.DeliveryState `json:"state"`
-	Error string                 `json:"error,omitempty"`
 }
 
 // Route 告诉用户模型是谁在调，来自内核会话信息（engine.SessionInfo 的 Node / Security）。
@@ -115,9 +99,6 @@ func routeOf(info engine.SessionInfo, m Model, name func(string) string) *Route 
 type Caption struct {
 	Kind Kind `json:"kind"`
 	contract.Caption
-	// From / Peer 只在 Remote 时有：说话的人（名单里给那台机器起的名字）和那台机器的身份。
-	From string `json:"from,omitempty"`
-	Peer string `json:"peer,omitempty"`
 }
 
 // Callbacks 接收流水线的输出。会在流水线自己的 goroutine 里被调用，实现应尽快返回。
@@ -135,15 +116,6 @@ type Pipeline struct {
 	cb    Callbacks
 	model Model
 	route *Route // 当前会话的路线，只在 run 的 goroutine 里读写；每次（重）连后按内核的会话信息更新
-
-	// 送字：mu 管 sess（当前会话，SetDeliver 要在它上面改）和 cfg.Deliver（重连时用当前这组）。
-	mu   sync.Mutex
-	sess *engine.Session
-	dver int // cfg.Deliver 改过几次：开会话期间改了，开好后补交给会话
-	// 送字情况、最近一次状态，只在 run 的 goroutine 里读写：收到送字情况时带着最近的状态重发一次。
-	deliv      map[string]contract.Delivery
-	lastState  string
-	lastDetail string
 
 	capture *audio.Capture
 	player  *audio.Player
@@ -280,51 +252,9 @@ func (p *Pipeline) errAudioLost() error {
 func (p *Pipeline) Done() <-chan struct{} { return p.done }
 
 func (p *Pipeline) status(state string, detail string) {
-	p.lastState, p.lastDetail = state, detail
 	if p.cb.Status != nil {
-		p.cb.Status(Status{Kind: p.cfg.Kind, State: state, Detail: detail, Route: p.route, Deliver: p.deliveries()})
+		p.cb.Status(Status{Kind: p.cfg.Kind, State: state, Detail: detail, Route: p.route})
 	}
-}
-
-// deliveries 按当前这组收字方的顺序列出各自的情况（中途去掉的不再显示）。
-func (p *Pipeline) deliveries() []Delivery {
-	p.mu.Lock()
-	recv := p.cfg.Deliver
-	p.mu.Unlock()
-	var out []Delivery
-	for _, r := range recv {
-		id := r.Node()
-		d, ok := p.deliv[id]
-		if !ok {
-			d = contract.Delivery{Node: id, State: contract.DeliveryConnecting}
-		}
-		n := ""
-		if p.cb.MachineName != nil {
-			n = p.cb.MachineName(id)
-		}
-		if n == "" {
-			n = id[:min(len(id), 8)]
-		}
-		out = append(out, Delivery{Node: id, Name: n, State: d.State, Error: d.Error})
-	}
-	return out
-}
-
-// SetDeliver 说话中途换字送到的机器，立即生效（由谁调模型不变；内核把新的一组交给正在调的那台）。
-// 正在重连时只记下，下一个会话用新的一组。对方是不支持中途换的老版本时返回错误，新加的那台报「没送到」。
-func (p *Pipeline) SetDeliver(recv []contract.Receiver) error {
-	p.mu.Lock()
-	p.cfg.Deliver = append([]contract.Receiver(nil), recv...)
-	p.dver++
-	sess := p.sess
-	p.mu.Unlock()
-	if sess == nil {
-		return nil
-	}
-	if err := sess.SetDeliver(recv); err != nil && !errors.Is(err, engine.ErrSessionEnded) {
-		return err
-	}
-	return nil
 }
 
 // 重连策略：
@@ -413,33 +343,11 @@ func errText(err error) string {
 
 // session 跑一个内核会话直到它结束；返回期间是否进入过就绪状态，以及结束原因。
 func (p *Pipeline) session(ctx context.Context, profile string, params json.RawMessage) (ready bool, err error) {
-	p.mu.Lock()
-	recv, ver := p.cfg.Deliver, p.dver
-	p.mu.Unlock()
-	sess, err := p.t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params, Deliver: recv})
+	sess, err := p.t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params})
 	if err != nil {
 		return false, err
 	}
-	// 开会话（选路要量延迟）期间用户改了送到哪些机器：开好后把新的一组补交给会话。
-	p.mu.Lock()
-	p.sess = sess
-	if p.dver != ver {
-		recv = p.cfg.Deliver
-	} else {
-		recv = nil
-	}
-	changed := p.dver != ver
-	p.mu.Unlock()
-	if changed {
-		_ = sess.SetDeliver(recv)
-	}
-	p.deliv = map[string]contract.Delivery{}
-	defer func() {
-		p.mu.Lock()
-		p.sess = nil
-		p.mu.Unlock()
-		sess.Cancel()
-	}()
+	defer sess.Cancel()
 	p.route = routeOf(sess.Info(), p.model, p.cb.MachineName) // 重连可能换路线（内核按延迟和安全等级重新选），每次都更新
 	// 先订阅再 Start，保证不漏掉第一帧。音频按 Realtime（跟不上就丢旧的），字幕/控制按 Reliable。
 	audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)
@@ -496,11 +404,6 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 					p.status(StateReconnecting, audioDetail(p.audioErr))
 				} else {
 					p.status(StateRunning, "")
-				}
-			case f.IsControl(contract.CtlDeliver):
-				if d, ok := contract.ParseDelivery(f); ok && p.deliv[d.Node] != d {
-					p.deliv[d.Node] = d
-					p.status(p.lastState, p.lastDetail)
 				}
 			case f.Kind == contract.KindText && f.Codec == contract.CodecCaption && p.cb.Caption != nil:
 				var c contract.Caption

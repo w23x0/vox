@@ -29,9 +29,7 @@
 //	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
-//	vox -node -inbox                               # 也收别的机器推来的字（「A 说的话到 B 看到的字」），打到标准输出
 //	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
-//	vox say -profile … -deliver to.json "文本"      # 调一次模型，字同时推给收字方（联调用），见 saycmd.go
 //
 // /v1/node 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
 package main
@@ -77,7 +75,6 @@ type options struct {
 	identity, revocations string
 	node, signal          bool
 	register, registerTok string
-	inbox                 bool
 }
 
 func main() {
@@ -109,7 +106,6 @@ func main() {
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
 	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等别人点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
-	flag.BoolVar(&o.inbox, "inbox", false, "收别的机器推给本机的字（凭本机签的 deliver 凭证），打到标准输出；需要 -node")
 	flag.Parse()
 	o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs = *addr, *cfgPath, *defTenant, *tokenFile, origins, iceURLs
 
@@ -124,9 +120,6 @@ func run(log *slog.Logger, o options) error {
 	addr, cfgPath, defTenant, tokenFile, origins, iceURLs := o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs
 	if o.register != "" && !o.node {
 		return errors.New("-register 需要同时开 -node（挂上常开节点是为了让别人调本机）")
-	}
-	if o.inbox && !o.node {
-		return errors.New("-inbox 需要同时开 -node（别的机器经节点入口推字进来）")
 	}
 	if tokenFile == "" {
 		p, err := gateway.DefaultTokenPath()
@@ -185,14 +178,7 @@ func run(log *slog.Logger, o options) error {
 			if !ok {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
-			// 限连接数、限替别人连收字方的个数和速度（常开节点被当中继时防滥用），见 nodegw.DefaultLimits。
-			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked, Limiter: nodegw.NewLimiter(nodegw.DefaultLimits)}
-			for _, u := range iceURLs { // 替 A 推字、收字方在路由器后面时经牵线点对点连它
-				nodeSrv.RTC.ICEServers = append(nodeSrv.RTC.ICEServers, webrtcICE(u))
-			}
-			if o.inbox {
-				nodeSrv.Inbox = printInbox(log)
-			}
+			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
 		if o.signal {

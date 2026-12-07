@@ -55,20 +55,10 @@ type config struct {
 	Identity    string         `json:"identity,omitempty"`
 	ICEServers  []string       `json:"ice_servers,omitempty"`
 	Spec        *contract.Spec `json:"spec,omitempty"`
-	// Latency 是对方上次报的「出第一个字」（List / describe 问来的）。带收字方选路时，没调过之前用它估那台出字的一段。
-	Latency *vnode.Latency `json:"latency,omitempty"`
 }
 
 // testRTCSettings 给测试注入 WebRTC 网络设置（只用回环地址）。
 var testRTCSettings func(*webrtc.SettingEngine)
-
-func rtcConfig(ice []string) streamrtc.Config {
-	c := streamrtc.Config{Settings: testRTCSettings}
-	for _, u := range ice {
-		c.ICEServers = append(c.ICEServers, webrtc.ICEServer{URLs: []string{u}})
-	}
-	return c
-}
 
 // describeTimeout：启动时后台问一次对方的能力声明，问不到不影响启动（对方可能还没开机）。
 const describeTimeout = 5 * time.Second
@@ -118,10 +108,12 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 		return nil, fmt.Errorf("node: identity: %w", err)
 	}
 	m := &model{cfg: c, id: id, target: stream.EncodeID(addr.Owner)}
-	m.peer.RTC = rtcConfig(c.ICEServers)
+	m.rtc.Settings = testRTCSettings
+	for _, u := range c.ICEServers {
+		m.rtc.ICEServers = append(m.rtc.ICEServers, webrtc.ICEServer{URLs: []string{u}})
+	}
 	m.spec = contract.Spec{Modes: []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex}, Node: m.target}
 	m.learn(c.Spec) // 先用上次问到的，后台再问一次最新的
-	m.hint = c.Latency
 	go m.refresh()
 	return m, nil
 }
@@ -129,12 +121,12 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 type model struct {
 	cfg    config
 	id     *stream.Identity
-	target string     // 对方节点的机器 ID
-	peer   vnode.Peer // 牵线时到对方的点对点链路
+	target string // 对方节点的机器 ID
+	rtc    streamrtc.Config
 
 	mu   sync.Mutex
-	spec contract.Spec  // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
-	hint *vnode.Latency // 对方报的出第一个字（FirstTextHint）
+	spec contract.Spec // 对方报的能力声明（Node 换成对方的 ID）；没问到之前是保守的默认值
+	link *streamrtc.Link
 	// 测试用：不经网络直接拿连接。
 	dialHook func(ctx context.Context) (stream.Conn, error)
 }
@@ -164,11 +156,6 @@ func (m *model) refresh() {
 		w, err := vnode.Describe(ctx, conn, m.dialOpts(), m.cfg.Profile)
 		if err == nil {
 			m.learn(w.Spec)
-			if w.Latency != nil {
-				m.mu.Lock()
-				m.hint = w.Latency
-				m.mu.Unlock()
-			}
 		}
 		return err
 	})
@@ -178,24 +165,101 @@ func (m *model) dialOpts() vnode.DialOptions {
 	return vnode.DialOptions{Identity: m.id, Token: m.cfg.Token}
 }
 
-// withConn 拿一条到对方的连接交给 fn（握手在 fn 里做）：直连就新开一条 WebSocket；牵线就在点对点链路上开一条新通道
-// （链路没有或断了先建，旧链路握手不通时重新牵线再试一次，见 vnode.Peer）。
-func (m *model) withConn(ctx context.Context, fn func(stream.Conn) error) error {
+// dial 拿一条到对方的连接：直连就新开一条 WebSocket；牵线就在点对点链路上开一条新通道（链路没有或断了先建）。
+// reused 表示用的是之前建好的点对点链路（它可能已经死了而还没被判定断开，见 withConn）。
+func (m *model) dial(ctx context.Context) (c stream.Conn, reused bool, err error) {
 	if m.dialHook != nil {
-		c, err := m.dialHook(ctx)
-		if err != nil {
-			return err
-		}
-		return fn(c)
+		c, err = m.dialHook(ctx)
+		return c, false, err
 	}
 	if m.cfg.URL != "" {
-		c, err := streamws.Dial(ctx, m.cfg.URL)
-		if err != nil {
-			return err
-		}
-		return fn(c)
+		c, err = streamws.Dial(ctx, m.cfg.URL)
+		return c, false, err
 	}
-	return m.peer.WithConn(ctx, vnode.ViaRendezvous(m.id, m.cfg.Rendezvous, m.cfg.SignalToken, m.target), fn)
+	l, reused, err := m.peer(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if !reused {
+		c, err = l.Open(ctx)
+		return c, false, err
+	}
+	// 对方重启过（或网络换了）而链路还没被判定断开时，在旧链路上开通道可能一直等不到打开。
+	// 给它几秒，不行就丢掉旧链路重新牵线一次。
+	octx, cancel := context.WithTimeout(ctx, linkOpenTimeout)
+	c, err = l.Open(octx)
+	cancel()
+	if err == nil || ctx.Err() != nil {
+		return c, err == nil, err
+	}
+	m.dropLink(l)
+	if l, _, err = m.peer(ctx); err != nil {
+		return nil, false, err
+	}
+	c, err = l.Open(ctx)
+	return c, false, err
+}
+
+// withConn 拿一条连接交给 fn（握手在 fn 里做）。旧链路上通道常常能「打开」（发起方不等对方确认），
+// 握手却读不到东西或马上断：对方已经不是建链时那个进程了。这种情况丢掉旧链路、重新牵线再试一次；
+// 对方明确回的错误（RemoteError）和本机取消不重试。
+func (m *model) withConn(ctx context.Context, fn func(stream.Conn) error) error {
+	c, reused, err := m.dial(ctx)
+	if err != nil {
+		return err
+	}
+	err = fn(c)
+	var re *vnode.RemoteError
+	if err == nil || !reused || ctx.Err() != nil || errors.As(err, &re) {
+		return err
+	}
+	m.mu.Lock()
+	l := m.link
+	m.mu.Unlock()
+	if l != nil {
+		m.dropLink(l)
+	}
+	if c, _, err = m.dial(ctx); err != nil {
+		return err
+	}
+	return fn(c)
+}
+
+// dropLink 关掉一条判定为死了的链路；已经被别的会话换掉的不动。
+func (m *model) dropLink(l *streamrtc.Link) {
+	m.mu.Lock()
+	if m.link == l {
+		m.link = nil
+	}
+	m.mu.Unlock()
+	l.Close()
+}
+
+// linkOpenTimeout：在已有链路上开一条通道的上限。活着的链路上只要一个往返。
+const linkOpenTimeout = 3 * time.Second
+
+func (m *model) peer(ctx context.Context) (l *streamrtc.Link, reused bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock() // 建链期间别的会话等着用同一条，不各建各的
+	if m.link != nil {
+		select {
+		case <-m.link.Done():
+		default:
+			return m.link, true, nil
+		}
+	}
+	l, err = streamrtc.DialLink(ctx, m.rtc, func(ctx context.Context, offer []byte) ([]byte, error) {
+		conn, err := streamws.Dial(ctx, m.cfg.Rendezvous)
+		if err != nil {
+			return nil, fmt.Errorf("node: 连常开节点：%w", err)
+		}
+		return vnode.Connect(ctx, conn, vnode.DialOptions{Identity: m.id, Token: m.cfg.SignalToken}, m.target, offer)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	m.link = l
+	return l, false, nil
 }
 
 // Prepare 连上对方、握手、让对方开好会话。之后的 Run 只搬帧。
@@ -204,25 +268,14 @@ func (m *model) Prepare(ctx context.Context, o contract.PrepareOptions) (contrac
 	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
 		call, err = vnode.Open(ctx, conn, m.dialOpts(), vnode.Request{
 			Op: vnode.OpCall, Profile: m.cfg.Profile, Mode: o.Mode, Params: o.Params, Thread: o.Thread,
-			Deliver: o.Deliver,
 		})
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if len(o.Deliver) > 0 && !call.Welcome.Delivering {
-		// 老版本节点不认委托：照样会调，但字不会推给收字方。宁可这条路不走。
-		call.Close()
-		return nil, fmt.Errorf("%w：对方节点不支持替本机推字", vnode.ErrBadRequest)
-	}
 	m.learn(call.Welcome.Spec)
 	p := &prepared{model: m, call: call, spec: m.Spec()}
-	if o.Renew != nil && call.Welcome.Renews {
-		// 开始时没带收字方也续：说话中途加的（UpdateDeliver）同样是短期委托。
-		p.ds, p.renew = o.Deliver, o.Renew
-		p.kick = make(chan struct{}, 1)
-	}
 	return p, nil
 }
 
@@ -240,13 +293,6 @@ type prepared struct {
 	model *model
 	call  *vnode.ClientCall
 	spec  contract.Spec
-	// ds 是交给对方的委托，renew 重新生成它们（见 renewLoop）；对方不接受中途换委托（老版本）时 renew 为空，委托到期就送不了了。
-	// 说话中途换了收字方（UpdateDeliver）时 ds 跟着换、ver 加一，kick 叫醒 renewLoop 按新的到期时间算。
-	mu    sync.Mutex
-	ds    []contract.Delegation
-	ver   int
-	kick  chan struct{}
-	renew func() ([]contract.Delegation, error)
 }
 
 func (p *prepared) Spec() contract.Spec { return p.spec }
@@ -256,84 +302,11 @@ func (p *prepared) Route() contract.Route { return p.call.Welcome.Route }
 
 func (p *prepared) Close() error { return p.call.Close() }
 
-// UpdateDeliver 说话中途把整组新的收字方交给对方（contract.DeliverUpdater）。对方是不支持中途换的老版本时
-// 返回 contract.ErrUnsupported，内核据此报「下次开始说话时生效」。
-func (p *prepared) UpdateDeliver(ctx context.Context, ds []contract.Delegation) error {
-	if err := p.call.UpdateDeliver(ctx, ds); err != nil {
-		return err
-	}
-	p.mu.Lock()
-	p.ds = ds
-	p.ver++
-	p.mu.Unlock()
-	if p.kick != nil {
-		select {
-		case p.kick <- struct{}{}:
-		default:
-		}
-	}
-	return nil
-}
-
-// FirstText 是对方自己量的「收到第一帧输入 → 出第一个字」（contract.Timed），不含两台之间的网络。
-func (p *prepared) FirstText() (time.Duration, bool) { return p.call.FirstText() }
-
-// pingRounds：一次 Ping 量几个往返，取中位数。
-const pingRounds = 5
-
-// Ping 量本机到对方的往返时间（contract.Pinger）：走和调用一样的路（直连就是新开一条 WebSocket，
-// 牵线就是点对点链路上的一条新通道），所以量到的就是调用时帧要走的那段。取中位数。
-func (m *model) Ping(ctx context.Context) (time.Duration, error) {
-	var r vnode.PingResult
-	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
-		r, err = vnode.Ping(ctx, conn, m.dialOpts(), pingRounds)
-		return err
-	})
-	if err != nil {
-		return 0, err
-	}
-	return r.Median(), nil
-}
-
-// FirstTextHint 是对方报的出第一个字（contract.LatencyHint），给带收字方的选路在没调过之前估那一段。
-func (m *model) FirstTextHint() (time.Duration, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.hint == nil || m.hint.Samples == 0 {
-		return 0, false
-	}
-	return time.Duration(m.hint.FirstTextMS) * time.Millisecond, true
-}
-
-// ProbeDeliver 量本机到对方的往返，同时请对方量它到每个收字方的往返（contract.DeliverProber）：
-// 选路算「对方调时最后一段」用。对方量不到的收字方不在 down 里。
-func (m *model) ProbeDeliver(ctx context.Context, ds []contract.Delegation) (time.Duration, map[string]time.Duration, error) {
-	var (
-		r vnode.PingResult
-		w vnode.Welcome
-	)
-	err := m.withConn(ctx, func(conn stream.Conn) (err error) {
-		r, w, err = vnode.PingWith(ctx, conn, m.dialOpts(), pingRounds, vnode.Request{Deliver: ds})
-		return err
-	})
-	if err != nil {
-		return 0, nil, err
-	}
-	down := make(map[string]time.Duration, len(w.Down))
-	for id, us := range w.Down {
-		down[id] = time.Duration(us) * time.Microsecond
-	}
-	return r.Median(), down, nil
-}
-
 func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { p.call.Close() }) // 本机取消 → 断开 → 对方取消会话
 	defer stop()
-	if p.renew != nil {
-		go p.renewLoop(ctx)
-	}
 	go func() {
 		for {
 			select {
@@ -372,13 +345,6 @@ func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 		}
 	}
 	usage, err := p.call.Result()
-	// 对方随 done 报回每个收字方最后送到没有（会话结束后推字还在收尾，那时的情况没法再走输出帧）：
-	// 照样作为送字情况交给本机内核，记进会话、发给订阅者。
-	for _, d := range p.call.Deliveries() {
-		if perr := c.Out.Put(ctx, contract.DeliveryFrame(d)); perr != nil {
-			break
-		}
-	}
 	if usage != nil && c.Report != nil {
 		c.Report(*usage)
 	}
@@ -386,60 +352,4 @@ func (p *prepared) Run(ctx context.Context, c contract.Call) error {
 		return ctx.Err()
 	}
 	return err
-}
-
-// renewLoop 在会话进行中续委托：交给对方的委托剩下一半有效期时就换发新的，对方换用新委托连收字方，字不断。
-// 续不上（连接断了等）、或新委托不比旧的晚到期（收字方签给本机的原凭证快到期了，往下分的委托不会比它长，
-// 那要收字方重签凭证，不是续期能解决的）时，按剩下时间的一半再试，旧的过期了就等（中途换了收字方会再叫醒）。
-func (p *prepared) renewLoop(ctx context.Context) {
-	for {
-		p.mu.Lock()
-		cur, ver := expiry(p.ds), p.ver
-		p.mu.Unlock()
-		var wait <-chan time.Time
-		if left := time.Until(cur); !cur.IsZero() && left > 0 {
-			wait = time.After(max(left/2, minRenewWait))
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-p.kick:
-			continue
-		case <-wait:
-		}
-		ds, err := p.renew()
-		if err != nil {
-			continue
-		}
-		next := expiry(ds)
-		if !next.After(cur) {
-			continue // 凭证时间按秒记，刚续过时可能还没往后挪；原凭证快到期时一直挪不动，等旧的过期就停
-		}
-		if err := p.call.Redeliver(ctx, ds); err != nil {
-			continue
-		}
-		p.mu.Lock()
-		if p.ver == ver { // 这期间中途换了收字方：以换后的为准，下一轮按它算
-			p.ds = ds
-		}
-		p.mu.Unlock()
-	}
-}
-
-// minRenewWait：两次续期尝试之间至少隔多久（快到期时别连着刷）。
-const minRenewWait = 200 * time.Millisecond
-
-// expiry 是一批委托里最早到期的时间；有一张看不懂就返回零值（不续）。
-func expiry(ds []contract.Delegation) time.Time {
-	var out time.Time
-	for _, d := range ds {
-		tok, err := stream.ParseToken(d.Token)
-		if err != nil {
-			return time.Time{}
-		}
-		if na := tok.NotAfter(); out.IsZero() || na.Before(out) {
-			out = na
-		}
-	}
-	return out
 }

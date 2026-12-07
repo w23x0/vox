@@ -30,9 +30,6 @@ type hopModel struct {
 
 var hopPrepared, hopClosed atomic.Int32
 
-// hopDeliver 记最近一次准备时收到几个委托（PrepareOptions.Deliver）。
-var hopDeliver atomic.Int32
-
 func (hop) Open(raw json.RawMessage) (contract.Model, error) {
 	m := &hopModel{prepared: &hopPrepared, closed: &hopClosed}
 	if len(raw) > 0 {
@@ -60,8 +57,7 @@ func (m *hopModel) Run(ctx context.Context, c contract.Call) error {
 	return nil
 }
 
-func (m *hopModel) Prepare(ctx context.Context, o contract.PrepareOptions) (contract.Prepared, error) {
-	hopDeliver.Store(int32(len(o.Deliver)))
+func (m *hopModel) Prepare(ctx context.Context, _ contract.PrepareOptions) (contract.Prepared, error) {
 	if m.cfg.Fail {
 		return nil, errors.New("hop: unreachable")
 	}
@@ -75,14 +71,6 @@ func (p hopPrep) Route() contract.Route {
 	return contract.Route{Security: p.cfg.Remote}
 }
 func (p hopPrep) Close() error { p.closed.Add(1); return nil }
-
-// hopUpdate 记最近一次中途换收字方交给远端的委托（hopPrep 实现 contract.DeliverUpdater）。
-var hopUpdate atomic.Value // []contract.Delegation
-
-func (p hopPrep) UpdateDeliver(_ context.Context, ds []contract.Delegation) error {
-	hopUpdate.Store(ds)
-	return nil
-}
 
 func init() { contract.Register("engine-test-hop", hop{}) }
 
@@ -345,25 +333,5 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 		"x": hopProfile(`{}`), "r": {Route: &RouteConfig{Candidates: []string{"x"}}, Hidden: true},
 	}}); err == nil {
 		t.Fatal("路线不能藏")
-	}
-}
-
-// 三段拼法：本机调没有上行；缺「出第一个字」或经别的机器却没量过往返时不拼；最慢的收字方决定总时长。
-func TestLegsOf(t *testing.T) {
-	ms := time.Millisecond
-	if _, ok := LegsOf(Candidate{}, nil); ok {
-		t.Fatal("no model sample should be incomplete")
-	}
-	l, ok := LegsOf(Candidate{CandidateStats: CandidateStats{Model: 900 * ms, ModelSamples: 1}}, map[string]time.Duration{"b": 60 * ms, "c": 100 * ms})
-	if !ok || l.Up != 0 || l.Total() != 950*ms {
-		t.Fatalf("local: %+v %v", l, ok)
-	}
-	remote := Candidate{Node: "x", CandidateStats: CandidateStats{Model: 800 * ms, ModelSamples: 2}}
-	if _, ok := LegsOf(remote, nil); ok {
-		t.Fatal("remote without rtt should be incomplete")
-	}
-	remote.RTT, remote.RTTSamples = 40*ms, 1
-	if l, ok := LegsOf(remote, nil); !ok || l.Total() != 820*ms {
-		t.Fatalf("remote: %+v %v", l, ok)
 	}
 }

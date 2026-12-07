@@ -12,7 +12,6 @@ import (
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
-	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
@@ -28,11 +27,6 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, ttl time.Duration) *fixture {
-	t.Helper()
-	return newFixtureWith(t, ttl, nil)
-}
-
-func newFixtureWith(t *testing.T, ttl time.Duration, inbox nodegw.Inbox) *fixture {
 	t.Helper()
 	owner, err := stream.NewIdentity()
 	if err != nil {
@@ -52,7 +46,6 @@ func newFixtureWith(t *testing.T, ttl time.Duration, inbox nodegw.Inbox) *fixtur
 		Save:        func(s Settings) error { f.saved = s; f.nsaves++; return nil },
 		TTL:         ttl,
 		Addr:        "127.0.0.1:0",
-		Inbox:       inbox,
 	})
 	t.Cleanup(f.h.Close)
 	if st, err := f.h.SetOpen(true); err != nil || !st.Listening {
@@ -312,130 +305,5 @@ func TestSettingsJSON(t *testing.T) {
 	var s Settings
 	if err := json.Unmarshal([]byte(`{"allow":[{"id":"x","name":"y","added":"2026-12-06T00:00:00Z"}]}`), &s); err != nil || len(s.Allow) != 1 || s.Open {
 		t.Fatalf("%+v %v", s, err)
-	}
-}
-
-// inboxRec 记下推进来的每一路：谁的字、谁替它推的、字和结束原因。
-type inboxRec struct {
-	got chan string // "from|via|字|结束"
-}
-
-func (r *inboxRec) inbox(in nodegw.Inbound) (func(contract.Frame) error, func(error)) {
-	var text strings.Builder
-	return func(f contract.Frame) error {
-			if f.Kind == contract.KindText {
-				text.Write(f.Data)
-			}
-			return nil
-		}, func(err error) {
-			end := "ok"
-			if err != nil {
-				end = "err"
-			}
-			r.got <- in.From + "|" + in.Via + "|" + text.String() + "|" + end
-		}
-}
-
-func (f *fixture) deliver(t *testing.T, who *stream.Identity, token string, via []byte) (*node.ClientCall, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
-	conn, err := streamws.Dial(ctx, "ws://"+f.h.Addr()+"/v1/node")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return node.Deliver(ctx, conn, node.DialOptions{Identity: who, Token: token}, via)
-}
-
-func (r *inboxRec) next(t *testing.T) string {
-	t.Helper()
-	select {
-	case s := <-r.got:
-		return s
-	case <-time.After(5 * time.Second):
-		t.Fatal("收字方没收到")
-		return ""
-	}
-}
-
-// TestDeliverSwitch：送字按名单上「可以给我送字」放行，按「字是谁的」判断（中继不用在名单里），关掉立即断开。
-func TestDeliverSwitch(t *testing.T) {
-	rec := &inboxRec{got: make(chan string, 4)}
-	f := newFixtureWith(t, time.Hour, rec.inbox)
-	friend, relay := newID(t), newID(t)
-	st, err := f.h.Add(friend.ID(), "小王")
-	if err != nil || st.Machines[0].Deliver || !st.Machines[0].TokenDeliver {
-		t.Fatalf("add: %+v %v", st, err)
-	}
-	tok, _ := f.h.Token(friend.ID())
-
-	// 开关默认关：调模型照常，送字不行。
-	if _, err := f.deliver(t, friend, tok, nil); !errors.Is(err, node.ErrDenied) {
-		t.Fatalf("开关关着却能送字：%v", err)
-	}
-	if st, err = f.h.SetDeliver(friend.ID(), true); err != nil || !st.Machines[0].Deliver || !f.saved.Allow[0].Deliver {
-		t.Fatalf("SetDeliver: %+v %v", st, err)
-	}
-
-	// 自己推。
-	ctx := context.Background()
-	c, err := f.deliver(t, friend, tok, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Send(ctx, contract.Text("你好"))
-	if err := node.DeliverClose(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := rec.next(t), friend.ID()+"||你好|ok"; got != want {
-		t.Fatalf("自己推：%q，要 %q", got, want)
-	}
-
-	// 托付中继推：中继不在名单里，凭小王往下分的凭证和来源证明进来，放行看小王。
-	d, err := node.Delegate(friend, tok, "ws://"+f.h.Addr()+"/v1/node", relay.ID(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err = f.deliver(t, relay, d.Token, d.Via)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Send(ctx, contract.Text("经中继"))
-	if err := node.DeliverClose(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := rec.next(t), friend.ID()+"|"+relay.ID()+"|经中继|ok"; got != want {
-		t.Fatalf("中继推：%q，要 %q", got, want)
-	}
-	// 中继拿着往下分的凭证不能自己去调模型（凭证没给它调用权限，也不在名单里）。
-	if _, err := f.dial(t, relay, d.Token, contract.Unary); err == nil {
-		t.Fatal("中继不该凭委托调本机模型")
-	}
-
-	// 正在推的时候主人关掉开关：立即断开。
-	c, err = f.deliver(t, relay, d.Token, d.Via)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Send(ctx, contract.Text("半句"))
-	if _, err := f.h.SetDeliver(friend.ID(), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := waitEnd(t, c); err == nil {
-		t.Fatal("关掉开关后推字应被断开")
-	}
-	if got := rec.next(t); !strings.HasSuffix(got, "|err") {
-		t.Fatalf("断开时 Inbox 应收到错误结束：%q", got)
-	}
-
-	// 早先签的只有调用权限的凭证：状态里看得出来要重签。
-	f.h.mu.Lock()
-	f.h.cfg.Allow[0].Token = func() string {
-		old, _ := stream.Issue(f.owner, stream.NodeAddr(f.owner.PublicKey()), stream.Caveats{Rights: stream.RightCall, Holder: friend.PublicKey(), NotAfter: time.Now().Add(time.Hour)})
-		return old.String()
-	}()
-	f.h.mu.Unlock()
-	if st := f.h.Status(); st.Machines[0].TokenDeliver {
-		t.Fatal("旧凭证不该显示带送字权限")
 	}
 }

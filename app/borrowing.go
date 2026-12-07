@@ -11,9 +11,6 @@ import (
 	"log"
 
 	"github.com/w23x0/Vox/app/borrow"
-	"github.com/w23x0/Vox/app/pipeline"
-	"github.com/w23x0/Vox/contract"
-	nodedrv "github.com/w23x0/Vox/drivers/node"
 	"github.com/w23x0/Vox/stream"
 )
 
@@ -127,52 +124,6 @@ func (s *VoxService) SetBorrowedMine(id string, mine bool) (BorrowStatus, error)
 		e.Mine = mine
 		return s.borrow.Put(e)
 	})
-}
-
-// SetBorrowedSend 打开或关闭「把我说的话送过去」：本机说话时字也推到这台机器上显示。
-// 正在说话时立即生效（由谁调模型不变），不用重建租户。
-func (s *VoxService) SetBorrowedSend(id string, on bool) (BorrowStatus, error) {
-	s.mu.Lock()
-	if s.borrow == nil {
-		defer s.mu.Unlock()
-		return s.borrowStatusLocked(), errors.New("借来的机器的名单不可用：" + s.bErr)
-	}
-	if err := s.borrow.SetSend(id, on); err != nil {
-		defer s.mu.Unlock()
-		return s.borrowStatusLocked(), err
-	}
-	p := s.running[pipeline.Speak]
-	var recv []contract.Receiver
-	if p != nil {
-		recv = s.receiversLocked()
-	}
-	st := s.borrowStatusLocked()
-	s.mu.Unlock()
-	// 不持锁交给会话：对方调模型时要把新的一组发过去，状态回调里还要用到名字。
-	if p != nil {
-		if err := p.SetDeliver(recv); err != nil {
-			return st, fmt.Errorf("已记下，但这次说话里没换成：%w（下次开始说话时生效）", err)
-		}
-	}
-	return st, nil
-}
-
-// receiversLocked 是这次说话字还要送到的机器。凭证坏了的跳过（记日志），不挡说话。
-func (s *VoxService) receiversLocked() []contract.Receiver {
-	if s.borrow == nil {
-		return nil
-	}
-	cfgs, names := s.borrow.Receivers()
-	var out []contract.Receiver
-	for i, c := range cfgs {
-		r, err := nodedrv.NewReceiver(c)
-		if err != nil {
-			log.Printf("送字给 %s：%v", names[i], err)
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
 }
 
 // RemoveBorrowed 不再借这台机器的模型。

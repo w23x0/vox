@@ -21,8 +21,6 @@ type AcceptOptions struct {
 	Revoked func(stream.TokenID) bool
 	// Now 给测试注入时间；nil 用 time.Now。
 	Now func() time.Time
-	// Skew 是验凭证时允许的时钟偏差；0 用 stream.DefaultSkew。到期断开也按同一个值（见 ServerConn.Expires）。
-	Skew time.Duration
 }
 
 // Caller 是验证通过的调用方。
@@ -31,9 +29,6 @@ type Caller struct {
 	ID    string
 	Pub   ed25519.PublicKey
 	Grant *stream.Grant
-	// Origin 只在 deliver 时有：字是谁的（凭证根层绑定的机器，见 stream.Grant.Origin）。
-	// 等于 ID 时是本人在送；不等时 ID 是它托付的中继。名单、放行按 Origin 判断。
-	Origin string
 }
 
 // ServerConn 是服务端这一侧握手通过的一条调用。
@@ -45,13 +40,6 @@ type ServerConn struct {
 	id     *stream.Identity
 	trans  []byte // 服务端要签的握手内容
 	buf    []byte
-	timing bool // 调用方要 msgTiming
-	skew   time.Duration
-
-	redeliver func([]contract.Delegation) // 收到 redeliver 时调用，见 OnRedeliver
-	// OnDeliver 收调用中途的 deliver 消息（换收字方），在 Recv 里同步调用。nil 时收到这种消息按格式不对断开。
-	OnDeliver func([]contract.Delegation)
-	deliver   []contract.Delivery // done 里带的收字方最后情况，见 SetDeliveries
 }
 
 // Accept 在 conn 上做握手：发挑战、收 hello、验凭证和身份。失败时已把原因发给对方并关闭 conn。
@@ -101,10 +89,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if len(h.Nonce) < 16 || len(h.Nonce) > 64 {
 		return nil, fmt.Errorf("%w：随机数长度不对", ErrBadRequest)
 	}
-	req := Request{Op: h.Op, Profile: h.Profile, Params: h.Params, Thread: h.Thread, Target: h.Target, Deliver: h.Deliver, Via: h.Via}
-	if len(h.Deliver) > MaxDeliver {
-		return nil, fmt.Errorf("%w：收字方最多 %d 个", ErrBadRequest, MaxDeliver)
-	}
+	req := Request{Op: h.Op, Profile: h.Profile, Params: h.Params, Thread: h.Thread, Target: h.Target}
 	need := stream.RightCall
 	switch h.Op {
 	case OpCall:
@@ -117,16 +102,6 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	case OpList:
 		if h.Profile != "" {
 			return nil, fmt.Errorf("%w：list 不带 profile", ErrBadRequest)
-		}
-	case OpPing:
-		need = stream.RightProbe
-		if h.Profile != "" {
-			return nil, fmt.Errorf("%w：ping 不带 profile", ErrBadRequest)
-		}
-	case OpDeliver:
-		need = stream.RightDeliver
-		if h.Profile != "" || len(h.Deliver) > 0 {
-			return nil, fmt.Errorf("%w：deliver 不带 profile、不再往下送", ErrBadRequest)
 		}
 	case OpRegister:
 		need = stream.RightSignal
@@ -148,11 +123,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		return nil, err
 	}
 	// 先验签名链和权限，再验身份证明：凭证不对的请求不值得做后面的事。
-	skew := o.Skew
-	if skew == 0 {
-		skew = stream.DefaultSkew
-	}
-	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: now(), Revoked: o.Revoked, Skew: skew})
+	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: now(), Revoked: o.Revoked})
 	if err != nil {
 		return nil, err
 	}
@@ -167,29 +138,9 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if need == stream.RightCall && h.Op != OpList && !grant.AllowsScope(h.Profile) {
 		return nil, fmt.Errorf("%w：凭证不允许调 %q", stream.ErrForbidden, h.Profile)
 	}
-	// 牵线凭证带范围时，范围是能连的节点（机器 ID）：A 托付中继替自己推字时，把自己的牵线凭证往下分成只能连收字方的一张，
-	// 中继拿它连不了别的节点，也不能拿来把自己挂上去。
-	if need == stream.RightSignal && grant.Scope() != nil {
-		if h.Op == OpRegister {
-			return nil, fmt.Errorf("%w：限定了能连哪些节点的牵线凭证不能用来挂上来", stream.ErrForbidden)
-		}
-		if !grant.AllowsScope(h.Target) {
-			return nil, fmt.Errorf("%w：牵线凭证不允许连这个节点", stream.ErrForbidden)
-		}
-	}
-	caller := Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant}
-	// 推字要说清是谁的字。量往返时带了来源证明（中继替 A 量自己到收字方），同样验，收字方的名单按来源机器放行；
-	// 不带的照旧只按出示方本人算（往下分的「只能量」凭证，vox token delegate），名单里没有它就过不了。
-	if h.Op == OpDeliver || h.Op == OpPing && h.Via != nil && grant.Origin != nil && !grant.Origin.Equal(pub) {
-		origin, err := checkOrigin(addr, tok, grant, pub, h.Via)
-		if err != nil {
-			return nil, err
-		}
-		caller.Origin = origin
-	}
 	return &ServerConn{
-		conn: conn, req: req, addr: addr, id: o.Identity, timing: h.Timing && h.Op == OpCall, skew: skew,
-		caller: caller,
+		conn: conn, req: req, addr: addr, id: o.Identity,
+		caller: Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant},
 		trans:  transcript(roleNode, challenge, h.Nonce, binding),
 	}, nil
 }
@@ -200,17 +151,9 @@ func (s *ServerConn) Request() Request { return s.req }
 // Caller 返回验证过的调用方。
 func (s *ServerConn) Caller() Caller { return s.caller }
 
-// Expires 是这条调用该断开的时间：凭证到期再加上验证时容忍的时钟偏差（否则「刚过期、还在容忍范围内」的凭证
-// 会握手成功、立刻又被断开）。
-func (s *ServerConn) Expires() time.Time { return s.caller.Grant.NotAfter.Add(s.skew) }
-
-// OnRedeliver 设置收到 redeliver（调用进行中换委托）时的处理，在 Recv 里同步调用。要在 Welcome 里报 Renews 才会收到；
-// 没设时收到 redeliver 照样忽略，不断开调用。
-func (s *ServerConn) OnRedeliver(fn func([]contract.Delegation)) { s.redeliver = fn }
-
 // Welcome 接受请求。NotAfter 和签名由这里填。
 func (s *ServerConn) Welcome(ctx context.Context, w Welcome) error {
-	w.NotAfter = s.Expires().Unix()
+	w.NotAfter = s.caller.Grant.NotAfter.Add(stream.DefaultSkew).Unix()
 	w.Proof = stream.HolderProof(s.id, s.addr, s.trans)
 	return sendJSON(ctx, s.conn, msgWelcome, w)
 }
@@ -242,26 +185,6 @@ func (s *ServerConn) Recv(ctx context.Context) (f contract.Frame, end bool, err 
 			return f, false, nil
 		case msgEnd:
 			return contract.Frame{}, true, nil
-		case msgRedeliver:
-			// 只在有收字方的调用里有意义（开始时带的，或中途用 deliver 加的，由 OnRedeliver 的处理判断）；
-			// 格式不对、人数超限的忽略，不为续期失败断掉整个调用。
-			var m redeliverMsg
-			if s.req.Op != OpCall || s.redeliver == nil || decodeJSON(msg[1:], &m) != nil || len(m.Deliver) > MaxDeliver {
-				continue
-			}
-			s.redeliver(m.Deliver)
-		case msgDeliver:
-			var d deliverMsg
-			if s.OnDeliver == nil || s.req.Op != OpCall {
-				return contract.Frame{}, false, fmt.Errorf("%w：这条连接不接中途换收字方", ErrBadRequest)
-			}
-			if err := decodeJSON(msg[1:], &d); err != nil {
-				return contract.Frame{}, false, fmt.Errorf("%w：%v", ErrBadRequest, err)
-			}
-			if len(d.Deliver) > MaxDeliver {
-				return contract.Frame{}, false, fmt.Errorf("%w：收字方最多 %d 个", ErrBadRequest, MaxDeliver)
-			}
-			s.OnDeliver(d.Deliver)
 		default:
 			return contract.Frame{}, false, fmt.Errorf("%w：调用方发来未知消息 %d", ErrBadRequest, msg[0])
 		}
@@ -275,51 +198,10 @@ func (s *ServerConn) Send(ctx context.Context, f contract.Frame) error {
 	return err
 }
 
-// WantsTiming 报告调用方是否要「第一个字」的时间（hello 里带了 timing）。
-func (s *ServerConn) WantsTiming() bool { return s.timing }
-
-// SendTiming 报这次调用在本机量到的时间（见 Timing）。调用方没要时什么都不发。不可和 Send 并发。
-func (s *ServerConn) SendTiming(ctx context.Context, t Timing) error {
-	if !s.timing {
-		return nil
-	}
-	return sendJSON(ctx, s.conn, msgTiming, t)
-}
-
-// ServePing 处理 ping 操作：Welcome 已发出之后调用，原样回每个 ping，直到调用方发 end、断开、
-// 或超过 MaxPingRounds / 握手超时；返回时连接已关闭。
-func (s *ServerConn) ServePing(ctx context.Context) error {
-	defer s.conn.Close()
-	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-	defer cancel()
-	for n := 0; ; n++ {
-		msg, err := s.conn.Recv(ctx)
-		if err != nil {
-			return err
-		}
-		switch {
-		case len(msg) == 1 && msg[0] == msgEnd:
-			return nil
-		case n >= MaxPingRounds:
-			return fmt.Errorf("%w：ping 超过 %d 次", ErrBadRequest, MaxPingRounds)
-		case len(msg) > 0 && msg[0] == msgPing && len(msg)-1 <= maxPingPayload:
-			msg[0] = msgPong
-			if err := s.conn.Send(ctx, msg); err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("%w：ping 连接上只能发 ping / end", ErrBadRequest)
-		}
-	}
-}
-
-// SetDeliveries 记下 done 里要带给调用方的收字方最后情况（本机替它推字时）。在 Done 之前调用。
-func (s *ServerConn) SetDeliveries(d []contract.Delivery) { s.deliver = d }
-
 // Done 告诉调用方调用结束（附错误和累计用量），然后关闭连接。
 func (s *ServerConn) Done(err error, usage *contract.Usage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = sendJSON(ctx, s.conn, msgDone, doneMsg{Error: toWire(err), Usage: usage, Deliver: s.deliver})
+	_ = sendJSON(ctx, s.conn, msgDone, doneMsg{Error: toWire(err), Usage: usage})
 	cancel()
 	s.conn.Close()
 }

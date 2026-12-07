@@ -52,18 +52,6 @@ type CandidateStats struct {
 	// Failures 是连续失败次数（准备失败，或会话没出一帧就出错），成功一次清零。
 	Failures int       `json:"failures,omitempty"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
-
-	// 下面两项把一条线路拆成段，给「B 直接看 A 的字」按整段选由哪台调用（见 Legs）。
-	// Latency 是调用方整体感受到的；这两项各量一段，互不推算。
-
-	// Model 是「真正调模型的那台：收到第一帧输入 → 出第一个字」的滑动平均，不含本机到那台的网络。
-	// 本机调的就是本机量的；经别的机器调的用那台自己报的。ModelSamples 为 0 时无意义。
-	Model        time.Duration `json:"model,omitempty"`
-	ModelSamples int           `json:"model_samples,omitempty"`
-	// RTT 是本机到第一跳那台机器的往返时间（ping 量的中位数，滑动平均）；本机调的候选没有这一段。
-	RTT        time.Duration `json:"rtt,omitempty"`
-	RTTSamples int           `json:"rtt_samples,omitempty"`
-	RTTAt      time.Time     `json:"rtt_at,omitzero"`
 }
 
 // Selector 决定候选的先后。拿到的候选都已满足安全等级；返回的顺序就是尝试的顺序，
@@ -154,34 +142,14 @@ func (r *routeStats) sample(profile string, d time.Duration, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := r.entry(profile)
-	s.Latency = ewma(s.Latency, d, s.Samples)
+	if s.Samples == 0 {
+		s.Latency = d
+	} else {
+		s.Latency = time.Duration(ewmaWeight*float64(d) + (1-ewmaWeight)*float64(s.Latency))
+	}
 	s.Samples++
 	s.LastUsed = at
 	s.Failures = 0
-}
-
-func (r *routeStats) sampleModel(profile string, d time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s := r.entry(profile)
-	s.Model = ewma(s.Model, d, s.ModelSamples)
-	s.ModelSamples++
-}
-
-func (r *routeStats) sampleRTT(profile string, d time.Duration, at time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s := r.entry(profile)
-	s.RTT = ewma(s.RTT, d, s.RTTSamples)
-	s.RTTSamples++
-	s.RTTAt = at
-}
-
-func ewma(old, d time.Duration, samples int) time.Duration {
-	if samples == 0 {
-		return d
-	}
-	return time.Duration(ewmaWeight*float64(d) + (1-ewmaWeight)*float64(old))
 }
 
 func (r *routeStats) fail(profile string, at time.Time) {
@@ -260,16 +228,8 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 	if len(cands) == 0 {
 		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: no candidate meets security %s (calls from other machines only use this machine's own models)", ErrNoRoute, name, rc.MinSecurity)
 	}
-	var order []Candidate
-	if len(o.Deliver) > 0 {
-		// 带收字方：按整段延迟排（见 deliver.go）。顺手在后台补量，下一次按实测选。
-		t.probeDeliver(name, rc.Candidates, o.Deliver)
-		order = t.deliverOrder(cands, o.Deliver)
-	} else {
-		order = t.e.selector.Order(name, cands)
-	}
 	var errs []error
-	for _, c := range order {
+	for _, c := range t.e.selector.Order(name, cands) {
 		bm := t.models[c.Profile]
 		if !slices.Contains(rc.Candidates, c.Profile) {
 			continue // Selector 不能塞进路线以外的 profile
@@ -300,34 +260,14 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 }
 
 func (t *Tenant) prepare(ctx context.Context, name string, bm boundModel, o OpenOptions) (contract.Prepared, time.Duration, error) {
-	po := contract.PrepareOptions{Mode: o.Mode, Params: o.Params, Thread: o.Thread}
-	if sp := specOf(bm.model); sp != nil && sp.Node != "" {
-		// 经别的机器调：字由那台推，把每个收字方的委托交给它。
-		if len(o.Deliver) > 0 {
-			ds, err := delegations(o.Deliver, sp.Node)
-			if err != nil {
-				return nil, 0, err
-			}
-			po.Deliver = ds
-		}
-		// 续期按那台手上现在的那组重新分：说话中途换过收字方（Session.SetDeliver）就跟着变，开始时没带、中途加的也续。
-		rs := o.rset
-		if rs == nil {
-			rs = &remoteSet{recv: o.Deliver}
-		}
-		po.Renew = func() ([]contract.Delegation, error) { return delegations(rs.get(), sp.Node) }
-	}
 	pr, ok := bm.model.(contract.Preparer)
 	if !ok {
-		if po.Deliver != nil {
-			return nil, 0, fmt.Errorf("engine: %s cannot deliver text to receivers", name)
-		}
 		return nil, 0, nil
 	}
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, PrepareTimeout)
 	defer cancel()
-	p, err := pr.Prepare(pctx, po)
+	p, err := pr.Prepare(pctx, contract.PrepareOptions{Mode: o.Mode, Params: o.Params, Thread: o.Thread})
 	if err != nil {
 		t.stats.fail(name, time.Now())
 		return nil, 0, err

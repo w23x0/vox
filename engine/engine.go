@@ -169,7 +169,6 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 		models: models, routes: routes, max: cfg.MaxSessions,
 		mine:     slices.Clone(cfg.MyMachines),
 		stats:    &routeStats{m: map[string]*CandidateStats{}},
-		dstats:   &deliverStats{},
 		sessions: map[string]*Session{},
 	}
 	e.tenants[cfg.ID] = t
@@ -218,7 +217,6 @@ type Tenant struct {
 	mine   []string               // 同上
 	max    int
 	stats  *routeStats
-	dstats *deliverStats // 收字方相关的往返，见 deliver.go
 
 	mu       sync.Mutex
 	sessions map[string]*Session
