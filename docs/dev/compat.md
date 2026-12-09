@@ -243,7 +243,7 @@ asyncio.run(main())
 | | `session.close`：输入结束，等模型说完，回 `session.closed` 后正常关闭 |
 | ← 服务端 | `session.created` / `session.updated`（`type: translation`）、`session.output_audio.delta`（24 kHz PCM16）、`session.output_transcript.delta`（译文）、`session.input_transcript.delta`（原文，开了 transcription 才推）、`session.closed`、`error` |
 
-其余事件回 error（`code: unsupported_event`）。会话同样推迟到第一段音频才打开，打开后再改目标语种回 error。原文语种 OpenAI 的接口里没有，要指定就走 `?params={"source_language":"zh"}`。增量只追加：模型改写已发出的字时，这一句后续增量停发。`expires_at` 回 0（Vox 会话不过期）。driver 的 `turn_end` 只看 `error`：某段翻译失败而会话还在时回一个 `error` 事件。
+其余事件回 error（`code: unsupported_event`）。会话同样推迟到第一段音频才打开，打开后再改目标语种回 error。原文语种 OpenAI 的接口里没有，要指定就走 `?params={"source_language":"zh"}`；只出文字（不生成译音）OpenAI 的接口里也没有，模型能只出文字时走 `?params={"modality":"text"}`，这时没有 `session.output_audio.delta`。增量只追加：模型改写已发出的字时，这一句后续增量停发。`expires_at` 回 0（Vox 会话不过期）。driver 的 `turn_end` 只看 `error`：某段翻译失败而会话还在时回一个 `error` 事件。
 
 openai-node 的 `OpenAIRealtimeTranslationWS` 只认 https，直连本机明文 Vox 需要自己加一层 TLS；Python SDK 没有这个限制。
 
