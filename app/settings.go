@@ -31,6 +31,8 @@ type AppSettings struct {
 	VRChat  vrchat.Config   `json:"vrchat"`
 	// Hotkeys：用户启用过全局热键。启动时自动重新绑定（桌面记得按键，一般不再弹框）。
 	Hotkeys bool `json:"hotkeys"`
+	// Plugins 是各个独立插件启用没有、填的设置（按插件 id，见 plugins.go）。
+	Plugins map[string]PluginSettings `json:"plugins,omitempty"`
 }
 
 func defaultSettings() AppSettings {
@@ -164,6 +166,7 @@ func (s *VoxService) applySettings() {
 	if st.Hotkeys {
 		go s.restoreHotkeys()
 	}
+	s.startPlugins()
 }
 
 // LoadSettings 给主窗口加载时用：返回当前设置。legacy 是主窗口 localStorage 里旧的设置（没有就传空串）：

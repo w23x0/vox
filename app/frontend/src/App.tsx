@@ -20,6 +20,7 @@ import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
 import ModelSettings from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
+import PluginSettings from "./PluginSettings";
 import { Switch } from "@/components/ui/switch";
 import { autoPick, canSource, canTarget, makeNames, modelLabel, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
 
@@ -288,6 +289,7 @@ export default function App() {
             <NavGroup>送到哪里</NavGroup>
             <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
             <TabsTrigger value="vrchat">VRChat 聊天框</TabsTrigger>
+            <TabsTrigger value="plugins">插件</TabsTrigger>
             <NavGroup>其它</NavGroup>
             <TabsTrigger value="hotkeys">热键</TabsTrigger>
             <TabsTrigger value="api">接口</TabsTrigger>
@@ -300,6 +302,9 @@ export default function App() {
           </TabsContent>
           <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
             <VRChatSettings {...vrchat} />
+          </TabsContent>
+          <TabsContent value="plugins" className="min-h-0 overflow-y-auto">
+            <PluginSettings />
           </TabsContent>
           <TabsContent value="hotkeys" className="min-h-0 overflow-y-auto">
             <HotkeySettings {...hotkeys} />
