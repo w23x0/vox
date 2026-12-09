@@ -9,8 +9,8 @@ package pluginapi
 //	POST   /v1/plugin/pairing/friends               按对方配对码加熟人 {"code":"vox-pair1:…","name":"可选"}
 //	PATCH  /v1/plugin/pairing/friends/{id}          改名字和两个允许开关 {"name":…,"allow_token":…,"allow_own":…}
 //	DELETE /v1/plugin/pairing/friends/{id}          移出名单（立即断开）
-//	POST   /v1/plugin/pairing/friends/{id}/talk     开始对他说话（「让别人听懂我」多一个输出）
-//	DELETE /v1/plugin/pairing/friends/{id}/talk     停止对他说话
+//	POST   /v1/plugin/pairing/friends/{id}/talk     开始对 TA 说话（「让别人听懂我」多一个输出）
+//	DELETE /v1/plugin/pairing/friends/{id}/talk     停止对 TA 说话
 
 import (
 	"context"

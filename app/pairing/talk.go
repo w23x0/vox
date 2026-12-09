@@ -19,7 +19,7 @@ var dialTimeout = 4 * time.Second
 // incoming 是熟人正在对本机说的一路。
 type incoming struct {
 	friend string
-	key    string // 本机在替他调时用的密钥（peergw.KeyToken / KeyOwn）；只收字幕时为空
+	key    string // 本机在替 TA 调时用的密钥（peergw.KeyToken / KeyOwn）；只收字幕时为空
 	cancel context.CancelCauseFunc
 }
 
@@ -85,7 +85,7 @@ func (h *Host) serveTalk(ctx context.Context, sc *node.ServerConn, ten *engine.T
 }
 
 // Talk 连上熟人 id、按 peergw 选好走法，返回说话这一侧（Identity、Token 由这里填）。连不上就报错，不改走别的路。
-// 返回的 Speaker 在 Frames 关闭前算「正在对他说话」；移出名单时会被关掉。
+// 返回的 Speaker 在 Frames 关闭前算「正在对 TA 说话」；移出名单时会被关掉。
 func (h *Host) Talk(ctx context.Context, id string, o peergw.SpeakOptions) (*peergw.Speaker, error) {
 	if h.o.Identity == nil {
 		return nil, errNoIdentity
@@ -119,7 +119,7 @@ func (h *Host) Talk(ctx context.Context, id string, o peergw.SpeakOptions) (*pee
 	return s, nil
 }
 
-// Untrack 在 Speaker 的 Frames 关闭后由调用方调，状态里不再算「正在对他说话」。
+// Untrack 在 Speaker 的 Frames 关闭后由调用方调，状态里不再算「正在对 TA 说话」。
 func (h *Host) Untrack(s *peergw.Speaker) {
 	h.mu.Lock()
 	n := len(h.out)

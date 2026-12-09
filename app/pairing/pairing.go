@@ -10,8 +10,8 @@
 // 这个身份）。所以互加之后即互相允许，移出名单立即断开。
 //
 // 一个人说话、另一个人看字（gateway/peergw 的 talk）：
-//   - 看字（本机是 A）：节点入口收到熟人的 talk，按这个熟人的两个允许开关决定能不能替他调
-//     （用他的令牌 / 用本机的额度），结果交给 Options.OnTalk（外壳把字幕发进字幕总线）。
+//   - 看字（本机是 A）：节点入口收到熟人的 talk，按这个熟人的两个允许开关决定能不能替 TA 调
+//     （用 TA 的令牌 / 用本机的额度），结果交给 Options.OnTalk（外壳把字幕发进字幕总线）。
 //   - 说话（本机是 B）：Talk 按对方配对码里的地址连过去（先直连，再经牵线节点打洞），交给 peergw.Speak。
 //     连不上就是连不上，不改走别的路。
 //
@@ -59,11 +59,11 @@ type Friend struct {
 	// Addrs 是对方的可达地址（ws(s)://…/v1/node），Rendezvous 是对方挂的牵线节点；都来自对方的配对码。
 	Addrs      []string `json:"addrs,omitempty"`
 	Rendezvous string   `json:"rendezvous,omitempty"`
-	// Invite 是对方签给本机的 talk 凭证（来自对方的配对码），本机对他说话时出示。
+	// Invite 是对方签给本机的 talk 凭证（来自对方的配对码），本机对 TA 说话时出示。
 	Invite string `json:"invite"`
-	// AllowToken：允许他把语音交给本机，本机用他签的短期令牌替他调（他出钱）。
+	// AllowToken：允许 TA 把语音交给本机，本机用 TA 签的短期令牌替 TA 调（TA 出钱）。
 	AllowToken bool `json:"allow_token,omitempty"`
-	// AllowOwn：允许本机用自己的额度替他调（本机出钱）。只在他给不了令牌时才会用到。
+	// AllowOwn：允许本机用自己的额度替 TA 调（本机出钱）。只在 TA 给不了令牌时才会用到。
 	AllowOwn bool `json:"allow_own,omitempty"`
 }
 
@@ -104,12 +104,12 @@ type FriendStatus struct {
 	Rendezvous string    `json:"rendezvous,omitempty"`
 	AllowToken bool      `json:"allow_token"`
 	AllowOwn   bool      `json:"allow_own"`
-	// Listening：他正在对本机说话（本机看字）的连接数；Speaking：本机正在对他说话。
+	// Listening：TA 正在对本机说话（本机看字）的连接数；Speaking：本机正在对 TA 说话。
 	Listening int  `json:"listening"`
 	Speaking  bool `json:"speaking"`
-	// Route 是本机对他说话这一路选的走法（peergw.Decision 的说法）；没在说话时为空。
+	// Route 是本机对 TA 说话这一路选的走法（peergw.Decision 的说法）；没在说话时为空。
 	Route string `json:"route,omitempty"`
-	// Expired：他给的凭证过期了，要他重新给配对码。
+	// Expired：对方给的凭证过期了，要对方重新给配对码。
 	Expired bool `json:"expired,omitempty"`
 }
 
@@ -253,7 +253,7 @@ func (h *Host) inviteLocked() (string, error) {
 	return s, nil
 }
 
-// Code 返回本机的配对码（发给熟人，他粘贴到他那边的配对插件里）。
+// Code 返回本机的配对码（发给熟人，对方粘贴到自己那边的配对插件里）。
 func (h *Host) Code() (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -394,7 +394,7 @@ func (h *Host) Add(codeText, name string) (Friend, error) {
 	return f, err
 }
 
-// Remove 移出名单：立即断开他正在对本机说的话，也停掉本机正在对他说的话。
+// Remove 移出名单：立即断开 TA 正在对本机说的话，也停掉本机正在对 TA 说的话。
 func (h *Host) Remove(id string) error {
 	h.mu.Lock()
 	i, ok := h.friendLocked(id)
@@ -421,7 +421,7 @@ func (h *Host) Remove(id string) error {
 	return nil
 }
 
-// Update 改名字或允许开关。关掉某个允许时，正在按它替他调的连接立即断开。
+// Update 改名字或允许开关。关掉某个允许时，正在按它替 TA 调的连接立即断开。
 func (h *Host) Update(id string, p Patch) error {
 	h.mu.Lock()
 	i, ok := h.friendLocked(id)

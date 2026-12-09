@@ -43,7 +43,7 @@ func (s *VoxService) newPairing(id *stream.Identity, revocations string, st pair
 	})
 }
 
-// pairingOwnProfile 是允许「用我的额度替他调」时用的模型：「听懂别人」选的那个（没选就按目标语种自动挑）。
+// pairingOwnProfile 是允许「用我的额度替 TA 调」时用的模型：「听懂别人」选的那个（没选就按目标语种自动挑）。
 // 看字的人读的就是这条流水线的语种，所以用它的模型最自然。
 func (s *VoxService) pairingOwnProfile() string {
 	cfg := s.settings().Listen
@@ -104,7 +104,7 @@ type pairingAPI struct{ s *VoxService }
 func (p pairingAPI) Status() pairing.Status { return p.s.api.pair.Status() }
 func (p pairingAPI) Hold() func()           { return p.s.api.pair.Hold() }
 
-// Remove 移出名单：先停掉本机对他说的话（流水线里少一路），再断开他对本机说的话。
+// Remove 移出名单：先停掉本机对 TA 说的话（流水线里少一路），再断开 TA 对本机说的话。
 func (p pairingAPI) Remove(id string) error {
 	_ = p.StopTalk(id)
 	return p.s.api.pair.Remove(id)

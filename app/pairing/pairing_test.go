@@ -341,7 +341,7 @@ func TestOneSidedRemoveAndRelease(t *testing.T) {
 	}
 }
 
-// 本机移出对方：本机正在对他说的话也停掉。
+// 本机移出对方：本机正在对 TA 说的话也停掉。
 func TestRemoveStopsOutgoing(t *testing.T) {
 	a := newSide(t, "A", nil)
 	b := newSide(t, "B", map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
