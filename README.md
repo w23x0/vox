@@ -82,7 +82,7 @@ go test ./...
 WebRTC 的 ICE 服务器缺省为空（本机/局域网够用）；`-ice-server stun:host:port` 可重复添加，
 TURN 凭据写在配置文件的 `"webrtc":{"ice_servers":[{"urls":["turn:host:3478"],"username":"…","credential":"…"}]}` 里。
 
-`VOX_ALIYUN_ENDPOINT` 可覆盖百炼地域根地址（只写协议和主机，如 `https://dashscope-intl.aliyuncs.com`），
+`VOX_ALIYUN_ENDPOINT` 可覆盖百炼地域根地址（如 `https://dashscope-intl.aliyuncs.com`；反代可带路径前缀），
 HTTP 与 WebSocket 路径由 driver 自己拼。
 
 ## 如何运行桌面 App（Linux）

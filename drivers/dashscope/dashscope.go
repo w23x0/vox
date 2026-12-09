@@ -12,7 +12,8 @@
 //
 // 识别模型另有 asr_api（openai / dashscope / ws / realtime / filetrans）：强制走某种接口，模型名推断不出来时必填。
 //
-// endpoint 是地域根地址（只含协议和主机），HTTP 与 WebSocket 路径由 driver 拼接；
+// endpoint 是地域根地址，HTTP 与 WebSocket 路径由 driver 接在后面拼。阿里云自己的地址只取协议和主机；
+// 别的主机（挂在路径前缀下的反代，如 https://proxy.example.com/dashscope）保留路径前缀；
 // 写 "auto" 时按密钥自动识别北京站 / 国际站（见 region.go）；
 // 缺省读环境变量 VOX_ALIYUN_ENDPOINT，再缺省为北京地域。
 package dashscope
@@ -62,6 +63,15 @@ func (c config) upstream() string {
 	return upstreamOf(c.Endpoint, c.Model)
 }
 
+// rootOf 返回各协议路径要接在后面的根地址。阿里云自己的地址（*.aliyuncs.com）照旧只留协议和主机，
+// 用户贴了带路径的官方地址（如 …/compatible-mode/v1）也能用；别的主机（反代）保留路径前缀，去掉结尾的 /。
+func rootOf(u *url.URL) string {
+	if strings.HasSuffix(strings.ToLower(u.Hostname()), ".aliyuncs.com") {
+		return u.Scheme + "://" + u.Host
+	}
+	return strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/")
+}
+
 // Open 解析配置并在启动时就检查密钥是否存在（只检查有无，不读出来打印）。
 // 密钥默认按环境变量名引用而不是写进配置，这样多租户各用各的 key 时配置文件里也没有明文。
 func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
@@ -84,10 +94,10 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 		c.Endpoint, c.reg = defaultEndpoint, autoRegion()
 	}
 	u, err := url.Parse(c.Endpoint)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("dashscope: endpoint %q must look like https://host or be %q", c.Endpoint, endpointAuto)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("dashscope: endpoint %q must look like https://host[/path] or be %q", c.Endpoint, endpointAuto)
 	}
-	c.Endpoint = u.Scheme + "://" + u.Host // 只保留根地址，路径由各协议自己拼
+	c.Endpoint = rootOf(u)
 	if c.reg == nil {
 		c.reg = fixedRegion(c.Endpoint)
 	}

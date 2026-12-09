@@ -568,3 +568,71 @@ func TestUpstreamPriced(t *testing.T) {
 		t.Error("openai/gpt-realtime-translate not priced in catalog")
 	}
 }
+
+// 自定义地址（本机 Ollama / vLLM / 自建兼容服务）：可以不填密钥，这时不发 Authorization 头；Upstream 留空，不冒充 OpenAI。
+func TestCustomEndpointWithoutKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	var gotAuth []string
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotPath = r.Header.Values("Authorization"), r.URL.Path
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer srv.Close()
+	m, err := Driver{}.Open(json.RawMessage(fmt.Sprintf(`{"model":"llama3","endpoint":%q}`, srv.URL+"/v1/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up := m.(contract.Describer).Spec().Upstream; up != "" {
+		t.Errorf("custom endpoint upstream = %q, want empty", up)
+	}
+	in := make(chan contract.Frame, 1)
+	in <- contract.Text("hi")
+	close(in)
+	if err := m.Run(context.Background(), contract.Call{Mode: contract.Unary, In: in, Out: wsfake.NewSink(), Report: func(contract.Usage) {}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotAuth) != 0 || gotPath != "/v1/chat/completions" {
+		t.Errorf("auth %v path %q", gotAuth, gotPath)
+	}
+
+	// 实时协议同样不带头。
+	rm, err := Driver{}.Open(json.RawMessage(`{"model":"gpt-realtime-2","endpoint":"http://127.0.0.1:1/v1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := authHeader(rm.(*realtimeModel).key); len(h) != 0 {
+		t.Errorf("realtime header = %v", h)
+	}
+}
+
+func TestOfficialEndpointNeedsKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("VOX_OPENAI_ENDPOINT", "")
+	for _, raw := range []string{
+		`{"model":"gpt-4.1"}`,
+		`{"model":"gpt-4.1","endpoint":"https://api.openai.com/v1"}`,
+		`{"model":"gpt-4.1","endpoint":"https://API.openai.com/v1/"}`,
+		// 自定义地址但显式指定的环境变量没设：配置写错了，报错。
+		`{"model":"llama3","endpoint":"http://127.0.0.1:11434/v1","api_key_env":"VOX_TEST_OPENAI_KEY_UNSET"}`,
+	} {
+		if _, err := (Driver{}).Open(json.RawMessage(raw)); err == nil {
+			t.Errorf("%s: want error", raw)
+		}
+	}
+	m, err := Driver{}.Open(json.RawMessage(`{"model":"gpt-4.1","endpoint":"https://api.openai.com/v1","api_key":"k"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up := m.(contract.Describer).Spec().Upstream; up != "openai/gpt-4.1" {
+		t.Errorf("official upstream = %q", up)
+	}
+	// 自定义地址给了密钥照样发。
+	m, err = Driver{}.Open(json.RawMessage(`{"model":"x","endpoint":"https://proxy.example.com/v1","api_key":"k"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := authHeader(m.(*chatModel).key); h.Get("Authorization") != "Bearer k" {
+		t.Errorf("header = %v", h)
+	}
+}

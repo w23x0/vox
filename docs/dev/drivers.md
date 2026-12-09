@@ -28,6 +28,10 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 
 密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
 
+自定义地址：
+- `openai`：`endpoint` 主机不是 `api.openai.com`（本机 Ollama / vLLM / 自建兼容服务）时可以不给密钥，这时不发 `Authorization` 头（显式写了 `api_key_env` 但没设仍报错）；`Spec.Upstream` 留空，不按 OpenAI 的价格计费。
+- `dashscope` / `gemini`：厂商自己的地址只取协议和主机；别的主机（挂在路径前缀下的反代，如 `https://proxy.example.com/gemini`）保留路径前缀，协议路径接在后面。
+
 ## 写一个新 driver
 
 ### 1. 接口

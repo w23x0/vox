@@ -18,6 +18,11 @@
 // model 必填。endpoint 是 API 根地址（含 /v1，和官方 SDK 的 base_url 同义），缺省读环境变量 VOX_OPENAI_ENDPOINT，
 // 再缺省为 https://api.openai.com/v1。密钥的取法和 dashscope 一样：api_key_env 指定环境变量名（缺省 OPENAI_API_KEY），
 // api_key 只供进程内嵌入（桌面 App 从钥匙串取出后传入），配置文件里别写明文。
+//
+// endpoint 不是官方地址（主机不是 api.openai.com，例如本机 Ollama / vLLM / 自建兼容服务）时：
+//   - 密钥可以不填（没给 api_key、缺省的 OPENAI_API_KEY 也没设），这时不发 Authorization 头；
+//     显式写了 api_key_env 却没设，仍然报错（说明配置写错了）。
+//   - Spec.Upstream 留空：背后不一定是 OpenAI 的模型，不拿 openai/ 的价格去算钱。
 package openai
 
 import (
@@ -61,7 +66,20 @@ type config struct {
 	TranscriptionModel string `json:"transcription_model"`
 }
 
-func (c config) upstream() string { return "openai/" + c.Model }
+// upstream 返回模型目录里的引用。只有官方地址才报 openai/<model>；自定义地址背后是什么模型、什么价格都不知道，留空
+// （= 没声明上游，计费记为查不到价，兼容接口的 /v1/models 也不附目录信息），免得把第三方模型按 OpenAI 的价格算。
+func (c config) upstream() string {
+	if !isOfficial(c.Endpoint) {
+		return ""
+	}
+	return "openai/" + c.Model
+}
+
+// isOfficial 判断 endpoint 是不是 OpenAI 官方地址（按主机名）。
+func isOfficial(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
+}
 
 // Open 解析配置并检查密钥是否存在（只检查有无，不读出来打印）。
 func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
@@ -88,13 +106,16 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 
 	key := c.APIKey
 	if key == "" {
-		if c.APIKeyEnv == "" {
-			c.APIKeyEnv = defaultKeyEnv
+		env := c.APIKeyEnv
+		if env == "" {
+			env = defaultKeyEnv
 		}
-		key = os.Getenv(c.APIKeyEnv)
-		if key == "" {
-			return nil, fmt.Errorf("openai: env %s is not set", c.APIKeyEnv)
+		key = os.Getenv(env)
+		// 官方地址必须有密钥；自定义地址（本机 Ollama 等）可以没有，但显式指定的环境变量没设算配置错误。
+		if key == "" && (isOfficial(c.Endpoint) || c.APIKeyEnv != "") {
+			return nil, fmt.Errorf("openai: env %s is not set", env)
 		}
+		c.APIKeyEnv = env
 	}
 	c.APIKey = "" // 密钥只留在 model 的 key 字段一处，config 可能被打印或序列化
 
@@ -124,8 +145,11 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 }
 
 // authHeader 是三种协议共用的鉴权头。和 openai-python 一样只用 Authorization: Bearer
-// （testdata/sdk_*.json 的 handshake.headers）。
+// （testdata/sdk_*.json 的 handshake.headers）。没有密钥（只有自定义地址允许）时不发。
 func authHeader(key string) http.Header {
+	if key == "" {
+		return http.Header{}
+	}
 	return http.Header{"Authorization": {"Bearer " + key}}
 }
 
