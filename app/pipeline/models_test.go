@@ -24,7 +24,7 @@ func TestModelsAndPick(t *testing.T) {
 			}
 		}
 	}
-	if _, err := Pick(Models(nil), "", "", "zh", LanguageName); err != ErrNoModel {
+	if _, err := Pick(Models(nil), "", "", "zh", true, LanguageName); err != ErrNoModel {
 		t.Fatalf("没有可用模型时应报 ErrNoModel，实际 %v", err)
 	}
 
@@ -53,19 +53,19 @@ func TestModelsAndPick(t *testing.T) {
 		{"ja", "zh", "dashscope/livetranslate-src"}, // 指定源语种只有 3.5 能做
 		{"yue", "zh", "dashscope/livetranslate-src"},
 	} {
-		m, err := Pick(ms, "", c.src, c.dst, LanguageName)
+		m, err := Pick(ms, "", c.src, c.dst, true, LanguageName)
 		if err != nil || m.Name != c.want {
 			t.Fatalf("%s→%s：应选 %s，实际 %s %v", c.src, c.dst, c.want, m.Name, err)
 		}
 	}
 	// 指定了做不到的模型：报出原因，不悄悄换成别的。
-	if _, err := Pick(ms, "dashscope/livetranslate", "ja", "zh", LanguageName); err == nil || !strings.Contains(err.Error(), "只能自动识别") {
+	if _, err := Pick(ms, "dashscope/livetranslate", "ja", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "只能自动识别") {
 		t.Fatalf("3.8 指定源语种应报只能自动识别，实际 %v", err)
 	}
-	if _, err := Pick(ms, "openai/translate", "", "zh", LanguageName); err == nil || !strings.Contains(err.Error(), "未填写") {
+	if _, err := Pick(ms, "openai/translate", "", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "未填写") {
 		t.Fatalf("没密钥的模型应报缺密钥，实际 %v", err)
 	}
-	if _, err := Pick(ms, "", "", "xx", LanguageName); err == nil || !strings.Contains(err.Error(), "xx") {
+	if _, err := Pick(ms, "", "", "xx", true, LanguageName); err == nil || !strings.Contains(err.Error(), "xx") {
 		t.Fatalf("谁都做不到时应说明是哪对语种，实际 %v", err)
 	}
 }

@@ -26,7 +26,7 @@ const (
 // region 是一个模型实例用的地域。固定 endpoint 时只有一个候选。
 type region struct {
 	mu    sync.Mutex
-	cands []string // 根地址（https://host）
+	cands []string // 根地址（https://host[/path]）
 	found string   // 已确认的根地址；空 = 还没试出来
 }
 

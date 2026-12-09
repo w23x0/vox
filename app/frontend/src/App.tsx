@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Events } from "@wailsio/runtime";
 import { ArrowLeft, RefreshCw, Settings as SettingsIcon, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
-import type { Style } from "../bindings/github.com/w23x0/Vox/app/captionstyle/models";
+import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
-import type { Caption, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+import type { Caption, Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
 import type { Config as VRChatConfig } from "../bindings/github.com/w23x0/Vox/app/vrchat/models";
 import * as AppEvents from "../bindings/events";
@@ -21,7 +20,7 @@ import HotkeySettings from "./HotkeySettings";
 import ModelSettings, { keysSummary } from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
 import { Switch } from "@/components/ui/switch";
-import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, type Names } from "./lang";
+import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -50,42 +49,19 @@ function applyCaption(b: Board, c: Caption): Board {
   return { order, rows, alias };
 }
 
-// —— 设置记忆（localStorage，只是便利，读写失败就当没有）——
-// 悬浮字幕的 style 缺省（从没改过）时由 Go 给默认样式。
-export type SavedOverlay = { enabled: boolean; includeSpeak: boolean; style?: Style };
-type Settings = {
-  listenSrc: string;
-  listenDst: string;
-  speakSrc: string;
-  speakDst: string;
-  program: string;
-  mic: string;
-  listenModel?: string; // 用哪个模型（profile 名），空 = 按语种自动选
-  speakModel?: string;
-  overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
-  vrchat?: VRChatConfig; // 同上；从没存过时取 Go 的默认设置
-  hotkeys?: boolean; // 用户启用过全局热键：启动时自动重新绑定（桌面记得按键，一般不再弹框）
-};
-const defaults: Settings = {
-  listenSrc: "auto",
-  listenDst: "zh",
-  speakSrc: "auto",
-  speakDst: "en",
-  program: "",
-  mic: "",
-  overlay: { enabled: false, includeSpeak: false },
-};
-function loadSettings(): Settings {
+// —— 设置 ——
+// 设置由 Go 后端存（app/settings.go），这里只读写绑定。旧版存在 localStorage 的设置，第一次加载时交给后端迁移一次。
+const LEGACY_KEY = "vox.settings";
+function legacySettings(): string {
   try {
-    const saved = JSON.parse(localStorage.getItem("vox.settings") || "{}");
-    return { ...defaults, ...saved, overlay: { ...defaults.overlay, ...saved.overlay } };
+    return localStorage.getItem(LEGACY_KEY) ?? "";
   } catch {
-    return defaults;
+    return "";
   }
 }
-function saveSettings(s: Settings) {
+function dropLegacySettings() {
   try {
-    localStorage.setItem("vox.settings", JSON.stringify(s));
+    localStorage.removeItem(LEGACY_KEY);
   } catch {
     /* 忽略 */
   }
@@ -109,14 +85,20 @@ export default function App() {
   const [view, setView] = useState<View>("main");
   // 音频服务（PipeWire / PulseAudio）是否连着。没查到之前当作连着，免得启动时闪一下提示。
   const [audio, setAudio] = useState<AudioStatus>({ ok: true, detail: "" });
-  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
-  const overlay = useOverlay(settings.overlay, (o) => update({ overlay: o }));
-  const vrchat = useVRChat(settings.vrchat, (v) => update({ vrchat: v }));
-  const hotkeys = useHotkeys(!!settings.hotkeys, (on) => update({ hotkeys: on }));
+  const overlay = useOverlay();
+  const vrchat = useVRChat(settings?.vrchat);
+  const hotkeys = useHotkeys();
 
   useEffect(() => {
+    VoxService.LoadSettings(legacySettings())
+      .then((s) => {
+        setSettings(s);
+        dropLegacySettings(); // 后端已有设置文件（迁移过了，或本来就有），旧的不再需要
+      })
+      .catch((e) => console.error("读取设置失败", e));
     VoxService.Options().then((o) => setLangs(o.languages ?? []));
     VoxService.Keys().then((k) => setKeys(k ?? []));
     VoxService.Models().then((m) => setModels(m ?? []));
@@ -143,15 +125,21 @@ export default function App() {
   const names = makeNames(langs);
   const ready = usable(models).length > 0;
 
-  const update = (patch: Partial<Settings>) =>
-    setSettings((s) => {
-      const n = { ...s, ...patch };
-      saveSettings(n);
-      return n;
-    });
+  // 改一条流水线的设置：界面先变，再交给后端保存（热键开始翻译也用后端存的这份）。
+  const updatePipe = (kind: Kind, patch: Partial<PipelineConfig>) => {
+    if (!settings) return;
+    const key = kind === Kind.Listen ? "listen" : "speak";
+    const cfg = { ...settings[key], ...patch };
+    setSettings({ ...settings, [key]: cfg });
+    VoxService.SetPipelineSettings(cfg).catch((e) => console.error(errMsg(e)));
+  };
+  const updateListen = (patch: Partial<PipelineConfig>) => updatePipe(Kind.Listen, patch);
+  const updateSpeak = (patch: Partial<PipelineConfig>) => updatePipe(Kind.Speak, patch);
 
   const overlayOff = !overlay.support?.supported;
   const overlayOn = !!overlay.cfg?.enabled && !overlayOff;
+  if (!settings) return <div className="h-screen bg-muted/40" />;
+  const { listen, speak } = settings;
 
   return (
     <div className="flex h-screen flex-col gap-3 bg-muted/40 p-4">
@@ -189,21 +177,36 @@ export default function App() {
             models={models}
             langs={langs}
             names={names}
-            model={settings.listenModel ?? ""}
-            onModel={(listenModel) => update({ listenModel })}
-            src={settings.listenSrc}
-            dst={settings.listenDst}
-            onLang={(listenSrc, listenDst) => update({ listenSrc, listenDst })}
-            device={settings.program}
-            onDevice={(program) => update({ program })}
+            model={listen.model}
+            onModel={(model) => updateListen({ model })}
+            src={listen.source}
+            dst={listen.target}
+            onLang={(source, target) => updateListen({ source, target })}
+            device={listen.program}
+            onDevice={(program) => updateListen({ program })}
             status={status[Kind.Listen]}
             board={boards.listen}
             onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
             keyReady={ready}
             audioOK={audio.ok}
+            captions={listen.captions}
+            audio={listen.audio}
             outputs={
               <>
-                <Output label="耳机" hint="译音播到系统默认的输出设备" />
+                <Output
+                  label="字幕"
+                  hint="译文显示在下面，也送给悬浮字幕"
+                  checked={listen.captions}
+                  disabled={isActive(status[Kind.Listen])}
+                  onChange={(captions) => updateListen({ captions })}
+                />
+                <Output
+                  label="耳机"
+                  hint="译音播到系统默认的输出设备"
+                  checked={listen.audio}
+                  disabled={isActive(status[Kind.Listen])}
+                  onChange={(audio) => updateListen({ audio })}
+                />
                 <Output
                   label="悬浮字幕"
                   hint={overlayOff ? overlay.support?.reason || "当前桌面不支持" : "叠在所有窗口上面，包括全屏游戏和视频"}
@@ -222,21 +225,36 @@ export default function App() {
             models={models}
             langs={langs}
             names={names}
-            model={settings.speakModel ?? ""}
-            onModel={(speakModel) => update({ speakModel })}
-            src={settings.speakSrc}
-            dst={settings.speakDst}
-            onLang={(speakSrc, speakDst) => update({ speakSrc, speakDst })}
-            device={settings.mic}
-            onDevice={(mic) => update({ mic })}
+            model={speak.model}
+            onModel={(model) => updateSpeak({ model })}
+            src={speak.source}
+            dst={speak.target}
+            onLang={(source, target) => updateSpeak({ source, target })}
+            device={speak.mic}
+            onDevice={(mic) => updateSpeak({ mic })}
             status={status[Kind.Speak]}
             board={boards.speak}
             onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
             keyReady={ready}
             audioOK={audio.ok}
+            captions={speak.captions}
+            audio={speak.audio}
             outputs={
               <>
-                <Output label="Vox 虚拟麦克风" hint="在 Discord、游戏里把它选为输入设备，对方听到译后的声音" />
+                <Output
+                  label="字幕"
+                  hint="译文显示在下面，也送给 VRChat 聊天框和悬浮字幕"
+                  checked={speak.captions}
+                  disabled={isActive(status[Kind.Speak])}
+                  onChange={(captions) => updateSpeak({ captions })}
+                />
+                <Output
+                  label="Vox 虚拟麦克风"
+                  hint="在 Discord、游戏里把它选为输入设备，对方听到译后的声音"
+                  checked={speak.audio}
+                  disabled={isActive(status[Kind.Speak])}
+                  onChange={(audio) => updateSpeak({ audio })}
+                />
                 <Output
                   label="VRChat 聊天框"
                   hint={
@@ -302,8 +320,8 @@ function NavGroup({ children }: { children: ReactNode }) {
   return <div className="px-1.5 pt-3 pb-1 text-xs text-muted-foreground first:pt-0">{children}</div>;
 }
 
-// Output 是面板里「送到」的一行：这一路的结果去哪儿。没有开关的是一直送的（耳机、虚拟麦克风）。
-// 常用的开关放在这里，细节（样式、地址、名单）点「设置」进对应一节。
+// Output 是面板里「送到」的一行：这一路的结果去哪儿，每行一个开关。
+// 字幕、译音（耳机 / 虚拟麦克风）在开始时生效，翻译中不能改；细节（样式、地址、名单）点「设置」进对应一节。
 function Output(p: {
   label: string;
   hint: string;
@@ -333,57 +351,33 @@ function Output(p: {
   );
 }
 
-// 悬浮字幕的状态放在 App 一级：启动时就要把保存的设置推给 Go（不管设置页有没有打开）。
-// Go 校正样式后返回实际生效的设置；之后每改一项推一次并保存，悬浮窗实时跟着变。
-function useOverlay(saved: SavedOverlay, onSaved: (c: SavedOverlay) => void) {
+// 悬浮字幕：设置由后端存、启动时后端自己应用（不等主窗口）。这里读当前生效的设置，并跟着 overlay 事件更新
+// （全局热键切换、样式校正都会推过来）；每改一项交给后端应用并保存。
+function useOverlay() {
   const [support, setSupport] = useState<OverlaySupport | null>(null);
   const [cfg, setCfg] = useState<OverlayConfig | null>(null);
   const [error, setError] = useState("");
 
-  const push = useCallback(
-    (next: OverlayConfig) =>
-      VoxService.SetOverlay(next)
-        .then(setCfg)
-        .catch((e) => setError(errMsg(e))),
-    [],
-  );
-
   useEffect(() => {
     VoxService.OverlaySupport().then(setSupport);
-    // 没存过样式就传空样式，Go 换成默认样式。
-    push({ enabled: saved.enabled, includeSpeak: saved.includeSpeak, style: saved.style ?? ({} as Style) });
+    const off = Events.On(AppEvents.Overlay, (ev) => setCfg(ev.data));
+    VoxService.OverlayConfig().then((c) => setCfg((cur) => cur ?? c));
+    return off;
   }, []);
 
   const change = (next: OverlayConfig) => {
     setError("");
     setCfg(next);
-    onSaved(next);
-    push(next);
+    VoxService.SetOverlay(next)
+      .then(setCfg)
+      .catch((e) => setError(errMsg(e)));
   };
-
-  // 全局热键「显示 / 隐藏悬浮字幕」：等同于在设置页拨开关。
-  const latest = useRef({ cfg, support, change });
-  latest.current = { cfg, support, change };
-  useEffect(
-    () =>
-      onHotkey("toggle-overlay", () => {
-        const { cfg, support, change } = latest.current;
-        if (cfg && support?.supported) change({ ...cfg, enabled: !cfg.enabled });
-      }),
-    [],
-  );
   return { support, cfg, error, change };
 }
 
-// onHotkey 订阅一个全局热键动作的按下，返回取消订阅函数。
-function onHotkey(action: string, fn: () => void) {
-  return Events.On(AppEvents.Hotkey, (ev) => {
-    if (ev.data.action === action && ev.data.pressed) fn();
-  });
-}
-
-// 全局热键：上次启用过就在启动时自动重新绑定。绑定要等桌面对话框，期间 busy。
-function useHotkeys(saved: boolean, onSaved: (on: boolean) => void) {
+// 全局热键：启用过的话后端启动时自己重新绑定，按键也由后端直接执行。这里只显示状态、启用 / 停用。
+// 绑定要等桌面对话框，期间 busy。
+function useHotkeys() {
   const [status, setStatus] = useState<HotkeyStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -392,30 +386,20 @@ function useHotkeys(saved: boolean, onSaved: (on: boolean) => void) {
     setError("");
     setBusy(true);
     VoxService.EnableHotkeys()
-      .then((st) => {
-        setStatus(st);
-        onSaved(true);
-      })
-      .catch((e) => {
-        setError(errMsg(e));
-        onSaved(false);
-      })
+      .then(setStatus)
+      .catch((e) => setError(errMsg(e)))
       .finally(() => setBusy(false));
   };
 
   useEffect(() => {
     const off = Events.On(AppEvents.Hotkeys, (ev) => setStatus(ev.data));
-    VoxService.HotkeyStatus().then((st) => {
-      setStatus(st);
-      if (saved && st.supported && !st.enabled) enable();
-    });
+    VoxService.HotkeyStatus().then(setStatus);
     return off;
   }, []);
 
   const disable = () => {
     setError("");
     VoxService.DisableHotkeys().then(setStatus);
-    onSaved(false);
   };
   const configure = () => {
     setError("");
@@ -424,15 +408,15 @@ function useHotkeys(saved: boolean, onSaved: (on: boolean) => void) {
   return { status, busy, error, enable, disable, configure };
 }
 
-// VRChat 聊天框输出：和悬浮字幕一样，启动时就把保存的设置推给 Go，之后每改一项推一次并保存。
-// Go 补齐地址/端口后返回实际生效的设置；地址无效时返回错误，输出保持关闭。
-function useVRChat(saved: VRChatConfig | undefined, onSaved: (c: VRChatConfig) => void) {
+// VRChat 聊天框输出：设置由后端存、启动时后端自己应用。主窗口加载时把保存的设置再应用一次，拿到实际生效的设置
+// 和连不上的原因（同一份设置重复应用没有副作用）；之后每改一项交给后端应用并保存。
+function useVRChat(saved: VRChatConfig | undefined) {
   const [cfg, setCfg] = useState<VRChatConfig | null>(null);
   const [error, setError] = useState("");
 
   const push = useCallback(
     (next: VRChatConfig) =>
-      VoxService.SetVRChat(next)
+      VoxService.SetVRChatSettings(next)
         .then(setCfg)
         .catch((e) => {
           setCfg({ ...next, enabled: false });
@@ -441,15 +425,17 @@ function useVRChat(saved: VRChatConfig | undefined, onSaved: (c: VRChatConfig) =
     [],
   );
 
+  const loaded = useRef(false);
   useEffect(() => {
-    if (saved) push(saved);
-    else VoxService.DefaultVRChatConfig().then(push);
-  }, []);
+    if (saved && !loaded.current) {
+      loaded.current = true;
+      push(saved);
+    }
+  }, [saved]);
 
   const change = (next: VRChatConfig) => {
     setError("");
     setCfg(next);
-    onSaved(next);
     push(next);
   };
   return { cfg, error, change };
@@ -490,6 +476,8 @@ type PanelProps = {
   onClear: () => void;
   keyReady: boolean;
   audioOK: boolean;
+  captions: boolean; // 输出开关：字幕
+  audio: boolean; // 输出开关：译音（耳机 / 虚拟麦克风）
   outputs: ReactNode; // 「送到」：这一路的结果去哪儿
 };
 
@@ -539,23 +527,10 @@ function Panel(p: PanelProps) {
       source: p.src,
       target: p.dst,
       model: p.model,
+      captions: p.captions,
+      audio: p.audio,
     }).catch((e) => setError(errMsg(e)));
   };
-
-  // 全局热键「开始 / 停止」：和点按钮完全一样，缺条件时把原因显示在面板里。
-  const latest = useRef({ active, start, p });
-  latest.current = { active, start, p };
-  useEffect(
-    () =>
-      onHotkey(`toggle-${p.kind}`, () => {
-        const { active, start, p } = latest.current;
-        if (active) VoxService.Stop(p.kind);
-        else if (!p.keyReady) setError("请先在「设置 → 模型」里填写任意一家厂商的密钥");
-        else if (p.kind === Kind.Listen && !p.device) setError("请先选择要抓的程序");
-        else start();
-      }),
-    [p.kind],
-  );
 
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -575,7 +550,7 @@ function Panel(p: PanelProps) {
   // 模型和语种的选项：内核报了什么能力就列什么，做不到的置灰并写明原因（判断见 lang.ts）。
   const chosen = p.models.find((m) => m.name === p.model);
   const candidates = chosen ? [chosen] : usable(p.models);
-  const picked = chosen ?? autoPick(p.models, p.src, p.dst, p.names);
+  const picked = chosen ?? autoPick(p.models, p.src, p.dst, p.audio, p.names);
   const noModel = usable(p.models).length === 0 ? "未填写密钥" : "";
   const srcOptions = sourceUniverse(p.models, p.langs).map((c) => {
     const ok = candidates.some((m) => canSource(m.translate, c));
@@ -591,18 +566,20 @@ function Panel(p: PanelProps) {
   const modelOptions = [
     { value: AUTO_MODEL, label: "自动选择", note: picked && !chosen ? `（将用${picked.title}）` : "" },
     ...p.models.map((m) => {
-      const reason = m.unavailable || why(m.translate, p.src, p.dst, p.names);
+      const reason = m.unavailable || whyModel(m, p.src, p.dst, p.audio, p.names);
       return { value: m.name, label: m.title, disabled: !!reason, note: reason ? `（${reason}）` : "" };
     }),
   ];
   // 指定的模型或自动选中的模型做不到这对语种时，在按钮旁边说明。
-  const pairProblem = noModel
-    ? ""
-    : chosen
-      ? chosen.unavailable || why(chosen.translate, p.src, p.dst, p.names)
-      : picked
-        ? ""
-        : `已填密钥的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
+  const pairProblem = !p.captions && !p.audio
+    ? "字幕和译音至少要开一个"
+    : noModel
+      ? ""
+      : chosen
+        ? chosen.unavailable || whyModel(chosen, p.src, p.dst, p.audio, p.names)
+        : picked
+          ? ""
+          : `已填密钥的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
   const noList = picked && picked.translate && !picked.translate.targets?.length;
 
   return (

@@ -67,6 +67,7 @@ func main() {
 			UniqueID: "io.github.w23x0.vox",
 			// 第二个实例把启动器给它的激活令牌转交过来，首实例拿它激活窗口（见 activation_linux.go）。
 			AdditionalData: map[string]string{activationTokenKey: token},
+			// 主窗口关掉后只是隐藏（见下），再启动一次也是这样把它叫回来。
 			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
 				if mainWin == nil {
 					return
@@ -99,13 +100,27 @@ func main() {
 		BackgroundColour: application.NewRGB(250, 250, 250),
 		URL:              "/",
 	})
-	// 关主窗口 = 退出 App。悬浮窗也算一个窗口，得一起关掉，否则 Wails 认为还有窗口开着而不退出。
-	mainWin.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { svc.closeOverlay() })
+	// 关主窗口只是把它藏起来：进程、悬浮字幕、全局热键、本机接口照常工作。真正退出走托盘菜单「退出」
+	// （或 Ctrl+C / SIGTERM）。退出时 Wails 也会走到这里，取消关闭不影响退出：它随后直接结束主循环。
+	mainWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		mainWin.Hide()
+		e.Cancel()
+	})
+	setupTray(app, func() {
+		mainWin.UnMinimise()
+		mainWin.Show()
+		mainWin.Focus() // 没有激活令牌：Wayland 上抢焦点可能被合成器拒绝，窗口照样会出来
+	})
+
+	// 设置由后端存（settings.go）：应用启动后按设置打开悬浮字幕、VRChat 聊天框，重新绑定全局热键，不等主窗口。
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		go svc.applySettings()
+	})
 
 	if *listen != "" {
 		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 			go func() {
-				err := svc.Start(pipeline.Config{Kind: pipeline.Listen, Program: *listen, Output: *out, Source: *from, Target: *to})
+				err := svc.Start(pipeline.Config{Kind: pipeline.Listen, Program: *listen, Output: *out, Source: *from, Target: *to, Captions: true, Audio: true})
 				if err != nil {
 					log.Printf("-listen %s: %v", *listen, err)
 				}

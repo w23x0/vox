@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/w23x0/Vox/catalog"
 	"github.com/w23x0/Vox/contract"
@@ -123,9 +124,33 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 	if cfg.ID == "" {
 		return nil, errors.New("engine: tenant id is empty")
 	}
-	models := make(map[string]boundModel, len(cfg.Profiles))
+	ps, err := openProfiles(cfg.Profiles, cfg.MyMachines)
+	if err != nil {
+		return nil, err
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, dup := e.tenants[cfg.ID]; dup {
+		return nil, fmt.Errorf("engine: tenant %q already exists", cfg.ID)
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	t := &Tenant{
+		id: cfg.ID, e: e, ctx: ctx, cancel: cancel,
+		max:      cfg.MaxSessions,
+		stats:    &routeStats{m: map[string]*CandidateStats{}},
+		sessions: map[string]*Session{},
+	}
+	t.set.Store(ps)
+	e.tenants[cfg.ID] = t
+	return t, nil
+}
+
+// openProfiles 用各 driver 打开全部 profile 并校验路线，得到一份新的 profileSet。
+func openProfiles(profiles map[string]Profile, myMachines []string) (*profileSet, error) {
+	models := make(map[string]boundModel, len(profiles))
 	routes := map[string]RouteConfig{}
-	for name, p := range cfg.Profiles {
+	for name, p := range profiles {
 		if p.Route != nil {
 			if p.Driver != "" || len(p.Config) > 0 {
 				return nil, fmt.Errorf("engine: profile %q: route and driver are mutually exclusive", name)
@@ -157,22 +182,24 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 			}
 		}
 	}
+	return &profileSet{models: models, routes: routes, mine: slices.Clone(myMachines)}, nil
+}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if _, dup := e.tenants[cfg.ID]; dup {
-		return nil, fmt.Errorf("engine: tenant %q already exists", cfg.ID)
+// Replace 整体替换租户的 profile（模型和路线）与「我的机器」名单，不用关掉重建租户。
+//
+// 新配置先全部打开、校验，任何一个出错就整体不换（返回错误，旧配置照常可用）。
+// 换上之后：已经开着的会话继续用它打开时选定的模型，直到结束；之后 Open 的会话用新配置。
+// 选路的延迟统计按 profile 名保留，同名候选沿用原来的样本。
+func (t *Tenant) Replace(profiles map[string]Profile, myMachines []string) error {
+	ps, err := openProfiles(profiles, myMachines)
+	if err != nil {
+		return err
 	}
-	ctx, cancel := context.WithCancel(e.ctx)
-	t := &Tenant{
-		id: cfg.ID, e: e, ctx: ctx, cancel: cancel,
-		models: models, routes: routes, max: cfg.MaxSessions,
-		mine:     slices.Clone(cfg.MyMachines),
-		stats:    &routeStats{m: map[string]*CandidateStats{}},
-		sessions: map[string]*Session{},
+	if t.ctx.Err() != nil {
+		return fmt.Errorf("engine: tenant %q is closed", t.id)
 	}
-	e.tenants[cfg.ID] = t
-	return t, nil
+	t.set.Store(ps)
+	return nil
 }
 
 // Tenant 按 ID 查租户。
@@ -206,15 +233,21 @@ type boundModel struct {
 	hidden bool
 }
 
+// profileSet 是租户某一时刻的全部 profile。创建后只读：Replace 换的是整份（原子地换指针），
+// 不改旧的，所以拿到一份的人不用加锁，同一次操作里也应只取一次（t.profiles()），前后才一致。
+type profileSet struct {
+	models map[string]boundModel
+	routes map[string]RouteConfig
+	mine   []string // 「我的机器」，见 TenantConfig.MyMachines
+}
+
 // Tenant 是一个租户：自己的 profile 集合、会话表和会话上限。
 type Tenant struct {
 	id     string
 	e      *Engine
 	ctx    context.Context
 	cancel context.CancelFunc
-	models map[string]boundModel  // 创建后只读，无需加锁
-	routes map[string]RouteConfig // 同上
-	mine   []string               // 同上
+	set    atomic.Pointer[profileSet] // 当前的 profile，Replace 整体替换
 	max    int
 	stats  *routeStats
 
@@ -225,6 +258,9 @@ type Tenant struct {
 // ID 返回租户 ID。
 func (t *Tenant) ID() string { return t.id }
 
+// profiles 取当前这一份 profile。
+func (t *Tenant) profiles() *profileSet { return t.set.Load() }
+
 // ProfileInfo 是对外展示的 profile 摘要（不含配置，配置里可能有敏感项）。
 type ProfileInfo struct {
 	Name   string         `json:"name"`
@@ -234,18 +270,20 @@ type ProfileInfo struct {
 }
 
 // Profiles 列出租户可用的 profile。
-func (t *Tenant) Profiles() []ProfileInfo {
-	out := make([]ProfileInfo, 0, len(t.models)+len(t.routes))
-	for n, m := range t.models {
+func (t *Tenant) Profiles() []ProfileInfo { return t.profileInfos(t.profiles()) }
+
+func (t *Tenant) profileInfos(ps *profileSet) []ProfileInfo {
+	out := make([]ProfileInfo, 0, len(ps.models)+len(ps.routes))
+	for n, m := range ps.models {
 		if m.hidden {
 			continue
 		}
 		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
 	}
-	for n, rc := range t.routes {
-		pi := ProfileInfo{Name: n, Route: t.routeInfo(rc)}
+	for n, rc := range ps.routes {
+		pi := ProfileInfo{Name: n, Route: t.routeInfo(ps, rc)}
 		for _, c := range rc.Candidates {
-			if pi.Spec = specOf(t.models[c].model); pi.Spec != nil {
+			if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
 				break
 			}
 		}
@@ -259,9 +297,10 @@ func (t *Tenant) Profiles() []ProfileInfo {
 // 所以只列不经别的机器就能调的；路线只报本机候选，Spec 也取自本机候选。
 // 本机候选都是直连厂商，路线安全等级是 direct。
 func (t *Tenant) Lendable() []ProfileInfo {
+	ps := t.profiles()
 	var out []ProfileInfo
-	for _, pi := range t.Profiles() {
-		ok, local := t.lendable(pi.Name)
+	for _, pi := range t.profileInfos(ps) {
+		ok, local := ps.lendable(pi.Name)
 		if !ok {
 			continue
 		}
@@ -272,7 +311,7 @@ func (t *Tenant) Lendable() []ProfileInfo {
 				if slices.Contains(local, c.Profile) {
 					ri.Candidates = append(ri.Candidates, c)
 					if pi.Spec == nil {
-						pi.Spec = specOf(t.models[c.Profile].model)
+						pi.Spec = specOf(ps.models[c.Profile].model)
 					}
 				}
 			}

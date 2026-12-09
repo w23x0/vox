@@ -16,7 +16,8 @@
 //	{"model": "gemini-3.1-flash-live-preview", "endpoint": "https://generativelanguage.googleapis.com",
 //	 "api_version": "v1beta", "api_key_env": "GEMINI_API_KEY"}
 //
-// model 必填。endpoint 缺省读环境变量 VOX_GEMINI_ENDPOINT，再缺省为 Gemini API 的官方地址；只支持 Gemini API（API key），
+// model 必填。endpoint 缺省读环境变量 VOX_GEMINI_ENDPOINT，再缺省为 Gemini API 的官方地址；官方地址只取协议和主机，
+// 别的主机（挂在路径前缀下的反代，如 https://proxy.example.com/gemini）保留路径前缀，协议路径接在后面。只支持 Gemini API（API key），
 // 不支持 Vertex AI。密钥的取法和 dashscope 一样：api_key_env 指定环境变量名，缺省依次找 GEMINI_API_KEY、GOOGLE_API_KEY
 // （和 google-genai 读的环境变量相同）；api_key 只供进程内嵌入，配置文件里别写明文。
 package gemini
@@ -74,10 +75,14 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 		c.Endpoint = defaultEndpoint
 	}
 	u, err := url.Parse(c.Endpoint)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("gemini: endpoint %q must look like https://host", c.Endpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("gemini: endpoint %q must look like https://host[/path]", c.Endpoint)
 	}
-	c.Endpoint = u.Scheme + "://" + u.Host // 只保留根地址，路径由协议拼
+	if strings.EqualFold(u.Hostname(), "generativelanguage.googleapis.com") {
+		c.Endpoint = u.Scheme + "://" + u.Host // 官方地址照旧只取协议和主机
+	} else {
+		c.Endpoint = strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/") // 反代：保留路径前缀
+	}
 	if c.APIVersion == "" {
 		c.APIVersion = defaultAPIVersion
 	}

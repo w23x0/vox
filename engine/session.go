@@ -78,8 +78,11 @@ type Session struct {
 // Open 创建会话但不启动。ctx 是调用方（通常是网关连接）的生命周期：
 // 它被取消，会话就被取消；租户被关闭，会话也被取消。
 func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
-	if _, ok := t.models[o.Profile]; !ok {
-		if _, ok := t.routes[o.Profile]; !ok {
+	// 整个 Open 只用这一份 profile：期间有人 Replace 也不会前后不一致。会话打开后一直用这里选定的模型，
+	// 不受之后的 Replace 影响。
+	ps := t.profiles()
+	if _, ok := ps.models[o.Profile]; !ok {
+		if _, ok := ps.routes[o.Profile]; !ok {
 			return nil, fmt.Errorf("%w: %q", ErrUnknownProfile, o.Profile)
 		}
 	}
@@ -99,7 +102,7 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 
 	// 选路、准备在会话登记之前：准备可能要连远端，失败了直接换候选或报错，
 	// 不让一个半成品会话出现在会话表和钩子里。
-	used, bm, prep, _, err := t.pick(ctx, o.Profile, o)
+	used, bm, prep, _, err := t.pick(ctx, ps, o.Profile, o)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +113,7 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 			spec = ps
 		}
 	}
-	route := t.routeOf(bm.model, prep)
+	route := ps.routeOf(bm.model, prep)
 	var via, upstream string
 	if used != o.Profile {
 		via = used

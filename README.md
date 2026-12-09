@@ -82,7 +82,7 @@ go test ./...
 WebRTC 的 ICE 服务器缺省为空（本机/局域网够用）；`-ice-server stun:host:port` 可重复添加，
 TURN 凭据写在配置文件的 `"webrtc":{"ice_servers":[{"urls":["turn:host:3478"],"username":"…","credential":"…"}]}` 里。
 
-`VOX_ALIYUN_ENDPOINT` 可覆盖百炼地域根地址（只写协议和主机，如 `https://dashscope-intl.aliyuncs.com`），
+`VOX_ALIYUN_ENDPOINT` 可覆盖百炼地域根地址（如 `https://dashscope-intl.aliyuncs.com`；反代可带路径前缀），
 HTTP 与 WebSocket 路径由 driver 自己拼。
 
 ## 如何运行桌面 App（Linux）
@@ -113,6 +113,11 @@ API Key：界面里填写后存进系统钥匙串（Secret Service，KDE 上是 
 
 - **听懂别人**：选一个正在出声的程序（比如浏览器、游戏），只抓它自己的声音，译音播到系统默认输出设备，字幕显示在窗口与悬浮字幕里。
 - **让别人听懂我**：麦克风 → 译音输出到「Vox 虚拟麦克风」（并在开启时发往 VRChat 聊天框）。第一次开始时会建好这个设备，App 退出时删除；在 Discord 等软件里把输入设备选成它即可。
+
+每条流水线的字幕和译音（耳机 / 虚拟麦克风）各自可开关；只开字幕时不要求模型出语音。
+
+设置存在 `~/.config/vox/app-settings.json`（旧版存在窗口里的设置第一次启动时自动迁移）。关掉主窗口只是隐藏：
+悬浮字幕、全局热键、本机接口继续工作，从系统托盘图标的菜单里「打开主窗口」或「退出」（再启动一次 App 也会叫回主窗口）。
 
 **悬浮字幕**：把字幕叠在所有窗口（包括全屏视频、游戏）上面，鼠标点穿、不抢焦点。
 只支持带 wlr-layer-shell 协议的 Wayland 桌面（KDE Plasma、Sway、Hyprland、labwc 等），基于 gtk-layer-shell；

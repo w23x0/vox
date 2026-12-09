@@ -5,6 +5,8 @@
 //	Listen（听进来）  某个程序的声音 → 翻译 → 默认输出设备（耳机）
 //	Speak （说出去）  麦克风         → 翻译 → 虚拟麦克风（供 Discord 等选作输入）
 //
+// 输出各自独立开关（Config.Captions / Config.Audio）：只开字幕时不要求模型出译音，也不开播放器 / 虚拟麦克风。
+//
 // 内核以 Go 库的形式进程内嵌入：这里直接调 engine.Tenant.Open，帧在 channel 里流动，不经过任何网络入口。
 package pipeline
 
@@ -38,10 +40,18 @@ type Config struct {
 	Target  string `json:"target"`  // 目标语种代码
 	// Model 是用哪个模型（Models 里的 Name），空 = 按语种自动选（见 Pick）。
 	Model string `json:"model"`
+	// 输出开关，每项独立，至少开一项。
+	// Captions：出字幕（主窗口、悬浮字幕、VRChat 等都从这里拿）。
+	// Audio：出译音。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器。
+	Captions bool `json:"captions"`
+	Audio    bool `json:"audio"`
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
 }
+
+// ErrNoOutput 是一个输出都没开。
+var ErrNoOutput = errors.New("字幕和译音至少要开一个")
 
 // 状态值。
 const (
@@ -118,8 +128,8 @@ type Pipeline struct {
 	route *Route // 当前会话的路线，只在 run 的 goroutine 里读写；每次（重）连后按内核的会话信息更新
 
 	capture *audio.Capture
-	player  *audio.Player
-	frames  chan []byte // 采集回调 → 主循环，20ms 左右一片 PCM
+	player  *audio.Player // 关掉译音时为 nil
+	frames  chan []byte   // 采集回调 → 主循环，20ms 左右一片 PCM
 	inRate  int
 
 	cancel context.CancelFunc
@@ -134,20 +144,26 @@ type Pipeline struct {
 // audioGiveUp：音频服务断开这么久还没恢复就停止流水线并报错，而不是一直空跑（空跑也在消耗模型额度）。
 var audioGiveUp = 30 * time.Second
 
-// Start 打开采集与播放、启动会话循环。采集或播放打不开（比如程序没在出声）会直接返回错误。
+// Start 打开采集（和开着译音时的播放）、启动会话循环。采集或播放打不开（比如程序没在出声）会直接返回错误。
 func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipeline, error) {
 	if cfg.Target == "" {
 		return nil, errors.New("pipeline: target language is required")
 	}
+	if !cfg.Captions && !cfg.Audio {
+		return nil, ErrNoOutput
+	}
+	if cfg.Kind == Listen && cfg.Program == "" {
+		return nil, errors.New("请先选择要抓的程序")
+	}
 	if cfg.Source == "auto" {
 		cfg.Source = ""
 	}
-	m, err := Pick(Models(t), cfg.Model, cfg.Source, cfg.Target, LanguageName)
+	m, err := Pick(Models(t), cfg.Model, cfg.Source, cfg.Target, cfg.Audio, LanguageName)
 	if err != nil {
 		return nil, err
 	}
 	profile := m.Name
-	spec, err := specOf(t, profile)
+	spec, err := specOf(t, profile, cfg.Audio)
 	if err != nil {
 		return nil, err
 	}
@@ -155,16 +171,18 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 	p := &Pipeline{cfg: cfg, t: t, cb: cb, model: m, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
 		done: make(chan struct{}), audioKick: make(chan struct{}, 1)}
 
-	out := cfg.Output
-	name := "Vox 译音"
-	if cfg.Kind == Speak {
-		if out, err = sys.VirtualMic(); err != nil {
+	if cfg.Audio {
+		out := cfg.Output
+		name := "Vox 译音"
+		if cfg.Kind == Speak {
+			if out, err = sys.VirtualMic(); err != nil {
+				return nil, err
+			}
+			name = "Vox 译音 → 虚拟麦克风"
+		}
+		if p.player, err = sys.Play(out, spec.AudioOut.Rate, name); err != nil {
 			return nil, err
 		}
-		name = "Vox 译音 → 虚拟麦克风"
-	}
-	if p.player, err = sys.Play(out, spec.AudioOut.Rate, name); err != nil {
-		return nil, err
 	}
 
 	// 采集回调跑在音频库的读循环里，绝不能阻塞：满了就丢这一片（主循环卡住时宁可丢音也不能拖死音频连接）。
@@ -183,12 +201,16 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 		err = fmt.Errorf("pipeline: unknown kind %q", cfg.Kind)
 	}
 	if err != nil {
-		p.player.Close()
+		if p.player != nil {
+			p.player.Close()
+		}
 		return nil, err
 	}
 	// 音频服务器重启时采集和播放会中断、由 audio 层自动恢复；这里只负责把状态告诉用户、等太久就放弃。
 	p.capture.OnHealth(p.kickAudio)
-	p.player.OnHealth(p.kickAudio)
+	if p.player != nil {
+		p.player.OnHealth(p.kickAudio)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
@@ -196,12 +218,15 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 	return p, nil
 }
 
-func specOf(t *engine.Tenant, profile string) (contract.Spec, error) {
+// specOf 取模型的能力声明：输入总要 PCM16；audio（开着译音）时输出也要 PCM16。
+func specOf(t *engine.Tenant, profile string, audio bool) (contract.Spec, error) {
 	for _, pi := range t.Profiles() {
 		if pi.Name == profile {
-			if pi.Spec == nil || pi.Spec.AudioIn == nil || pi.Spec.AudioOut == nil ||
-				pi.Spec.AudioIn.Codec != contract.CodecPCM16 || pi.Spec.AudioOut.Codec != contract.CodecPCM16 {
-				return contract.Spec{}, fmt.Errorf("pipeline: profile %q does not declare pcm16 audio in/out", profile)
+			if pi.Spec == nil || !pcm(pi.Spec.AudioIn) {
+				return contract.Spec{}, fmt.Errorf("pipeline: profile %q does not declare pcm16 audio in", profile)
+			}
+			if audio && !pcm(pi.Spec.AudioOut) {
+				return contract.Spec{}, fmt.Errorf("pipeline: profile %q does not declare pcm16 audio out", profile)
 			}
 			return *pi.Spec, nil
 		}
@@ -224,9 +249,9 @@ func (p *Pipeline) kickAudio() {
 
 // checkAudio 读出采集/播放的健康状态，在 正常 ⇄ 中断 之间切换时更新界面。ready 表示当前会话已就绪。
 func (p *Pipeline) checkAudio(ready bool) {
-	err := p.player.Health()
-	if err == nil {
-		err = p.capture.Health()
+	err := p.capture.Health()
+	if err == nil && p.player != nil {
+		err = p.player.Health()
 	}
 	switch {
 	case err != nil && p.audioErr == nil:
@@ -272,7 +297,9 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 	defer func() {
 		// 不论是被 Stop 还是自己出错退出，都在这里放掉音频资源：先停采集，再关播放。
 		p.capture.Close()
-		p.player.Close()
+		if p.player != nil {
+			p.player.Close()
+		}
 		close(p.done)
 	}()
 	params, _ := json.Marshal(map[string]string{"target_language": p.cfg.Target, "source_language": p.cfg.Source})
@@ -350,9 +377,14 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 	defer sess.Cancel()
 	p.route = routeOf(sess.Info(), p.model, p.cb.MachineName) // 重连可能换路线（内核按延迟和安全等级重新选），每次都更新
 	// 先订阅再 Start，保证不漏掉第一帧。音频按 Realtime（跟不上就丢旧的），字幕/控制按 Reliable。
-	audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)
+	// 关掉译音时不订阅音频（模型照样可能出，直接丢掉）。
+	var audioC <-chan contract.Frame
+	if p.player != nil {
+		audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)
+		defer audioSub.Close()
+		audioC = audioSub.C()
+	}
 	textSub := sess.Subscribe(queue.Reliable, 1024, contract.KindText, contract.KindControl)
-	defer audioSub.Close()
 	defer textSub.Close()
 	sess.Start()
 
@@ -363,7 +395,6 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 	defer tick.Stop()
 	lastAudio := time.Now()
 
-	audioC := audioSub.C()
 	p.checkAudio(ready) // 上一个会话期间可能有没处理的状态变化
 	for {
 		select {
@@ -405,7 +436,7 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 				} else {
 					p.status(StateRunning, "")
 				}
-			case f.Kind == contract.KindText && f.Codec == contract.CodecCaption && p.cb.Caption != nil:
+			case f.Kind == contract.KindText && f.Codec == contract.CodecCaption && p.cfg.Captions && p.cb.Caption != nil:
 				var c contract.Caption
 				if json.Unmarshal(f.Data, &c) == nil {
 					p.cb.Caption(Caption{Kind: p.cfg.Kind, Caption: c})

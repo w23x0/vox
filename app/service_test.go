@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/app/pipeline"
+	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 )
 
@@ -30,8 +32,8 @@ func TestStartWithoutAudioServer(t *testing.T) {
 		t.Fatalf("AudioStatus 应为不可用且带原因，实际 %+v", st)
 	}
 	for _, cfg := range []pipeline.Config{
-		{Kind: pipeline.Listen, Program: "firefox", Target: "zh"},
-		{Kind: pipeline.Speak, Target: "en"},
+		{Kind: pipeline.Listen, Program: "firefox", Target: "zh", Captions: true, Audio: true},
+		{Kind: pipeline.Speak, Target: "en", Captions: true, Audio: true},
 	} {
 		t0 := time.Now()
 		err := s.Start(cfg)
@@ -44,5 +46,46 @@ func TestStartWithoutAudioServer(t *testing.T) {
 	}
 	if _, err := s.Programs(); err == nil || !strings.Contains(err.Error(), "音频服务不可用") {
 		t.Fatalf("Programs 应报音频服务不可用，实际 %v", err)
+	}
+}
+
+// 换密钥（rebuild）不重建租户、不打断正在进行的会话；之后开的会话用新配置。
+func TestRebuildKeepsSessions(t *testing.T) {
+	s := &VoxService{eng: engine.New(nil), running: map[pipeline.Kind]*pipeline.Pipeline{},
+		vendors: pipeline.Vendors(), keys: map[string]vendorKey{}}
+	if err := s.rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	ten := s.tenant
+	if ten == nil || len(ten.Profiles()) != 0 {
+		t.Fatalf("没有密钥时应有一个空租户，实际 %v", ten)
+	}
+	if _, err := s.currentTenant(); err == nil {
+		t.Fatal("空租户不该借给别的机器")
+	}
+	s.keys["dashscope"] = vendorKey{key: "sk-test", source: keyFromEnv}
+	if err := s.rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	if s.tenant != ten || len(ten.Profiles()) == 0 {
+		t.Fatalf("rebuild 应原地换 profile，tenant 变了或没有模型：%v", ten.Profiles())
+	}
+	name := ten.Profiles()[0].Name
+	sess, err := ten.Open(context.Background(), engine.OpenOptions{Profile: name, Mode: contract.Duplex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Cancel()
+	delete(s.keys, "dashscope")
+	if err := s.rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sess.Done():
+		t.Fatal("rebuild 打断了正在进行的会话")
+	default:
+	}
+	if len(ten.Profiles()) != 0 {
+		t.Fatalf("删掉密钥后新会话不该再有模型：%v", ten.Profiles())
 	}
 }

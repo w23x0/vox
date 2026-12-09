@@ -162,11 +162,11 @@ func (r *routeStats) fail(profile string, at time.Time) {
 }
 
 // hopSecurity：第一跳的安全等级。node 为空是本机；在「我的机器」名单里是自己的；否则是别人的。
-func (t *Tenant) hopSecurity(node string) contract.Security {
+func (ps *profileSet) hopSecurity(node string) contract.Security {
 	switch {
 	case node == "":
 		return contract.SecurityDirect
-	case slices.Contains(t.mine, node):
+	case slices.Contains(ps.mine, node):
 		return contract.SecurityOwn
 	default:
 		return contract.SecurityOther
@@ -175,12 +175,12 @@ func (t *Tenant) hopSecurity(node string) contract.Security {
 
 // routeOf 算出一个（准备好的）模型的路线。prepared 报的安全等级是相对远端节点说的
 // （远端直连厂商就是 direct），整条路线取两段里较弱的那个。
-func (t *Tenant) routeOf(m contract.Model, p contract.Prepared) contract.Route {
+func (ps *profileSet) routeOf(m contract.Model, p contract.Prepared) contract.Route {
 	var first string
 	if s := specOf(m); s != nil {
 		first = s.Node
 	}
-	r := contract.Route{Node: first, Security: t.hopSecurity(first)}
+	r := contract.Route{Node: first, Security: ps.hopSecurity(first)}
 	if p != nil {
 		pr := p.Route()
 		if pr.Node != "" {
@@ -194,11 +194,11 @@ func (t *Tenant) routeOf(m contract.Model, p contract.Prepared) contract.Route {
 }
 
 // pick 为一次会话选定模型：普通 profile 直接用（能准备就先准备）；路线 profile 按安全等级过滤、
-// 交给 Selector 排序，依次尝试。返回实际用的 profile 名（路线时是候选名）。
-func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used string, bm boundModel, p contract.Prepared, prepDur time.Duration, err error) {
-	rc, isRoute := t.routes[name]
+// 交给 Selector 排序，依次尝试。返回实际用的 profile 名（路线时是候选名）。ps 是调用方取好的那一份 profile。
+func (t *Tenant) pick(ctx context.Context, ps *profileSet, name string, o OpenOptions) (used string, bm boundModel, p contract.Prepared, prepDur time.Duration, err error) {
+	rc, isRoute := ps.routes[name]
 	if !isRoute {
-		bm, ok := t.models[name]
+		bm, ok := ps.models[name]
 		if !ok {
 			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q", ErrUnknownProfile, name)
 		}
@@ -211,10 +211,10 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 	var cands []Candidate
 	for _, c := range rc.Candidates {
 		var node string
-		if s := specOf(t.models[c].model); s != nil {
+		if s := specOf(ps.models[c].model); s != nil {
 			node = s.Node
 		}
-		sec := t.hopSecurity(node)
+		sec := ps.hopSecurity(node)
 		if sec < rc.MinSecurity {
 			continue
 		}
@@ -230,7 +230,7 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 	}
 	var errs []error
 	for _, c := range t.e.selector.Order(name, cands) {
-		bm := t.models[c.Profile]
+		bm := ps.models[c.Profile]
 		if !slices.Contains(rc.Candidates, c.Profile) {
 			continue // Selector 不能塞进路线以外的 profile
 		}
@@ -239,7 +239,7 @@ func (t *Tenant) pick(ctx context.Context, name string, o OpenOptions) (used str
 			errs = append(errs, fmt.Errorf("%s: %w", c.Profile, err))
 			continue
 		}
-		if r := t.routeOf(bm.model, p); r.Security < rc.MinSecurity {
+		if r := ps.routeOf(bm.model, p); r.Security < rc.MinSecurity {
 			// 远端自己又经别人的节点转了一手（现在的节点替人调不再转，防的是老版本或别的实现），整条路线不够安全。
 			if p != nil {
 				p.Close()
@@ -281,31 +281,31 @@ type RouteInfo struct {
 	Candidates  []Candidate       `json:"candidates"`
 }
 
-func (t *Tenant) routeInfo(rc RouteConfig) *RouteInfo {
+func (t *Tenant) routeInfo(ps *profileSet, rc RouteConfig) *RouteInfo {
 	ri := &RouteInfo{MinSecurity: rc.MinSecurity}
 	for _, c := range rc.Candidates {
 		var node string
-		if s := specOf(t.models[c].model); s != nil {
+		if s := specOf(ps.models[c].model); s != nil {
 			node = s.Node
 		}
-		ri.Candidates = append(ri.Candidates, Candidate{Profile: c, Node: node, Security: t.hopSecurity(node), CandidateStats: t.stats.get(c)})
+		ri.Candidates = append(ri.Candidates, Candidate{Profile: c, Node: node, Security: ps.hopSecurity(node), CandidateStats: t.stats.get(c)})
 	}
 	return ri
 }
 
 // lendable：别的机器来调时能用的部分。普通 profile 要不经别的机器；路线只留本机候选，一个都没有就不能借。
-func (t *Tenant) lendable(name string) (bool, []string) {
-	if bm, ok := t.models[name]; ok {
+func (ps *profileSet) lendable(name string) (bool, []string) {
+	if bm, ok := ps.models[name]; ok {
 		s := specOf(bm.model)
 		return s == nil || s.Node == "", nil
 	}
-	rc, ok := t.routes[name]
+	rc, ok := ps.routes[name]
 	if !ok {
 		return false, nil
 	}
 	var local []string
 	for _, c := range rc.Candidates {
-		if s := specOf(t.models[c].model); s == nil || s.Node == "" {
+		if s := specOf(ps.models[c].model); s == nil || s.Node == "" {
 			local = append(local, c)
 		}
 	}

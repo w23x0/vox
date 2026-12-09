@@ -55,7 +55,9 @@ type Model struct {
 	VendorName string `json:"vendorName"`
 	// Translate 是模型声明的语种能力；Unavailable 非空（用不了）时可能为 nil。
 	Translate *contract.LiveTranslate `json:"translate"`
-	// Unavailable 说明为什么这个模型现在用不了（没填密钥、音频格式不适配……）；空 = 可用。
+	// AudioOut：模型出 PCM16 译音。不出的模型只能用在关掉译音（只开字幕）的流水线上。
+	AudioOut bool `json:"audioOut"`
+	// Unavailable 说明为什么这个模型现在用不了（没填密钥、输入音频格式不适配……）；空 = 可用。
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
@@ -78,11 +80,12 @@ func Models(t *engine.Tenant) []Model {
 			m.Unavailable = "未填写" + m.VendorName + "密钥"
 		case spec == nil || spec.LiveTranslate == nil:
 			return // 不是实时翻译模型
-		case !pcmDuplex(spec):
+		case !pcm(spec.AudioIn):
 			m.Translate = spec.LiveTranslate
-			m.Unavailable = "音频格式不适配（需要 PCM16 输入输出）"
+			m.Unavailable = "音频格式不适配（需要 PCM16 输入）"
 		default:
 			m.Translate = spec.LiveTranslate
+			m.AudioOut = pcm(spec.AudioOut)
 		}
 		if m.Title == "" {
 			m.Title = m.Name
@@ -112,17 +115,17 @@ func Models(t *engine.Tenant) []Model {
 	return out
 }
 
-func pcmDuplex(s *contract.Spec) bool {
-	return s.AudioIn != nil && s.AudioOut != nil &&
-		s.AudioIn.Codec == contract.CodecPCM16 && s.AudioOut.Codec == contract.CodecPCM16
-}
+func pcm(a *contract.AudioFormat) bool { return a != nil && a.Codec == contract.CodecPCM16 }
+
+// errNoAudioOut 是模型不出译音、而流水线开着译音输出。
+const errNoAudioOut = "不出译音，只能关掉译音、只开字幕"
 
 // ErrNoModel 是没有任何可用模型（一把密钥都没填）。
 var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里填写任意一家厂商的密钥，或添加能借用的别的电脑")
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
-// source 空或 "auto" 表示自动识别。
-func Pick(models []Model, name, source, target string, names func(string) string) (Model, error) {
+// source 空或 "auto" 表示自动识别。audio 表示流水线开着译音输出，这时模型还得出 PCM16 译音。
+func Pick(models []Model, name, source, target string, audio bool, names func(string) string) (Model, error) {
 	if name != "" {
 		for _, m := range models {
 			if m.Name != name {
@@ -134,17 +137,24 @@ func Pick(models []Model, name, source, target string, names func(string) string
 			if why := Why(m.Translate, source, target, names); why != "" {
 				return Model{}, fmt.Errorf("%s %s", m.Title, why)
 			}
+			if audio && !m.AudioOut {
+				return Model{}, fmt.Errorf("%s %s", m.Title, errNoAudioOut)
+			}
 			return m, nil
 		}
 		return Model{}, fmt.Errorf("没有名为 %q 的模型", name)
 	}
-	any := false
+	any, pairOK := false, false
 	for _, m := range models {
 		if m.Unavailable != "" {
 			continue
 		}
 		any = true
-		if Why(m.Translate, source, target, names) == "" {
+		if Why(m.Translate, source, target, names) != "" {
+			continue
+		}
+		pairOK = true
+		if !audio || m.AudioOut {
 			return m, nil
 		}
 	}
@@ -154,6 +164,9 @@ func Pick(models []Model, name, source, target string, names func(string) string
 	src := "自动识别的语种"
 	if source != "" && source != "auto" {
 		src = names(source)
+	}
+	if pairOK {
+		return Model{}, fmt.Errorf("已填密钥的模型里，能把%s译成%s的都%s", src, names(target), errNoAudioOut)
 	}
 	return Model{}, fmt.Errorf("已填密钥的模型里，没有能把%s译成%s的", src, names(target))
 }

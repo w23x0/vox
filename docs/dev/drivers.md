@@ -22,11 +22,15 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 |---|---|---|
 | `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量）、`delay_ms`（假装慢路，测选路）、`asr`（扮识别模型：只收音频，「文字」是音频时长，测转写入口） | `max_tokens`（Unary / 流式按字符截断） |
 | `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`；识别：`language`（`source_language` 同义）、`enable_itn` |
-| `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
+| `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`，只用于官方地址；自定义地址要密钥须显式写）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality` |
 | `node` | `url` 或 `rendezvous` + `signal_token`（二选一）、`token` / `token_file`（对方签的调用凭证）、`profile`（对方的 profile 名）、`identity`、`ice_servers`、`spec`（可选，上次问到的对方能力，对方不在线时先用它） | 原样转给对方 |
 
 密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
+
+自定义地址：
+- `openai`：`endpoint` 主机不是 `api.openai.com`（本机 Ollama / vLLM / 自建兼容服务）时可以不给密钥，这时不发 `Authorization` 头（显式写了 `api_key_env` 但没设仍报错）；`Spec.Upstream` 留空，不按 OpenAI 的价格计费。
+- `dashscope` / `gemini`：厂商自己的地址只取协议和主机；别的主机（挂在路径前缀下的反代，如 `https://proxy.example.com/gemini`）保留路径前缀，协议路径接在后面。
 
 ## 写一个新 driver
 

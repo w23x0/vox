@@ -339,3 +339,26 @@ func TestUpstreamPriced(t *testing.T) {
 		t.Errorf("cost = %v, %v", cost, err)
 	}
 }
+
+// 自定义地址：反代的路径前缀保留；官方地址照旧只取协议和主机。
+func TestEndpointPathPrefix(t *testing.T) {
+	const tail = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+	cases := map[string]string{
+		"https://generativelanguage.googleapis.com":         "wss://generativelanguage.googleapis.com" + tail,
+		"https://generativelanguage.googleapis.com/v1beta/": "wss://generativelanguage.googleapis.com" + tail,
+		"https://proxy.example.com/gemini/":                 "wss://proxy.example.com/gemini" + tail,
+		"http://127.0.0.1:8080/a/b":                         "ws://127.0.0.1:8080/a/b" + tail,
+	}
+	for in, want := range cases {
+		m, err := Driver{}.Open(json.RawMessage(fmt.Sprintf(`{"model":"gemini-4-live","endpoint":%q,"api_key":"k"}`, in)))
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if got := m.(*liveModel).wsURL(); got != want {
+			t.Errorf("%s: url = %q, want %q", in, got, want)
+		}
+	}
+	if _, err := (Driver{}).Open(json.RawMessage(`{"model":"gemini-4-live","endpoint":"https://x/p?q=1","api_key":"k"}`)); err == nil {
+		t.Error("query in endpoint should fail")
+	}
+}

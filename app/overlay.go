@@ -35,7 +35,7 @@ func init() {
 }
 
 // OverlayConfig 是悬浮字幕的设置：开关、内容过滤，加一份通用字幕样式。
-// 持久化在前端 localStorage，和其他界面设置放在一起。
+// 和其他设置一起由后端存（settings.go），启动时后端自己按它打开悬浮窗，不等主窗口。
 type OverlayConfig struct {
 	Enabled      bool               `json:"enabled"`
 	IncludeSpeak bool               `json:"includeSpeak"` // 把「说出去」的字幕也显示上来
@@ -54,9 +54,9 @@ type overlayState struct {
 	cfg     OverlayConfig
 	support *OverlaySupport // 第一次查询后缓存（探测要做一次 Wayland 往返）
 	win     *application.WebviewWindow
-	force   bool                // 命令行 -overlay：第一次 SetOverlay 时强制打开（只影响本次运行，不写进保存的设置）
-	style   *captionstyle.Style // 命令行 -caption-style：第一次 SetOverlay 时用这份样式代替保存的样式（同上）
-	speak   bool                // 命令行 -replay：第一次 SetOverlay 时打开「包含说出去」，录制里的两路都上屏（同上）
+	force   bool                // 命令行 -overlay：第一次应用设置时强制打开（只影响本次运行，不写进保存的设置）
+	style   *captionstyle.Style // 命令行 -caption-style：第一次应用设置时用这份样式代替保存的样式（同上）
+	speak   bool                // 命令行 -replay：第一次应用设置时打开「包含说出去」，录制里的两路都上屏（同上）
 }
 
 // OverlaySupport 返回当前桌面是否支持悬浮字幕。
@@ -104,9 +104,30 @@ func (s *VoxService) OverlayConfig() OverlayConfig {
 	return s.ov.cfg
 }
 
-// SetOverlay 应用设置，返回实际生效的设置（样式经过校正；不支持时 Enabled 恒为 false）。
-// 主窗口每次加载都会把保存的设置推一次过来，之后每改一项推一次。
+// SetOverlay 应用并保存设置，返回实际生效的设置（样式经过校正；不支持时 Enabled 恒为 false）。
+// 设置页每改一项调一次；全局热键「显示 / 隐藏悬浮字幕」也走这里。保存的是用户要的设置（样式校正过）。
 func (s *VoxService) SetOverlay(cfg OverlayConfig) (OverlayConfig, error) {
+	out, err := s.applyOverlay(cfg)
+	if serr := s.updateSettings(func(st *AppSettings) { st.Overlay = cfg }); err == nil {
+		err = serr
+	}
+	return out, err
+}
+
+// toggleOverlay 是全局热键「显示 / 隐藏悬浮字幕」：等同于在设置页拨开关。当前桌面不支持时什么都不做。
+func (s *VoxService) toggleOverlay() {
+	if !s.OverlaySupport().Supported {
+		return
+	}
+	cfg := s.OverlayConfig()
+	cfg.Enabled = !cfg.Enabled
+	if _, err := s.SetOverlay(cfg); err != nil {
+		log.Printf("悬浮字幕：%v", err)
+	}
+}
+
+// applyOverlay 应用设置（不保存），返回实际生效的设置。变化经 overlay 事件推给悬浮窗页面和主窗口。
+func (s *VoxService) applyOverlay(cfg OverlayConfig) (OverlayConfig, error) {
 	s.ov.mu.Lock()
 	defer s.ov.mu.Unlock()
 	if s.ov.style != nil {
@@ -123,7 +144,7 @@ func (s *VoxService) SetOverlay(cfg OverlayConfig) (OverlayConfig, error) {
 		cfg.Enabled = false
 	}
 	s.ov.cfg = cfg
-	s.app.Event.Emit(eventOverlay, cfg) // 样式变化实时推给悬浮窗页面
+	s.app.Event.Emit(eventOverlay, cfg) // 样式变化实时推给悬浮窗页面；主窗口的设置页也靠它跟上热键的切换
 
 	if s.ov.win == nil {
 		if !cfg.Enabled {
@@ -131,6 +152,7 @@ func (s *VoxService) SetOverlay(cfg OverlayConfig) (OverlayConfig, error) {
 		}
 		if err := s.createOverlayLocked(); err != nil {
 			s.ov.cfg.Enabled = false
+			s.app.Event.Emit(eventOverlay, s.ov.cfg)
 			return s.ov.cfg, err
 		}
 	}
@@ -168,17 +190,6 @@ func (s *VoxService) createOverlayLocked() error {
 	}
 	s.ov.win = w
 	return nil
-}
-
-// closeOverlay 在主窗口关闭时调用。悬浮窗也是一个窗口：不关掉它，Wails 会认为还有窗口开着而不退出。
-func (s *VoxService) closeOverlay() {
-	s.ov.mu.Lock()
-	w := s.ov.win
-	s.ov.win = nil
-	s.ov.mu.Unlock()
-	if w != nil {
-		w.Close()
-	}
 }
 
 // overlayGPUPolicy 决定悬浮窗 webview 用不用硬件加速合成。
