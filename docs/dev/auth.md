@@ -20,7 +20,7 @@ export VOX_TOKEN=$(cat ~/.config/vox/token)
 |---|---|
 | `Authorization: Bearer <令牌>` | 全部路由。OpenAI SDK 的 `api_key` 就是这么发的。 |
 | `x-api-key: <令牌>` | 全部路由。Anthropic SDK 的默认写法。 |
-| `?token=<令牌>` | 只有 `/v1/ws`（浏览器 WebSocket API 设不了请求头）。令牌会进访问日志和浏览器历史，能用请求头就别用它。 |
+| `?token=<令牌>` | 只有 `/v1/ws` 和桌面 App 的插件接口 `/v1/plugin/…`（浏览器 WebSocket API 设不了请求头）。令牌会进访问日志和浏览器历史，能用请求头就别用它。 |
 | 子协议 `openai-insecure-api-key.<令牌>`（同时带 `realtime`） | 只有 `/v1/realtime`、`/v1/realtime/translations`。OpenAI 在浏览器里的写法，openai-node 浏览器版就这么连。服务端只回选 `realtime`，不回显令牌。 |
 
 令牌错或缺：兼容接口回各自格式的 401（OpenAI `code: invalid_api_key`；Anthropic `authentication_error`），自家协议回 `{"error":"missing or invalid token"}`，都带 `WWW-Authenticate: Bearer realm="vox"`。
@@ -43,6 +43,7 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 浏览器会自动带 `Origin`，网页伪造不了；非浏览器客户端不带，只看令牌。
 
 - 带 `Origin` 的请求必须精确命中白名单（`scheme://host[:port]`，大小写不敏感，结尾斜杠忽略，不支持通配），否则 403 `origin not allowed`。
+- 例外：网关自己发的页面（桌面 App 的本机字幕页 `/captions`）——`Origin` 等于 `http://` + 请求的 `Host`，且 `Host` 是字面回环地址（`127.0.0.1`、`[::1]`、`localhost`）时放过这一关，令牌照样要。只认字面回环地址是为了挡 DNS 重绑定。
 - 默认白名单：`https://discord.com`、`https://ptb.discord.com`、`https://canary.discord.com`（Vencord 插件跑在 Discord 网页里）。`-allow-origin <origin>` 可重复追加。
 - 命中后回 `Access-Control-Allow-Origin: <origin>`，并暴露 `X-Vox-Protocol`、`X-Vox-Session` 两个响应头。
 - 预检（`OPTIONS` + `Access-Control-Request-Method`）在令牌检查**之前**应答：允许 `GET, POST, DELETE, OPTIONS` 和请求头 `Authorization, Content-Type, X-Vox-Protocol`；Chromium 要求的 `Access-Control-Allow-Private-Network` 也会回。所以**浏览器里只能用 `Authorization` 带令牌**（`x-api-key`、`X-Vox-Tenant` 不在允许列表里）。
