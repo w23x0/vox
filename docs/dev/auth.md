@@ -70,7 +70,7 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
   "borrowed":{"driver":"node","config":{
     "url":"ws://192.168.1.20:8787/v1/node",
     "token":"vt1.…",
-    "profile":"dashscope/livetranslate"}}}}]}
+    "profile":"dashscope/qwen3.8-livetranslate-flash-realtime"}}}}]}
 ```
 
 `url` 是「接口」页列出的地址之一，`token` 是复制来的凭证，`profile` 是 App「模型」页里的模型名。直连是明文 WebSocket，没有通道绑定，跨不可信网络时防不了中间人。

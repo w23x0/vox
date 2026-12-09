@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/w23x0/Vox/app/captionstyle"
+	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
 	"github.com/w23x0/Vox/app/vrchat"
 )
@@ -41,9 +42,11 @@ func defaultSettings() AppSettings {
 	}
 }
 
-// fix 补齐 / 校正读进来的设置：流水线的 Kind 固定，样式缺字段时取默认值。
+// fix 补齐 / 校正读进来的设置：流水线的 Kind 固定，样式缺字段时取默认值，
+// 旧版预设的模型名换成对应的内置渠道模型（见 channel.MigrateModel）。
 func (st *AppSettings) fix() {
 	st.Listen.Kind, st.Speak.Kind = pipeline.Listen, pipeline.Speak
+	st.Listen.Model, st.Speak.Model = channel.MigrateModel(st.Listen.Model), channel.MigrateModel(st.Speak.Model)
 	st.Listen.Mic, st.Speak.Program = "", ""
 	st.Overlay.Style = st.Overlay.Style.Normalize()
 	st.VRChat = st.VRChat.Normalize()

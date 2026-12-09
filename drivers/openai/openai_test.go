@@ -637,3 +637,32 @@ func TestOfficialEndpointNeedsKey(t *testing.T) {
 		t.Errorf("header = %v", h)
 	}
 }
+
+// 渠道：地址、密钥、模型名、接口类型原样拼进配置；兼容服务的模型名看不出接口时靠 api 指定。
+func TestChannelConfig(t *testing.T) {
+	d := Driver{}
+	if info := d.Channel(); len(info.APIs) != 3 || len(info.Models) == 0 || info.KeyEnv != "OPENAI_API_KEY" {
+		t.Fatalf("channel %+v", info)
+	}
+	raw, err := d.ChannelConfig(contract.ChannelModel{Endpoint: "http://127.0.0.1:11434/v1", Model: "my-live", API: apiTranslation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Open(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.(*translationModel); !ok {
+		t.Errorf("api=translation 应走实时翻译，实际 %T", m)
+	}
+	if _, err := d.ChannelConfig(contract.ChannelModel{Model: "x", API: "bogus"}); err == nil {
+		t.Error("未知接口类型应报错")
+	}
+	// 官方地址留空 + 没填密钥：driver 退回读 OPENAI_API_KEY，没有就打不开。
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("VOX_OPENAI_ENDPOINT", "")
+	raw, _ = d.ChannelConfig(contract.ChannelModel{Model: "gpt-realtime-translate"})
+	if _, err := d.Open(raw); err == nil {
+		t.Error("官方地址没有密钥应打不开")
+	}
+}
