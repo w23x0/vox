@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Events } from "@wailsio/runtime";
 import { ArrowLeft, RefreshCw, Settings as SettingsIcon, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
+import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, PluginLinks } from "../bindings/github.com/w23x0/Vox/app";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
-import type { Caption, Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+import type { Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+import type { Snapshot } from "../bindings/github.com/w23x0/Vox/app/captionfeed/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
 import type { Config as VRChatConfig } from "../bindings/github.com/w23x0/Vox/app/vrchat/models";
 import * as AppEvents from "../bindings/events";
@@ -29,7 +30,7 @@ type Board = { order: string[]; rows: Record<string, Row>; alias: Record<string,
 const emptyBoard = (): Board => ({ order: [], rows: {}, alias: {} });
 const MAX_ROWS = 80;
 
-function applyCaption(b: Board, c: Caption): Board {
+function applyCaption(b: Board, c: Snapshot): Board {
   const rowId = c.role === "source" ? c.id : c.ref || b.alias[c.id] || c.id;
   const rows = { ...b.rows };
   let order = b.order;
@@ -90,6 +91,7 @@ export default function App() {
   const overlay = useOverlay();
   const vrchat = useVRChat(settings?.vrchat);
   const hotkeys = useHotkeys();
+  const links = usePluginLinks();
 
   useEffect(() => {
     VoxService.LoadSettings(legacySettings())
@@ -104,9 +106,12 @@ export default function App() {
     const offAudio = Events.On(AppEvents.Audio, (ev) => setAudio(ev.data));
     VoxService.AudioStatus().then(setAudio);
     const offStatus = Events.On(AppEvents.Status, (ev) => setStatus((s) => ({ ...s, [ev.data.kind]: ev.data })));
-    const offCaption = Events.On(AppEvents.Caption, (ev) =>
-      setBoards((b) => ({ ...b, [ev.data.kind]: applyCaption(b[ev.data.kind], ev.data) })),
-    );
+    // 字幕总线上的快照：主窗口只显示两条流水线自己的路（插件推来的字幕在悬浮窗和本机字幕页里显示）。
+    const offCaption = Events.On(AppEvents.Caption, (ev) => {
+      const c = ev.data;
+      if (c.stream !== Kind.Listen && c.stream !== Kind.Speak) return;
+      setBoards((b) => ({ ...b, [c.stream]: applyCaption(b[c.stream], c) }));
+    });
     return () => {
       offAudio();
       offStatus();
@@ -209,6 +214,7 @@ export default function App() {
                   onChange={(v) => overlay.cfg && overlay.change({ ...overlay.cfg, enabled: v })}
                   onSettings={() => setView("overlay")}
                 />
+                <PluginOutputs links={links} kind={Kind.Listen} onSettings={() => setView("plugins")} />
               </>
             }
           />
@@ -269,6 +275,7 @@ export default function App() {
                   onChange={(v) => overlay.cfg && overlay.change({ ...overlay.cfg, includeSpeak: v })}
                   onSettings={() => setView("overlay")}
                 />
+                <PluginOutputs links={links} kind={Kind.Speak} onSettings={() => setView("plugins")} />
               </>
             }
           />
@@ -307,7 +314,7 @@ export default function App() {
 }
 
 // 设置里的各节。顺序按用的先后：先配模型，再定字送到哪里，热键和接口最后。
-type Section = "models" | "overlay" | "vrchat" | "hotkeys" | "api";
+type Section = "models" | "overlay" | "vrchat" | "plugins" | "hotkeys" | "api";
 type View = "main" | Section;
 
 function NavGroup({ children }: { children: ReactNode }) {
@@ -342,6 +349,29 @@ function Output(p: {
         </Button>
       )}
     </div>
+  );
+}
+
+// 接到流水线上的插件：订阅了字幕的插件（经本机接口），跟着 pluginLinks 事件更新。
+function usePluginLinks() {
+  const [links, setLinks] = useState<PluginLinks>({ outputs: [], inputs: [] });
+  useEffect(() => {
+    const off = Events.On(AppEvents.PluginLinks, (ev) => setLinks(ev.data));
+    VoxService.PluginLinks().then(setLinks);
+    return off;
+  }, []);
+  return links;
+}
+
+// PluginOutputs 列出订阅了这一路字幕的插件：插件自己连上来、自己决定收哪几路，这里只显示，开关在插件那边（或「插件」设置里启停）。
+function PluginOutputs({ links, kind, onSettings }: { links: PluginLinks; kind: Kind; onSettings: () => void }) {
+  const mine = (links.outputs ?? []).filter((o) => !o.streams?.length || o.streams.includes(kind));
+  return (
+    <>
+      {mine.map((o) => (
+        <Output key={o.name} label={`插件：${o.name}`} hint="插件已连上，正在收这一路的字幕" onSettings={onSettings} />
+      ))}
+    </>
   );
 }
 

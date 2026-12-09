@@ -6,3 +6,4 @@ export { default as CaptionScreen, lingerMs } from "./CaptionScreen";
 export { useLiveCaptions, type CaptionInput } from "./live";
 export { lookCss, rgba, withPreset, type Motion, type Pace, type Preset, type Style, type Text, type Zone } from "./style";
 export * from "./timeline";
+export { pluginFeed, useCaptionFeed, type Display, type Feed } from "./feed";

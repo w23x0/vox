@@ -121,6 +121,7 @@ func (s *VoxService) loadSettings() {
 	s.ov.mu.Lock()
 	s.ov.cfg = OverlayConfig{IncludeSpeak: st.cur.Overlay.IncludeSpeak, Style: st.cur.Overlay.Style}
 	s.ov.mu.Unlock()
+	s.setDisplay(st.cur.Overlay)
 }
 
 // settings 返回当前设置的副本。

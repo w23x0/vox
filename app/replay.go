@@ -15,7 +15,7 @@ import (
 const replayLead = 2 * time.Second
 
 // replay 按录制里的时间把快照当成流水线输出推出去（开发参数 -replay）。
-// 走的是和真流水线同一个出口（Wails 事件 + VRChat），所以悬浮窗看到的和实时使用时一样；不录制（-record 录的是真流水线）。
+// 走的是和真流水线同一个出口（字幕总线），所以悬浮窗、本机字幕页、插件看到的和实时使用时一样；不录制（-record 录的是真流水线）。
 func (s *VoxService) replay(snaps []captionfeed.Snapshot, loop bool) {
 	time.Sleep(replayLead)
 	for round := 1; ; round++ {
@@ -36,7 +36,7 @@ func (s *VoxService) replay(snaps []captionfeed.Snapshot, loop bool) {
 				Caption: contract.Caption{Role: sn.Role, ID: id, Ref: ref, Text: sn.Text, Final: sn.Final},
 			}
 			s.feedVRChat(c)
-			s.app.Event.Emit(eventCaption, c)
+			s.publishCaption(c.Kind, c.Caption)
 		}
 		log.Printf("-replay：第 %d 遍放完（%d 条快照）", round, len(snaps))
 		if !loop {

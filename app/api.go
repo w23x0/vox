@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/nodeentry"
+	"github.com/w23x0/Vox/app/pluginapi"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
 	"github.com/w23x0/Vox/gateway/entry"
@@ -223,8 +225,17 @@ func (a *apiState) closeLocked() {
 
 // apiHandler 组装本机接口：和 cmd/vox 同一套（gateway/entry）。
 // 所有请求都落在 App 的租户 "local" 上：按 ID 每次现查；换密钥只原地换它的 profile，进行中的会话不受影响，新会话用新配置。
+// 外壳的插件接口（app/pluginapi：字幕订阅和推送、插件声音输入、本机字幕页）也挂在这里，同一个令牌。
 func apiHandler(s *VoxService, token string) (http.Handler, error) {
-	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token})
+	c := s.captions()
+	var page fs.FS
+	if sub, err := fs.Sub(assets, "frontend/dist"); err == nil {
+		page = sub
+	}
+	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token,
+		Extra: pluginapi.Routes(pluginapi.Config{
+			Bus: c.bus, Inputs: c.inputs, Reserved: shellStreams, Origins: gateway.DefaultOrigins, Page: page,
+		})})
 }
 
 func (s *VoxService) closeAPI() {
