@@ -30,6 +30,10 @@ type SpeakOptions struct {
 	Text bool
 	// Force 指定走法（RouteSelf / RoutePeer），调试和真机试用；空 = 按实测延迟选。延迟照样测、照样记进 Decision。
 	Force string
+	// Relay：本机已经在调模型（比如流水线还开着本机要用结果的输出），这次 talk 只把那边的字幕转过去：
+	// 固定自己调，不测延迟、不另开会话（同一句话不调两次模型）。Send 只转文字帧，别的帧丢掉；
+	// 字幕的语种是本机那个会话的，不按对方要的语种。Profile 可以空。
+	Relay bool
 }
 
 // Speaker 是说话人这一侧的一次 talk。
@@ -47,6 +51,9 @@ type Speaker struct {
 	sess *engine.Session // 自己调时本机的会话
 	out  chan contract.Frame
 
+	relayDone chan struct{} // Relay：本机说完时关闭
+	endOnce   sync.Once
+
 	stopCtx func() bool
 	mu      sync.Mutex
 	usage   *contract.Usage
@@ -59,13 +66,15 @@ type Speaker struct {
 // Frames 是本机这边能看到的输出（自己调时是本机会话的全部输出，对方调时是对方发回来的文字），
 // 必须读到它关闭；之后 Result 给出结束原因和用量。失败时 conn 已关闭。
 func Speak(ctx context.Context, conn stream.Conn, o SpeakOptions) (*Speaker, error) {
-	if o.Tenant == nil {
+	if o.Tenant == nil && !o.Relay {
 		conn.Close()
 		return nil, errors.New("peergw: 没有租户")
 	}
 	var h Hello
 	h.Source, h.Text = o.Source, o.Text
-	if o.Profile != "" {
+	if o.Relay {
+		h.Model, h.Text = true, false
+	} else if o.Profile != "" {
 		pi, ok := o.Tenant.Profile(o.Profile)
 		if !ok {
 			conn.Close()
@@ -107,9 +116,12 @@ func Speak(ctx context.Context, conn stream.Conn, o SpeakOptions) (*Speaker, err
 	if err := s.tc.SendJSON(s.io, msg{T: tStart, Decision: &d}); err != nil {
 		return fail(err)
 	}
-	if d.Route == RouteSelf {
+	switch {
+	case o.Relay:
+		s.startRelay()
+	case d.Route == RouteSelf:
 		err = s.startSelf(offer)
-	} else {
+	default:
 		err = s.startPeer()
 	}
 	if err != nil {
@@ -120,6 +132,9 @@ func Speak(ctx context.Context, conn stream.Conn, o SpeakOptions) (*Speaker, err
 
 // choose 看两条走法能不能走，两条都能走时测延迟比较。
 func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
+	if s.o.Relay {
+		return Decision{Route: RouteSelf, Reason: "本机已经在调模型，只转发字幕"}, nil
+	}
 	c := choice{selfOK: h.Model, force: s.o.Force}
 	if !h.Model {
 		c.selfWhy = "说话人没有模型"
@@ -310,6 +325,31 @@ func (s *Speaker) startSelf(offer Offer) error {
 	return nil
 }
 
+// startRelay：不开会话，Send 进来的文字帧原样发给对方；对方结束或断开时 Frames 关闭。
+func (s *Speaker) startRelay() {
+	s.relayDone = make(chan struct{})
+	go func() {
+		defer close(s.out)
+		for {
+			m, err := s.tc.Recv(s.io)
+			if err != nil {
+				select {
+				case <-s.relayDone: // 本机说完、自己关的连接
+				default:
+					s.setResult(nil, fmt.Errorf("%w：%v", node.ErrClosed, err))
+				}
+				break
+			}
+			if m.Done {
+				s.setResult(nil, errOr(m.Err, errors.New("peergw: 对方停止了接收")))
+				break
+			}
+		}
+		s.stopCtx()
+		s.tc.Close()
+	}()
+}
+
 // startPeer：等对方连上厂商（中间按要求签令牌），然后把对方发回来的文字交给 Frames。
 func (s *Speaker) startPeer() error {
 	for {
@@ -408,8 +448,14 @@ func (s *Speaker) setResult(u *contract.Usage, err error) {
 	}
 }
 
-// Send 送一帧（通常是语音）。
+// Send 送一帧（通常是语音；Relay 时是本机会话的字幕帧）。
 func (s *Speaker) Send(ctx context.Context, f contract.Frame) error {
+	if s.o.Relay {
+		if f.Kind != contract.KindText {
+			return nil
+		}
+		return s.tc.SendFrame(ctx, f)
+	}
 	if s.sess != nil {
 		return s.sess.Send(ctx, f)
 	}
@@ -418,6 +464,15 @@ func (s *Speaker) Send(ctx context.Context, f contract.Frame) error {
 
 // End 声明说完了。
 func (s *Speaker) End(ctx context.Context) error {
+	if s.o.Relay {
+		var err error
+		s.endOnce.Do(func() {
+			close(s.relayDone)
+			err = s.tc.SendDone(ctx, nil, nil)
+			s.tc.Close()
+		})
+		return err
+	}
 	if s.sess != nil {
 		s.sess.CloseInput()
 		return nil
