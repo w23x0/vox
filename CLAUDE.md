@@ -10,12 +10,12 @@ Vox v2 是用 Go 写的模型调用内核（本机与中继部署共用同一颗
 
 | 目录 | 内容 |
 |---|---|
-| `contract` | 帧、Kind、Call、Usage、TurnEnd、Route 等契约类型（零外部依赖） |
+| `contract` | 帧、Kind、Call、Usage、TurnEnd 等契约类型（零外部依赖） |
 | `engine` | 租户、会话生命周期、选路、计费钩子 |
 | `hub` / `queue` | 一对多扇出、有界帧队列 |
-| `drivers/*` | `dashscope`（阿里云；ASR 部分未真测）、`openai`、`gemini`（均仅对照 SDK/文档，未真测）、`echo`、`node`（远端 Vox 节点当上游） |
-| `gateway/*` | `compatgw`（OpenAI / Anthropic 兼容接口，承诺稳定）、`httpgw`/`wsgw`/`rtcgw`（自家协议 0.x，试验）、`nodegw`（节点入口与牵线）、`entry`（本机入口组装，cmd/vox 和 App 共用） |
-| `stream` / `node` | 机器身份、能力凭证、撤销名单、Conn 传输封装（WS/WebRTC）；节点间调用协议与信令牵线 |
+| `drivers/*` | `dashscope`（阿里云；ASR 部分未真测）、`openai`、`gemini`（均仅对照 SDK/文档，未真测）、`echo` |
+| `gateway/*` | `compatgw`（OpenAI / Anthropic 兼容接口，承诺稳定）、`httpgw`/`wsgw`/`rtcgw`（自家协议 0.x，试验）、`nodegw`（节点入口与牵线）、`peergw`（熟人 talk）、`entry`（本机入口组装，cmd/vox 和 App 共用） |
+| `stream` / `node` | 机器身份、能力凭证、撤销名单、Conn 传输封装（WS/WebRTC）；节点协议（握手、talk）与信令牵线 |
 | `catalog` | 模型目录与价格快照 |
 | `media` | Opus（cgo 调 libopus）、纯 Go 重采样 |
 | `cmd/vox` | 内核命令行；`cmd/voxprobe` 调试客户端 |

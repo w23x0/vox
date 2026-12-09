@@ -50,7 +50,7 @@
 - 近期几轮界面改动没在真桌面上看过。
 
 **节点网络**
-- 现有 `node/`、`drivers/node/`、`gateway/nodegw/`、`app/nodeentry/`、`app/borrow/` 是按「借别的电脑的模型，结果原路回到调用方」做的。这个用途是误读（用户从没提过互相借密钥），也只在本机 loopback 测过。按上面的节点网络边界重做之前不再扩张。
+- 旧的「借别的电脑的模型」（`drivers/node`、节点协议的调模型 / 问能力 / 列模型、nodegw 的调用路径、`app/borrow` 和 App 借用页、engine 的远端候选和按机器分的安全等级）已删除。节点协议现在只有 `talk` 和牵线；`gateway/nodegw`（放行名单、撤销、`Server.Talk`）和 `app/nodeentry`（签给名单机器的凭证改为 talk 权限，设置页里的界面先藏起来）留给熟人配对用。`stream` 权限位的数值不变（1、4 留作保留位，`RightPublish` 改名 `RightTalk`）。同一模型挂在多个渠道下的本机选路还在 engine 里。`engine.SessionInfo.Node / Security`、`contract.Security` 因 `app/pipeline` 的路线显示还在读而暂留（恒为本机 / direct）。
 - `stream/` 里的机器身份、能力凭证、撤销名单、WS / WebRTC 传输可以复用。
 - 熟人之间「一个人说话、另一个人看字」的 Core 部分在 `gateway/peergw`（节点协议 `talk`，入口挂在 `/v1/node`，凭证用单独的 talk 权限）：自己调 / 对方调两条走法，会话开始按实测延迟选一次；对方调用说话人签的短期令牌（每次连厂商前要一张新的），给不了令牌时只在看字的人允许下用他自己的模型。按上游记的延迟口径是「开始 → 模型就绪」，真实调用顺手更新，没有或超过 6 小时才探测一次。`vox speak` / `vox -node -peer-*` 可在两台机器上分别试。**只用 echo 和本机回环验证过**：没跨真机、没调真模型；三家 driver 的短期令牌仅对照文档 / SDK；延迟数据只在内存里，进程重启后重测；App 没接。
 - A→B 推字、拉流、委托续期等约 9000 行已删除（`6b13b02`、`9b60e21`），不原样恢复。

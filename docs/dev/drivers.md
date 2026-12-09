@@ -14,7 +14,6 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | | 名字带 `asr` 或 `paraformer*`：语音识别，五种接口（兼容 chat、原生同步、run-task WebSocket、Realtime WebSocket、录音文件异步） | Unary；流式两种也能 Duplex | **仅对照文档 / SDK**（dashscope-sdk-python，2026-12 文档），见 `drivers/dashscope/asr.go` 文件头 |
 | `openai` | 其他：Chat Completions；`*realtime*`：GA `/v1/realtime`；`*translate*`：`/v1/realtime/translations` | Unary / 流式；Duplex | **仅对照文档**（openai-python 3.65） |
 | `gemini` | Live API（BidiGenerateContent）；`*translate*` 走翻译配置 | Duplex | **仅对照文档**（google-genai 3.7） |
-| `node` | 远端 Vox 节点的一个 profile（节点协议，直连或经常开节点牵线后点对点） | 跟对方 profile 一样 | 本机多进程联调过，跨机器 / NAT 没测 |
 
 每个 driver 包的文件头写了配置项、调用参数和「没把握」的地方，以那里为准。概要：
 
@@ -24,7 +23,6 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`；识别：`language`（`source_language` 同义）、`enable_itn` |
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`，只用于官方地址；自定义地址要密钥须显式写）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality` |
-| `node` | `url` 或 `rendezvous` + `signal_token`（二选一）、`token` / `token_file`（对方签的调用凭证）、`profile`（对方的 profile 名）、`identity`、`ice_servers`、`spec`（可选，上次问到的对方能力，对方不在线时先用它） | 原样转给对方 |
 
 短期令牌（`contract.TokenIssuer` / `TokenOpener`，给熟人之间「对方调」用，见 [auth.md](auth.md#熟人互相说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
 
