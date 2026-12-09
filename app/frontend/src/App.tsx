@@ -634,7 +634,8 @@ function Panel(p: PanelProps) {
           <Button variant="outline" onClick={p.onClear} disabled={p.board.order.length === 0}>
             清空字幕
           </Button>
-          {active && p.status?.route && <RouteLine route={p.status.route} />}
+          {active && p.status?.model && <RouteLine model={p.status.model} />}
+          {active && (p.status?.peers ?? []).map((peer) => <PeerLine key={peer.id} peer={peer} />)}
           {!active && pairProblem && <span className="text-xs text-destructive">{pairProblem}</span>}
           {!active && !pairProblem && noList && (
             <span className="text-xs text-muted-foreground">{modelLabel(picked!)}没有公布支持的语种列表，所选语种不保证能用</span>
@@ -664,15 +665,25 @@ function Panel(p: PanelProps) {
   );
 }
 
-// RouteLine 告诉用户模型是谁在调：哪台机器、走哪条路（安全等级）、哪家厂商。
-// 经别人的节点时对方能看到内容，用醒目的颜色。
-function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
-  // 名单里起过名字的机器显示名字，没起过的显示身份前几位。
-  const machine = route.node ? route.machine || `机器 ${route.node.slice(0, 8)}…` : route.machine;
-  const warn = route.security === "other" || route.security === "unknown";
+// PeerLine 是「对熟人说话」的一路（在「插件」页的熟人配对里开始 / 停止）：谁调模型、用谁的额度。
+function PeerLine({ peer }: { peer: NonNullable<Status["peers"]>[number] }) {
+  const route =
+    peer.route === "self" ? "本机调" : peer.key === "token" ? `${peer.name} 调（用我的额度）` : peer.key === "own" ? `${peer.name} 调（用 ${peer.name} 的额度）` : "";
+  const state: Record<string, string> = { connecting: "连接中", reconnecting: "重连中", error: "断了" };
+  const bad = peer.state === "error";
   return (
-    <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={`${route.model}${route.node ? "\n" + route.node : ""}`}>
-      {machine} · {route.path} {route.channel}
+    <span className={bad ? "text-xs text-destructive" : "text-xs text-muted-foreground"} title={peer.detail}>
+      对 {peer.name}：{state[peer.state] ?? route}
+      {bad && peer.detail ? `（${peer.detail}）` : ""}
+    </span>
+  );
+}
+
+// RouteLine 告诉用户模型是谁在调、调的哪个模型。
+function RouteLine({ model }: { model: NonNullable<Status["model"]> }) {
+  return (
+    <span className="text-xs text-muted-foreground" title={model.title}>
+      本机调 · {model.channel}
     </span>
   );
 }

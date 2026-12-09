@@ -36,8 +36,8 @@ type captionState struct {
 	inputs *pluginapi.Inputs
 }
 
-// shellStreams 是外壳自己的路（两条流水线），插件只能订阅、不能往里推。
-var shellStreams = []string{string(pipeline.Listen), string(pipeline.Speak)}
+// shellStreams 是外壳自己的路（两条流水线和熟人说的话），插件只能订阅、不能往里推。
+var shellStreams = []string{string(pipeline.Listen), string(pipeline.Speak), pairingStream}
 
 func (s *VoxService) captions() *captionState {
 	c := &s.cap

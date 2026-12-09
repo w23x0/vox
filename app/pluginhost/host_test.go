@@ -57,6 +57,8 @@ func TestManifestValidation(t *testing.T) {
 		"missing exec":  `{"id":"x","name":"x","exec":"nope"}`,
 		"bad default":   `{"id":"x","name":"x","exec":"run.sh","settings":[{"key":"a","label":"a","type":"number","default":"1"}]}`,
 		"bad type":      `{"id":"x","name":"x","exec":"run.sh","settings":[{"key":"a","label":"a","type":"color"}]}`,
+		"page no slash": `{"id":"x","name":"x","exec":"run.sh","page":"index.html"}`,
+		"page host":     `{"id":"x","name":"x","exec":"run.sh","page":"//evil.example/"}`,
 	}
 	for name, body := range bad {
 		os.WriteFile(filepath.Join(p, ManifestFile), []byte(body), 0o644)
@@ -148,6 +150,48 @@ while true; do sleep 0.05; done
 		t.Fatal("no change notifications")
 	}
 	h.StopAll()
+}
+
+// 清单里有 page：启动时给插件一个本机地址和 key，插件在跑时状态里带设置页地址（key 在 # 后面），停了就没有。
+func TestPluginPage(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "pg")
+	os.MkdirAll(p, 0o755)
+	os.WriteFile(filepath.Join(p, ManifestFile), []byte(`{"id":"pg","name":"页","exec":"run.sh","page":"/ui/"}`), 0o644)
+	os.WriteFile(filepath.Join(p, "run.sh"), []byte("#!/bin/sh\necho \"addr=$VOX_PLUGIN_PAGE_ADDR key=$VOX_PLUGIN_PAGE_KEY\"\ntrap 'exit 0' INT\nwhile true; do sleep 0.05; done\n"), 0o755)
+	h := New(Options{Bundled: dir})
+	pl, err := h.Find("pg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Start(pl, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer h.StopAll()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(h.State("pg").Logs) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := h.State("pg")
+	var addr, key string
+	if len(st.Logs) == 0 {
+		t.Fatal("no output")
+	}
+	for _, f := range strings.Fields(st.Logs[0]) {
+		if v, ok := strings.CutPrefix(f, "addr="); ok {
+			addr = v
+		}
+		if v, ok := strings.CutPrefix(f, "key="); ok {
+			key = v
+		}
+	}
+	if !strings.HasPrefix(addr, "127.0.0.1:") || len(key) != 32 || st.Page != "http://"+addr+"/ui/#key="+key {
+		t.Fatalf("addr %q key %q page %q", addr, key, st.Page)
+	}
+	h.Stop("pg")
+	if h.State("pg").Page != "" {
+		t.Fatal("page shown after stop")
+	}
 }
 
 func tgz(t *testing.T, files map[string]string) []byte {

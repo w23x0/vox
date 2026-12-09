@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/w23x0/Vox/app/channel"
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 )
 
@@ -102,27 +101,3 @@ const (
 	live38 = "dashscope/qwen3.8-livetranslate-flash-realtime"
 	live35 = "dashscope/qwen3.5-livetranslate-flash-realtime"
 )
-
-// 路线来自内核的会话信息：本机直连、经自己的机器、经别人的节点要说清楚。
-func TestRouteOf(t *testing.T) {
-	m := Model{Channel: "阿里云百炼", Title: "实时翻译"}
-	names := func(id string) string {
-		if id == "abc" {
-			return "小王的笔记本"
-		}
-		return ""
-	}
-	r := routeOf(engine.SessionInfo{Security: contract.SecurityDirect}, m, names)
-	if r.Machine != "本机" || r.Path != "直连" || r.Channel != "阿里云百炼" {
-		t.Fatalf("本机直连：%+v", r)
-	}
-	r = routeOf(engine.SessionInfo{Node: "abc", Security: contract.SecurityOther}, m, names)
-	if r.Machine != "小王的笔记本" || r.Node != "abc" || !strings.Contains(r.Path, "别人") {
-		t.Fatalf("经别人的节点：%+v", r)
-	}
-	// 名单里没有的机器：不编名字，界面显示身份前几位。
-	r = routeOf(engine.SessionInfo{Node: "xyz", Security: contract.SecurityOwn}, m, names)
-	if r.Machine != "" || r.Node != "xyz" {
-		t.Fatalf("没起名字的机器：%+v", r)
-	}
-}

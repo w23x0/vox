@@ -163,6 +163,42 @@ func TestSelfWhenPeerNotAllowed(t *testing.T) {
 	}
 }
 
+// Relay：本机已经在调模型，只把字幕转过去。对方允许用令牌也不测延迟、不另开会话，只转文字帧。
+func TestRelayOnlyForwardsText(t *testing.T) {
+	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":80}`)})
+	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
+	s, err, served := p.speak(t, SpeakOptions{Relay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Decision.Route != RouteSelf || s.Decision.Self != 0 || s.Decision.RTT != 0 {
+		t.Fatalf("decision %s", s.Decision)
+	}
+	tk := <-p.got
+	sub := tk.Session.Subscribe(queue.Reliable, 64)
+	ctx := context.Background()
+	if err := s.Send(ctx, contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{0, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send(ctx, contract.Text("relayed")); err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, sub.C(), "relayed")
+	if err := s.End(ctx); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, s)
+	if _, err := s.Result(); err != nil {
+		t.Fatalf("result %v", err)
+	}
+	if err := <-served; err != nil {
+		t.Fatalf("viewer: %v", err)
+	}
+	if st := p.tenB.UpstreamLatency("p/live"); st.Samples != 0 {
+		t.Fatalf("relay should not open sessions: %+v", st)
+	}
+}
+
 // 说话人到服务商慢、A 用说话人的令牌更快：对方调；A 本机拿到结果，文字顺带发回说话人。
 func TestPeerWithTokenWhenFaster(t *testing.T) {
 	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":80}`)})

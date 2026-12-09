@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Events } from "@wailsio/runtime";
+import { Browser, Events } from "@wailsio/runtime";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
 import type { PluginsView, PluginView } from "../bindings/github.com/w23x0/Vox/app";
 import type { Setting } from "../bindings/github.com/w23x0/Vox/app/pluginhost/models";
@@ -152,6 +152,17 @@ function PluginCard(props: {
                 撤销
               </Button>
             )}
+          </div>
+        </CardContent>
+      )}
+      {st.page && (
+        <CardContent className="flex flex-col gap-2">
+          {/* 插件自带的设置页（清单里的 page，插件进程在本机提供）：表单渲染不了的界面靠它。 */}
+          <iframe src={st.page} title={`${p.name} 设置`} className="h-[28rem] w-full rounded border bg-background" />
+          <div>
+            <Button size="sm" variant="ghost" onClick={() => Browser.OpenURL(st.page!)}>
+              在浏览器里打开
+            </Button>
           </div>
         </CardContent>
       )}

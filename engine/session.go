@@ -166,7 +166,7 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
-			Caller: o.Caller, Via: via, Security: contract.SecurityDirect,
+			Caller: o.Caller, Via: via,
 		},
 		ctx: sctx,
 		cancel: func() {

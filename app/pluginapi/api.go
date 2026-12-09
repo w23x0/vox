@@ -7,6 +7,7 @@
 //	POST /v1/plugin/captions       推字幕（一条快照或一个数组），比如把语音频道里谁在说的字幕推到悬浮窗
 //	GET  /v1/plugin/input          WebSocket：当流水线的声音输入（?name= 必填）
 //	GET  /captions                 本机字幕页（给 OBS 浏览器源这类寄生插件用，令牌放在 # 后面）
+//	…    /v1/plugin/pairing/…      熟人配对插件向外壳要的能力（见 pairing.go）
 //
 // 字幕格式就是 captionfeed v1 的快照（多一个可选的 speaker）。调模型（文字、声音）直接用兼容接口（/v1/chat/completions 等），
 // 这里不另造一套。文档：docs/dev/plugins.md。
@@ -51,6 +52,8 @@ type Config struct {
 	Origins []string
 	// Page 是本机字幕页的静态文件（index.html + assets/），nil = 不提供 /captions。
 	Page fs.FS
+	// Pairing 是熟人配对的能力，nil = 不提供 /v1/plugin/pairing/…。
+	Pairing Pairing
 }
 
 type api struct {
@@ -77,6 +80,7 @@ func Routes(c Config) []entry.Route {
 		{Method: "POST", Path: "/v1/plugin/captions", Handler: h(a.push)},
 		{Method: "GET", Path: "/v1/plugin/input", Handler: h(func(w http.ResponseWriter, r *http.Request) { c.Inputs.serve(w, r, a.accept) })},
 	}
+	routes = append(routes, a.pairingRoutes(h)...)
 	if c.Page != nil {
 		files := http.FileServerFS(c.Page)
 		routes = append(routes,
