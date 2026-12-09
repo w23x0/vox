@@ -69,7 +69,7 @@ func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
 		t.Fatal(err)
 	}
 	info := s.Info()
-	if info.Profile != "peer/x" || info.Driver != "echo" || info.Upstream != "p/live" || info.Node != "" || info.Security != contract.SecurityDirect || info.Caller != "x" {
+	if info.Profile != "peer/x" || info.Driver != "echo" || info.Upstream != "p/live" || info.Caller != "x" {
 		t.Fatalf("info %+v", info)
 	}
 	sub := s.Subscribe(queue.Reliable, 8)

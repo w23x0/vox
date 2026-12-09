@@ -364,11 +364,3 @@ func (s *VoxService) CopyMachineToken(id string) error {
 	}
 	return nil
 }
-
-// machineName 给面板显示路线用：把机器身份换成放行名单里起的名字；名单里没有返回空（面板显示身份前几位）。
-func (s *VoxService) machineName(id string) string {
-	if s.api.node == nil {
-		return ""
-	}
-	return s.api.node.Name(id)
-}

@@ -226,7 +226,6 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 			}
 			s.publishCaption(c.Kind, c.Caption)
 		},
-		MachineName: s.machineName,
 		PluginInput: s.pluginInput,
 	})
 	if errors.Is(err, audio.ErrDisconnected) { // 刚好在检查之后断开

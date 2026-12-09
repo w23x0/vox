@@ -23,10 +23,6 @@ type SessionInfo struct {
 	Caller string `json:"caller,omitempty"`
 	// Via：Profile 是路线时，实际选中的候选 profile；否则为空。Driver / Upstream 都按它填。
 	Via string `json:"via,omitempty"`
-	// Node、Security 是旧的「经别的电脑调模型」留下的：现在模型一定在本机直连，Node 恒为空、Security 恒为 direct。
-	// 只剩 app/pipeline 的路线显示还在读它们，等那边清理后一并删。
-	Node     string            `json:"node,omitempty"`
-	Security contract.Security `json:"security"`
 }
 
 // Stats 是会话结束时的统计。

@@ -85,7 +85,7 @@ func TestRouteVia(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := runOnce(t, ten, "r")
-	if err != nil || info.Profile != "r" || info.Via != "a" || info.Caller != "tester" || info.Security != contract.SecurityDirect || info.Node != "" {
+	if err != nil || info.Profile != "r" || info.Via != "a" || info.Caller != "tester" {
 		t.Fatalf("route: %+v %v", info, err)
 	}
 	info, err = runOnce(t, ten, "a")

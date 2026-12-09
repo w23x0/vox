@@ -39,9 +39,6 @@ func TestNodeSettingsPersist(t *testing.T) {
 	if err != nil || !f.Disabled || !f.Open || len(f.Allow) != 1 || f.Allow[0].Token == "" {
 		t.Fatalf("重新读出：%+v %v", f, err)
 	}
-	if s.machineName(friend.ID()) != "笔记本" {
-		t.Fatal("面板应显示名单里的名字")
-	}
 	// 没填密钥时别的机器连进来：明确告诉对方没有可用的模型，而不是崩。
 	if _, err := s.currentTenant(); err == nil {
 		t.Fatal("没有租户时应报错")
