@@ -5,7 +5,8 @@
 //	Listen（听进来）  某个程序的声音 → 翻译 → 默认输出设备（耳机）
 //	Speak （说出去）  麦克风         → 翻译 → 虚拟麦克风（供 Discord 等选作输入）
 //
-// 输出各自独立开关（Config.Captions / Config.Audio）：只开字幕时不要求模型出译音，也不开播放器 / 虚拟麦克风。
+// 输出各自独立开关（Config.Captions / Config.Audio）：只开字幕时不要求模型出译音，也不开播放器 / 虚拟麦克风；
+// 模型声明了能只出文字（contract.LiveTranslate.TextOnly）时还让它只出文字，不生成译音（见 TextOnly）。
 //
 // 内核以 Go 库的形式进程内嵌入：这里直接调 engine.Tenant.Open，帧在 channel 里流动，不经过任何网络入口。
 package pipeline
@@ -43,7 +44,8 @@ type Config struct {
 	Model string `json:"model"`
 	// 输出开关，每项独立，至少开一项。
 	// Captions：出字幕（发进外壳的字幕总线，主窗口、悬浮字幕、本机字幕页、插件都从那里拿）。
-	// Audio：出译音。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器。
+	// Audio：出译音。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器；
+	// 模型能只出文字时让它只出文字（会话参数 modality=text）。
 	Captions bool `json:"captions"`
 	Audio    bool `json:"audio"`
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
@@ -334,7 +336,7 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 		}
 		close(p.done)
 	}()
-	params, _ := json.Marshal(map[string]string{"target_language": p.cfg.Target, "source_language": p.cfg.Source})
+	params := sessionParams(p.cfg, p.model)
 
 	everReady := false
 	failures := 0
@@ -393,6 +395,16 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 
 var errAudioGaveUp = errors.New("pipeline: audio did not recover")
 
+// sessionParams 是会话的调用参数（参数名见 contract.LiveTranslate）：只开字幕且模型能只出文字时带 modality=text。
+func sessionParams(cfg Config, m Model) json.RawMessage {
+	params := map[string]string{"target_language": cfg.Target, "source_language": cfg.Source}
+	if TextOnly(m, cfg.Audio) {
+		params["modality"] = "text"
+	}
+	b, _ := json.Marshal(params)
+	return b
+}
+
 func errText(err error) string {
 	if err == nil {
 		return "会话被服务端结束"
@@ -409,7 +421,7 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 	defer sess.Cancel()
 	p.route = routeOf(sess.Info(), p.model, p.cb.MachineName) // 重连可能换路线（内核按延迟和安全等级重新选），每次都更新
 	// 先订阅再 Start，保证不漏掉第一帧。音频按 Realtime（跟不上就丢旧的），字幕/控制按 Reliable。
-	// 关掉译音时不订阅音频（模型照样可能出，直接丢掉）。
+	// 关掉译音时不订阅音频（模型不能只出文字时照样会出，直接丢掉）。
 	var audioC <-chan contract.Frame
 	if p.player != nil {
 		audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)

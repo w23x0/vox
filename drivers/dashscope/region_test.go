@@ -92,7 +92,7 @@ func TestChannelModelsDeclareLiveTranslate(t *testing.T) {
 	if !src.CanSource("yue") || !src.CanSource("") {
 		t.Errorf("3.5 能指定源语种：%+v", src)
 	}
-	if !auto.CanTarget("zh") || auto.CanTarget("yue") {
+	if !auto.CanTarget("zh", false) || auto.CanTarget("yue", false) || !auto.CanTarget("yue", true) {
 		t.Errorf("目标语种表不对：%+v", auto.Targets)
 	}
 	if specs["qwen3.8-livetranslate-flash-realtime"].Upstream != "alibaba-cn/qwen3.8-livetranslate-flash-realtime" {

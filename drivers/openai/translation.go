@@ -30,6 +30,8 @@ package openai
 // 没把握的地方：
 //   - session.update 里只能改 audio.output.language、audio.input.transcription、audio.input.noise_reduction；
 //     没有源语种和音色参数（文档说自动识别、音色不可选），所以 source_language / voice 直接报错。
+//   - 也没有输出模态字段（翻译会话总是出译音 + 文字），不能只出文字：contract.LiveTranslate 的
+//     modality=text 直接报错，TextOnly 不声明。
 //   - 输出音频的 sample_rate 文档写「默认 24000」，我们按 24 kHz 声明；收到别的采样率时报错而不是瞎播。
 
 import (
@@ -80,6 +82,7 @@ type translationParams struct {
 	Source             string `json:"source_language"`     // 只接受空或 auto：上游总是自动识别
 	Voice              string `json:"voice"`               // 不支持：上游不能选音色
 	TranscriptionModel string `json:"transcription_model"` // 覆盖配置；"none" = 不要原文字幕
+	Modality           string `json:"modality"`            // 只接受空或 audio：上游不能只出文字
 }
 
 func (m *translationModel) wsURL() string {
@@ -113,6 +116,9 @@ func (m *translationModel) Run(ctx context.Context, c contract.Call) error {
 	}
 	if p.Voice != "" {
 		return fmt.Errorf("%w: openai: %s 不能选择音色", contract.ErrBadInput, m.cfg.Model)
+	}
+	if p.Modality != "" && p.Modality != "audio" {
+		return fmt.Errorf("%w: openai: %s 总是输出译音，不能只出文字（modality=%q）", contract.ErrBadInput, m.cfg.Model, p.Modality)
 	}
 
 	conn, resp, err := websocket.Dial(ctx, m.wsURL(), &websocket.DialOptions{HTTPHeader: authHeader(m.key)})

@@ -243,7 +243,8 @@ func TestTranslationFatalErrors(t *testing.T) {
 
 func TestTranslationBadParams(t *testing.T) {
 	m, _ := Driver{}.Open(json.RawMessage(`{"model":"gpt-realtime-translate","api_key":"k","endpoint":"http://127.0.0.1:1/v1"}`))
-	for _, p := range []string{`{"source_language":"en"}`, `{"voice":"marin"}`} {
+	// modality=text：翻译会话没有输出模态字段，不能只出文字（contract.LiveTranslate 的统一参数）。
+	for _, p := range []string{`{"source_language":"en"}`, `{"voice":"marin"}`, `{"modality":"text"}`} {
 		err := m.Run(context.Background(), contract.Call{Mode: contract.Duplex, Params: json.RawMessage(p), Report: func(contract.Usage) {}})
 		if !errors.Is(err, contract.ErrBadInput) {
 			t.Errorf("%s: err = %v, want ErrBadInput", p, err)

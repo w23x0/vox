@@ -27,13 +27,27 @@ func TestLiveTranslateCan(t *testing.T) {
 			t.Errorf("%s: CanSource(%q) = %v", c.name, c.src, got)
 		}
 	}
-	if !auto.CanTarget("en") || auto.CanTarget("ja") {
+	if !auto.CanTarget("en", false) || auto.CanTarget("ja", false) {
 		t.Error("有语种表时只认表里的目标语种")
 	}
-	if !any.CanTarget("ja") {
+	if !any.CanTarget("ja", false) {
 		t.Error("没有语种表时目标语种一律放行（由上游判断）")
 	}
-	if none.CanTarget("zh") {
+	if none.CanTarget("zh", false) || none.CanTarget("zh", true) {
 		t.Error("nil 不能翻译")
+	}
+
+	// 只出字幕时的语种表：只有声明了 TextOnly 才换表；TextTargets 为空就沿用 Targets。
+	text := &LiveTranslate{Targets: []string{"zh"}, TextOnly: true, TextTargets: []string{"zh", "el"}}
+	if !text.CanTarget("el", true) || text.CanTarget("el", false) {
+		t.Error("只出字幕时用 TextTargets，出译音时用 Targets")
+	}
+	noText := &LiveTranslate{Targets: []string{"zh"}, TextTargets: []string{"zh", "el"}}
+	if noText.CanTarget("el", true) {
+		t.Error("没声明 TextOnly 的模型只开字幕也照样出译音，语种按 Targets")
+	}
+	sameList := &LiveTranslate{Targets: []string{"zh"}, TextOnly: true}
+	if !sameList.CanTarget("zh", true) || sameList.CanTarget("el", true) {
+		t.Error("TextTargets 为空时只出字幕也按 Targets")
 	}
 }

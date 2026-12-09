@@ -13,6 +13,7 @@ package dashscope
 //
 //	                  qwen3.8-livetranslate-*                       qwen3.5- / qwen3-livetranslate-*
 //	输出模态          session.output_modalities                       session.modalities
+//	                  （两代都收 ["text","audio"]（默认）或 ["text"]（只出文本）；只出文本时译文走 response.text.*）
 //	音频格式/音色     session.audio.{input.format, output.voice}      session.{input_audio_format, sample_rate, voice}
 //	指定源语种        不支持（总是自动识别）                          session.input_audio_transcription.language
 //	原文增量          …input_audio_transcription.delta（追加）        …input_audio_transcription.text（text+stash 快照）
@@ -63,7 +64,8 @@ func (m *liveModel) wsURL(endpoint string) string {
 }
 
 func (m *liveModel) Spec() contract.Spec {
-	lt := &contract.LiveTranslate{Targets: liveTargets, AutoSource: true}
+	// 两代都能只出文本（文档「配置语种、模态与音色」），只出文本时目标语种多 31 种（同一张语种表）。
+	lt := &contract.LiveTranslate{Targets: liveTargets, AutoSource: true, TextOnly: true, TextTargets: liveTextTargets}
 	if !m.v38 {
 		lt.Sources = liveSources // 3.8 不能指定源语种，3.5 可以
 	}
@@ -81,6 +83,22 @@ type liveParams struct {
 	Target string `json:"target_language"` // 目标语种代码，如 zh、en；空 = 服务端默认（en）
 	Source string `json:"source_language"` // 源语种代码；空或 "auto" = 自动识别（3.8 只能自动）
 	Voice  string `json:"voice"`           // 译音音色；空 = 服务端默认
+	// Modality：空或 audio = 文本 + 译音；text = 只出文本（contract.LiveTranslate 的统一参数）。
+	Modality string `json:"modality"`
+}
+
+// textOnly 校验 modality 并报告是否只出文本。
+func (p liveParams) textOnly() (bool, error) {
+	switch p.Modality {
+	case "", "audio":
+		return false, nil
+	case "text":
+		if p.Voice != "" {
+			return false, fmt.Errorf("%w: dashscope: 只出文本（modality=text）时没有译音，不能指定 voice", contract.ErrBadInput)
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: dashscope: modality 只能是 audio 或 text，收到 %q", contract.ErrBadInput, p.Modality)
 }
 
 func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
@@ -98,6 +116,9 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 	}
 	if m.v38 && p.Source != "" {
 		return fmt.Errorf("dashscope: %s 不支持指定源语种（总是自动识别），请改用 qwen3.5-livetranslate-flash-realtime", m.cfg.Model)
+	}
+	if _, err := p.textOnly(); err != nil {
+		return err
 	}
 
 	// 发送与接收各占一个 goroutine。发送方出错时用 cancel(cause) 叫停接收方的 Read，
@@ -147,13 +168,19 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 
 // sessionUpdate 按模型代际构造 session.update 的 session 对象。
 // 字段形状与 SDK 的 _incremental_session（3.5）和 _nested_audio_session（3.8）产出一致。
+// 只出文本时模态写 ["text"]（文档同页的 3.5 示例 configure_session 与 3.8 的 update_session(output_modalities=["text"])），
+// 其余字段不变（文档示例只出文本时也照样带 output_audio_format）。调用前 Run 已用 textOnly 校验过参数。
 func (m *liveModel) sessionUpdate(p liveParams) map[string]any {
 	s := map[string]any{}
 	if p.Target != "" {
 		s["translation"] = map[string]any{"language": p.Target}
 	}
+	modalities := []string{"text", "audio"}
+	if text, _ := p.textOnly(); text {
+		modalities = []string{"text"}
+	}
 	if m.v38 {
-		s["output_modalities"] = []string{"text", "audio"}
+		s["output_modalities"] = modalities
 		output := map[string]any{}
 		if p.Voice != "" {
 			output["voice"] = p.Voice
@@ -164,7 +191,7 @@ func (m *liveModel) sessionUpdate(p liveParams) map[string]any {
 		}
 		return s
 	}
-	s["modalities"] = []string{"text", "audio"}
+	s["modalities"] = modalities
 	s["input_audio_format"] = "pcm"
 	s["output_audio_format"] = "pcm"
 	s["sample_rate"] = liveInRate

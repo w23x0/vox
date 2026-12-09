@@ -14,6 +14,8 @@ import "slices"
 //
 //	target_language  目标语种代码，必填
 //	source_language  源语种代码；空或 "auto" = 自动识别
+//	modality         输出形态：空或 "audio" = 字幕 + 译音（默认）；"text" = 只出字幕、不生成译音。
+//	                 只有声明了 TextOnly 的模型收 "text"，其余 driver 收到要明确报错（ErrBadInput），不能悄悄照出译音。
 //
 // 语种代码用厂商文档里的写法（基本是 ISO 639-1，少数如 yue、fil 是三字母）。
 type LiveTranslate struct {
@@ -25,11 +27,25 @@ type LiveTranslate struct {
 	AnySource bool `json:"any_source,omitempty"`
 	// AutoSource：能自动识别源语种。
 	AutoSource bool `json:"auto_source"`
+	// TextOnly：能只出字幕不生成译音（调用参数 modality = "text"）。不能的模型只开字幕时照样生成译音，
+	// 调用方只能丢掉，服务商可能照样按语音输出计费。
+	TextOnly bool `json:"text_only,omitempty"`
+	// TextTargets 是只出字幕时能翻成的全部目标语种（有的厂商只出文字时语种更多）。空 = 和 Targets 相同。
+	// 只在 TextOnly 时有意义。
+	TextTargets []string `json:"text_targets,omitempty"`
 }
 
-// CanTarget 报告能否翻成 lang。Targets 为空（没有官方语种表）时一律返回 true。
-func (t *LiveTranslate) CanTarget(lang string) bool {
-	return t != nil && (len(t.Targets) == 0 || slices.Contains(t.Targets, lang))
+// CanTarget 报告能否翻成 lang。textOnly = 会话按只出字幕打开（模型声明了 TextOnly 才算数，否则按 Targets 判断）。
+// 对应的语种表为空（没有官方语种表）时一律返回 true。
+func (t *LiveTranslate) CanTarget(lang string, textOnly bool) bool {
+	if t == nil {
+		return false
+	}
+	list := t.Targets
+	if textOnly && t.TextOnly && len(t.TextTargets) > 0 {
+		list = t.TextTargets
+	}
+	return len(list) == 0 || slices.Contains(list, lang)
 }
 
 // CanSource 报告能否按源语种 lang 工作；lang 为空或 "auto" 表示自动识别。

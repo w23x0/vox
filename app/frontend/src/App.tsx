@@ -20,7 +20,7 @@ import ModelSettings from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
 import PluginSettings from "./PluginSettings";
 import { Switch } from "@/components/ui/switch";
-import { autoPick, canSource, canTarget, makeNames, modelLabel, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
+import { autoPick, canSource, canTarget, makeNames, modelLabel, sourceUniverse, targetUniverse, textOnly, usable, why, whyModel, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -533,12 +533,13 @@ function Panel(p: PanelProps) {
   const missing = p.model !== "" && !chosen;
   const srcOptions = sourceUniverse(p.models, p.langs).map((c) => {
     const ok = candidates.some((m) => canSource(m.translate, c));
-    const note = noModel || (ok ? "" : chosen ? `（${why(chosen.translate, c, p.dst, p.names)}）` : "（可用的模型都不支持）");
+    const note = noModel || (ok ? "" : chosen ? `（${why(chosen.translate, c, p.dst, !p.audio, p.names)}）` : "（可用的模型都不支持）");
     return { value: c, label: p.names(c), disabled: !!noModel || !ok, note: noModel ? "" : note };
   });
   const dstOptions = targetUniverse(p.models, p.langs).map((c) => {
-    const ok = candidates.some((m) => canTarget(m.translate, c));
-    const note = ok ? "" : chosen ? `（${modelLabel(chosen)}不支持）` : "（可用的模型都不支持）";
+    const ok = candidates.some((m) => canTarget(m.translate, c, !p.audio));
+    const textLang = !ok && p.audio && candidates.some((m) => canTarget(m.translate, c, true));
+    const note = ok ? "" : textLang ? "（只开字幕时可选）" : chosen ? `（${modelLabel(chosen)}不支持）` : "（可用的模型都不支持）";
     return { value: c, label: p.names(c), disabled: !!noModel || !ok, note: noModel ? "" : note };
   });
   const AUTO_MODEL = "@auto"; // 下拉框不接受空字符串作值
@@ -563,6 +564,8 @@ function Panel(p: PanelProps) {
             ? ""
             : `可用的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
   const noList = picked && picked.translate && !picked.translate.targets?.length;
+  // 只开字幕、但模型出译音又不能只出文字：它照样生成译音（流水线丢掉），服务商可能照样按语音计费。
+  const audioBilled = p.captions && !p.audio && picked?.audioOut && !textOnly(picked, p.audio);
 
   return (
     <Card className="min-h-0">
@@ -613,6 +616,9 @@ function Panel(p: PanelProps) {
         <div className="flex flex-col gap-1">
           <div className="text-xs font-medium text-muted-foreground">送到</div>
           {p.outputs}
+          {audioBilled && (
+            <div className="text-xs text-muted-foreground">{modelLabel(picked!)}只开字幕也会生成译音，可能照样按语音计费</div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
