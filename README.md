@@ -44,7 +44,7 @@ app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字�
 app/nodeentry/      节点入口：让名单里的机器凭本机签的凭证连进来借模型（单独端口，默认关）
 app/borrow/         借用列表：添加和管理别的机器借给本机的模型
 app/captionfeed/    字幕快照格式 v1（jsonl 录制），各显示出口共用的输入
-app/captionstyle/   通用字幕样式数据（扁平 JSON，字段对齐 ASS / Google Cast / CEA-708 / WebVTT），悬浮字幕和以后的其他承载方共用
+app/captionstyle/   通用字幕样式数据（扁平 JSON），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用
 app/frontend/       界面（React + TypeScript + Vite，组件用 shadcn/ui + Tailwind v4）
 app/frontend/src/caption/  共享字幕显示模块：样式数据 → CSS、条目增删、渲染（悬浮字幕窗和以后的 OBS 浏览器源共用）
