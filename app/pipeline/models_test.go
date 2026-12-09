@@ -1,17 +1,12 @@
 package pipeline
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/contract"
-	nodedrv "github.com/w23x0/Vox/drivers/node"
 	"github.com/w23x0/Vox/engine"
-	"github.com/w23x0/Vox/node"
-	"github.com/w23x0/Vox/stream"
 )
 
 // 测试里不碰真实环境变量：各家 driver 在没填密钥时会退回读它们。
@@ -122,52 +117,5 @@ func TestRouteOf(t *testing.T) {
 	r = routeOf(engine.SessionInfo{Node: "xyz", Security: contract.SecurityOwn}, m, names)
 	if r.Machine != "" || r.Node != "xyz" {
 		t.Fatalf("没起名字的机器：%+v", r)
-	}
-}
-
-// 没填密钥，但借到了别的电脑上的同名模型：模型列表里它可用（能力声明是上次问到的，对方不在线也一样）。
-func TestModelsBorrowed(t *testing.T) {
-	idPath := filepath.Join(t.TempDir(), "identity") // 不碰 ~/.config/vox
-	id, err := stream.LoadOrCreateIdentity(idPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok, err := stream.Issue(id, stream.NodeAddr(id.PublicKey()), stream.Caveats{Rights: stream.RightCall, NotAfter: time.Now().Add(time.Hour)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	clearKeyEnv(t)
-	remote, _ := channel.Build(channel.Defaults(), map[string]string{"dashscope": "sk-test"})
-	eng := engine.New(nil)
-	ref, err := eng.AddTenant(engine.TenantConfig{ID: "ref", Profiles: remote})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ps []node.Profile
-	var live *contract.Spec
-	for _, pi := range ref.Profiles() {
-		ps = append(ps, node.Profile{Name: pi.Name, Spec: pi.Spec})
-		if pi.Name == live38 {
-			live = pi.Spec
-		}
-	}
-	ps = append(ps, node.Profile{Name: "friend-only", Spec: live})
-	local, entries := channel.Build(channel.Defaults(), nil)
-	merged, _, err := nodedrv.Merge(local, []nodedrv.Machine{{URL: "ws://127.0.0.1:1/v1/node", Token: tok.String(), Profiles: ps, Identity: idPath}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ten, err := eng.AddTenant(engine.TenantConfig{ID: "t", Profiles: merged})
-	if err != nil {
-		t.Fatal(err)
-	}
-	avail := map[string]string{}
-	for _, m := range Models(ten, entries) {
-		if m.Unavailable == "" {
-			avail[m.Name] = m.Channel
-		}
-	}
-	if avail[live38] == "" || avail["friend-only"] != "别的电脑" || avail["openai/gpt-realtime-translate"] != "" {
-		t.Fatalf("借来的模型：%v", avail)
 	}
 }

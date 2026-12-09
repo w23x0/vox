@@ -67,7 +67,6 @@ import (
 	_ "github.com/w23x0/Vox/drivers/dashscope"
 	_ "github.com/w23x0/Vox/drivers/echo"
 	_ "github.com/w23x0/Vox/drivers/gemini" // 仅对照文档 / SDK，未真测
-	_ "github.com/w23x0/Vox/drivers/node"
 	_ "github.com/w23x0/Vox/drivers/openai" // 仅对照文档 / SDK，未真测
 )
 
