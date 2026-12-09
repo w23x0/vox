@@ -13,7 +13,7 @@ import (
 type Model struct {
 	Name    string `json:"name"`    // profile 名
 	Title   string `json:"title"`   // 模型给人看的名字
-	Channel string `json:"channel"` // 渠道名；借来的机器上才有的模型是「别的电脑」
+	Channel string `json:"channel"` // 渠道名；不是渠道来的 profile 写 driver 名，本机路线写「路线」
 	// Translate 是模型声明的语种能力。
 	Translate *contract.LiveTranslate `json:"translate"`
 	// AudioOut：模型出 PCM16 译音。不出的模型只能用在关掉译音（只开字幕）的流水线上。
@@ -68,13 +68,13 @@ func Models(t *engine.Tenant, entries []channel.Entry) []Model {
 		seen[e.Profile] = true
 		add(Model{Name: e.Profile, Title: e.Title, Channel: e.ChannelName}, spec)
 	}
-	// 租户里不是渠道来的 profile（测试用的回环 driver、别的电脑借来的）也算，只要声明了实时翻译。
-	// 本机没编进这个 driver、只有别的电脑上有的模型是一条路线，没有 driver 名，渠道就写「别的电脑」。
+	// 租户里不是渠道来的 profile（比如测试用的回环 driver、本机路线）也算，只要声明了实时翻译。
+	// 路线没有 driver 名，渠道就写「路线」。
 	for _, pi := range profiles {
 		if !seen[pi.Name] {
 			ch := pi.Driver
 			if ch == "" && pi.Route != nil {
-				ch = "别的电脑"
+				ch = "路线"
 			}
 			add(Model{Name: pi.Name, Channel: ch}, pi.Spec)
 		}
@@ -92,7 +92,7 @@ func TextOnly(m Model, audio bool) bool { return !audio && m.Translate != nil &&
 const errNoAudioOut = "不出译音，只能关掉译音、只开字幕"
 
 // ErrNoModel 是没有任何可用的实时翻译模型。
-var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里给渠道填写密钥、添加能做实时翻译的模型，或添加能借用的别的电脑")
+var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里给渠道填写密钥、添加能做实时翻译的模型")
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
 // source 空或 "auto" 表示自动识别。audio 表示流水线开着译音输出，这时模型还得出 PCM16 译音；
