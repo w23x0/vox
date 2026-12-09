@@ -3,11 +3,14 @@ package pluginhost
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +57,7 @@ type Host struct {
 }
 
 type proc struct {
+	page   string // 自带设置页的地址（带校验用的 key），运行中才有
 	state  string
 	detail string
 	logs   []string
@@ -129,6 +133,9 @@ type State struct {
 	State  string   `json:"state"`
 	Detail string   `json:"detail,omitempty"` // 崩溃 / 启动失败的原因
 	Logs   []string `json:"logs"`             // 最近的输出
+	// Page 是插件自带设置页的地址（清单里有 page、插件在跑时才有），外壳内嵌显示它。
+	// # 后面是这次启动的 key，页面拿它向插件证明自己是外壳打开的（浏览器不会把 # 后面发给服务器，别的网页也读不到）。
+	Page string `json:"page,omitempty"`
 }
 
 // State 返回插件的进程状态（从没启动过 = stopped）。
@@ -139,7 +146,11 @@ func (h *Host) State(id string) State {
 	if p == nil {
 		return State{State: StateStopped, Logs: []string{}}
 	}
-	return State{State: p.state, Detail: p.detail, Logs: append([]string{}, p.logs...)}
+	st := State{State: p.state, Detail: p.detail, Logs: append([]string{}, p.logs...)}
+	if p.state == StateRunning {
+		st.Page = p.page
+	}
+	return st
 }
 
 // Start 启动插件，values 是合好默认值的设置。已经在跑就先停掉再启动（设置变了时这样用）。
@@ -156,6 +167,16 @@ func (h *Host) Start(p Plugin, values map[string]any) error {
 	if h.opt.Env != nil {
 		cmd.Env = append(cmd.Env, h.opt.Env()...)
 	}
+	var page string
+	if p.Page != "" {
+		addr, key, err := pageAddr()
+		if err != nil {
+			cancel()
+			return fmt.Errorf("插件 %s 的设置页找不到空闲端口：%w", p.Name, err)
+		}
+		cmd.Env = append(cmd.Env, "VOX_PLUGIN_PAGE_ADDR="+addr, "VOX_PLUGIN_PAGE_KEY="+key)
+		page = "http://" + addr + p.Page + "#key=" + key
+	}
 	// 让插件先自己收尾（比如关掉 VRChat 的「正在输入」），3 秒还不退再强杀。
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 3 * time.Second
@@ -166,7 +187,7 @@ func (h *Host) Start(p Plugin, values map[string]any) error {
 		return err
 	}
 	cmd.Stderr = cmd.Stdout // 一起收
-	pr := &proc{state: StateRunning, cancel: cancel, done: make(chan struct{})}
+	pr := &proc{state: StateRunning, page: page, cancel: cancel, done: make(chan struct{})}
 	if err := cmd.Start(); err != nil {
 		cancel()
 		pr.state, pr.detail, pr.cancel = StateBroken, "启动失败："+err.Error(), nil
@@ -194,6 +215,21 @@ func (h *Host) Start(p Plugin, values map[string]any) error {
 		h.changed()
 	}()
 	return nil
+}
+
+// pageAddr 给插件的设置页找一个本机空闲端口，并生成这次启动的 key。端口先占再放给插件，中间被别人抢走的话插件起不来，用户重启插件即可。
+func pageAddr() (addr, key string, err error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", "", err
+	}
+	addr = ln.Addr().String()
+	ln.Close()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	return addr, hex.EncodeToString(b), nil
 }
 
 func exitText(err error) string {

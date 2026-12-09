@@ -27,6 +27,9 @@ type Manifest struct {
 	Description string    `json:"description,omitempty"` // 一句话说明
 	Exec        string    `json:"exec"`                  // 可执行文件，相对插件文件夹
 	Settings    []Setting `json:"settings,omitempty"`    // 需要用户填的设置项，外壳按它渲染表单
+	// Page 是插件自带的设置页（以 / 开头的路径）：表单渲染不了的界面由插件自己在本机起页面，外壳在插件设置里内嵌显示。
+	// 插件要在环境变量 VOX_PLUGIN_PAGE_ADDR 给的地址上提供它，并用 VOX_PLUGIN_PAGE_KEY 校验页面发来的请求。空 = 没有。
+	Page string `json:"page,omitempty"`
 }
 
 // Setting 是一个设置项。
@@ -78,6 +81,8 @@ func (m Manifest) validate(dir string) error {
 		return errors.New("清单缺少 exec（可执行文件）")
 	case filepath.IsAbs(m.Exec) || !filepath.IsLocal(m.Exec):
 		return fmt.Errorf("exec %q 必须是插件文件夹里的相对路径", m.Exec)
+	case m.Page != "" && (!strings.HasPrefix(m.Page, "/") || strings.HasPrefix(m.Page, "//") || strings.ContainsAny(m.Page, "#\\ ")):
+		return fmt.Errorf("page %q 要是以 / 开头的路径（比如 \"/\"）", m.Page)
 	}
 	st, err := os.Stat(filepath.Join(dir, m.Exec))
 	if err != nil {
