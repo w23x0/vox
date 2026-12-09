@@ -59,11 +59,13 @@ var MeasureMaxAge = 6 * time.Hour
 // ProbeTimeout 是一次探测等模型就绪的上限。
 var ProbeTimeout = 15 * time.Second
 
+// retryBackoff：对方调时厂商断开，等这么久再重连（测试里改短）。
+var retryBackoff = time.Second
+
 const (
 	pings            = 3
 	negotiateTimeout = 45 * time.Second // 握手之后到 start：含两边各一次探测
 	tokenTimeout     = 15 * time.Second // 向说话人要令牌
-	retryBackoff     = time.Second
 	maxQuickRetries  = 3                // 对方调时连续这么多次「连上没多久就断」就放弃
 	quickRun         = 30 * time.Second // 连上不到这么久就断算一次「很快断」
 )
