@@ -39,8 +39,8 @@ cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
 
 app/                桌面 App（独立 Go 模块，内核以库的形式进程内嵌入；Wails v3 + React）
 app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
-app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
-app/nodeentry/      节点入口和放行名单：让名单里的机器凭本机签的凭证连进来（单独端口，默认关；设置页里的界面暂时藏起来，给以后的熟人配对用）
+app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕 / 对熟人说话，断线自动重连
+app/pairing/        熟人配对的 Core：配对码、熟人名单、节点入口（配对插件在跑时才开）、talk 的两端
 app/captionfeed/    字幕快照格式 v1（jsonl 录制），各显示出口共用的输入
 app/captionstyle/   通用字幕样式数据（扁平 JSON），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用
