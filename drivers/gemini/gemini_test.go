@@ -362,3 +362,21 @@ func TestEndpointPathPrefix(t *testing.T) {
 		t.Error("query in endpoint should fail")
 	}
 }
+
+func TestChannelConfig(t *testing.T) {
+	d := Driver{}
+	raw, err := d.ChannelConfig(contract.ChannelModel{Endpoint: "https://proxy.example.com/gemini", APIKey: "k", Model: "gemini-4-live-translate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Open(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lm := m.(*liveModel); !lm.translate || lm.cfg.Endpoint != "https://proxy.example.com/gemini" || lm.key != "k" {
+		t.Errorf("model = %+v", lm.cfg)
+	}
+	if _, err := d.ChannelConfig(contract.ChannelModel{Model: "x", API: "chat"}); err == nil {
+		t.Error("Gemini 没有可选的接口类型，给了 api 应报错")
+	}
+}
