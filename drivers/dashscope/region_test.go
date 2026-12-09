@@ -65,24 +65,27 @@ func TestRegionBothRejectReturnsAuth(t *testing.T) {
 	}
 }
 
-func TestPresetsDeclareLiveTranslate(t *testing.T) {
+// 内置渠道模板里的已知模型：实时翻译两个声明了各自的语种能力，地址留空时按密钥自动识别地域。
+func TestChannelModelsDeclareLiveTranslate(t *testing.T) {
 	d := Driver{}
-	if v := d.Vendor(); v.ID != "dashscope" || v.KeyEnv != "DASHSCOPE_API_KEY" {
-		t.Fatalf("vendor %+v", v)
-	}
-	ps := d.Presets("sk-test")
-	if len(ps) != 2 {
-		t.Fatalf("presets %d", len(ps))
+	info := d.Channel()
+	if info.KeyEnv != "DASHSCOPE_API_KEY" || len(info.APIs) != 0 || len(info.Models) != 3 {
+		t.Fatalf("channel %+v", info)
 	}
 	specs := map[string]contract.Spec{}
-	for _, p := range ps {
-		m, err := d.Open(p.Config)
+	for _, km := range info.Models {
+		raw, err := d.ChannelConfig(contract.ChannelModel{APIKey: "sk-test", Model: km.ID})
 		if err != nil {
-			t.Fatalf("%s: %v", p.Name, err)
+			t.Fatal(err)
 		}
-		specs[p.Name] = m.(contract.Describer).Spec()
+		m, err := d.Open(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", km.ID, err)
+		}
+		specs[km.ID] = m.(contract.Describer).Spec()
 	}
-	auto, src := specs["livetranslate"].LiveTranslate, specs["livetranslate-src"].LiveTranslate
+	auto := specs["qwen3.8-livetranslate-flash-realtime"].LiveTranslate
+	src := specs["qwen3.5-livetranslate-flash-realtime"].LiveTranslate
 	if !auto.CanSource("") || auto.CanSource("en") {
 		t.Errorf("3.8 只能自动识别：%+v", auto)
 	}
@@ -92,7 +95,22 @@ func TestPresetsDeclareLiveTranslate(t *testing.T) {
 	if !auto.CanTarget("zh") || auto.CanTarget("yue") {
 		t.Errorf("目标语种表不对：%+v", auto.Targets)
 	}
-	if specs["livetranslate"].Upstream != "alibaba-cn/qwen3.8-livetranslate-flash-realtime" {
-		t.Errorf("地域没试出来前按北京站查价：%s", specs["livetranslate"].Upstream)
+	if specs["qwen3.8-livetranslate-flash-realtime"].Upstream != "alibaba-cn/qwen3.8-livetranslate-flash-realtime" {
+		t.Errorf("地域没试出来前按北京站查价：%s", specs["qwen3.8-livetranslate-flash-realtime"].Upstream)
+	}
+	if specs[defaultModel].LiveTranslate != nil {
+		t.Errorf("文本模型不该声明实时翻译")
+	}
+	if _, err := d.ChannelConfig(contract.ChannelModel{Model: "qwen-flash", API: "chat"}); err == nil {
+		t.Error("百炼没有可选的接口类型，给了 api 应报错")
+	}
+	// 自定义地址（反代）原样交给 Open，路径前缀保留。
+	raw, _ := d.ChannelConfig(contract.ChannelModel{Endpoint: "https://proxy.example.com/ds", APIKey: "k", Model: "qwen-flash"})
+	m, err := d.Open(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep := m.(*chatModel).cfg.Endpoint; ep != "https://proxy.example.com/ds" {
+		t.Errorf("endpoint = %s", ep)
 	}
 }

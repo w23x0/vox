@@ -22,6 +22,7 @@ import (
 
 	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/app/captionfeed"
+	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
 	"github.com/w23x0/Vox/engine"
 )
@@ -40,7 +41,7 @@ func main() {
 	flag.Var(&files, "file", "文件输入：[路名:]音频文件，可重复；给了就不碰音频设备")
 	speakTo := flag.String("speak-to", "en", "文件输入里 speak 路的目标语种")
 	model := flag.String("model", "qwen3.8-livetranslate-flash-realtime", "文件输入用的模型（3.8 只能自动识别源语种）")
-	profile := flag.String("profile", "", "设备模式用的模型（profile 名，如 dashscope/livetranslate），空 = 按语种自动选")
+	profile := flag.String("profile", "", "设备模式用的模型（profile 名，如 dashscope/qwen3.8-livetranslate-flash-realtime），空 = 按语种自动选")
 	tts := flag.Bool("tts", false, "文件输入：同时把译音按到达时刻录成 <录制名>.<路名>.tts.wav")
 	flag.Parse()
 
@@ -93,14 +94,8 @@ func run(list bool, listen string, speak bool, mic, out, from, to, profile strin
 		return fmt.Errorf("需要 -listen <程序> 或 -speak 二选一")
 	}
 
-	// 各厂商的密钥按 driver 声明的环境变量取（DASHSCOPE_API_KEY 等），有几把就能用几家的模型。
-	keys := map[string]string{}
-	for _, v := range pipeline.Vendors() {
-		if v.KeyEnv != "" {
-			keys[v.ID] = os.Getenv(v.KeyEnv)
-		}
-	}
-	profiles := pipeline.Profiles(keys)
+	// 用内置渠道（官方地址）：不填密钥时各家 driver 自己读环境变量（DASHSCOPE_API_KEY 等），有几把就能用几家的模型。
+	profiles, entries := channel.Build(channel.Defaults(), nil)
 	if len(profiles) == 0 {
 		return fmt.Errorf("没有任何厂商的密钥（环境变量 DASHSCOPE_API_KEY 等）")
 	}
@@ -126,7 +121,7 @@ func run(list bool, listen string, speak bool, mic, out, from, to, profile strin
 
 	start := time.Now()
 	stamp := func() string { return fmt.Sprintf("%6.2fs", time.Since(start).Seconds()) }
-	p, err := pipeline.Start(sys, t, cfg, pipeline.Callbacks{
+	p, err := pipeline.Start(sys, t, pipeline.Models(t, entries), cfg, pipeline.Callbacks{
 		Status: func(s pipeline.Status) { fmt.Printf("%s [状态] %s %s\n", stamp(), s.State, s.Detail) },
 		Caption: func(c pipeline.Caption) {
 			if rec != nil {

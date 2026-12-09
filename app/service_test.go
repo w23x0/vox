@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
@@ -23,8 +24,9 @@ func TestStartWithoutAudioServer(t *testing.T) {
 		t.Fatalf("Status 应为 ErrDisconnected，实际 %v", err)
 	}
 
+	clearKeyEnv(t)
 	s := &VoxService{sys: sys, eng: engine.New(nil), running: map[pipeline.Kind]*pipeline.Pipeline{},
-		vendors: pipeline.Vendors(), keys: map[string]vendorKey{"dashscope": {key: "sk-test", source: keyFromEnv}}}
+		channels: channel.Defaults(), keys: map[string]string{"dashscope": "sk-test"}}
 	if err := s.rebuild(); err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +53,9 @@ func TestStartWithoutAudioServer(t *testing.T) {
 
 // 换密钥（rebuild）不重建租户、不打断正在进行的会话；之后开的会话用新配置。
 func TestRebuildKeepsSessions(t *testing.T) {
+	clearKeyEnv(t)
 	s := &VoxService{eng: engine.New(nil), running: map[pipeline.Kind]*pipeline.Pipeline{},
-		vendors: pipeline.Vendors(), keys: map[string]vendorKey{}}
+		channels: channel.Defaults(), keys: map[string]string{}}
 	if err := s.rebuild(); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +66,7 @@ func TestRebuildKeepsSessions(t *testing.T) {
 	if _, err := s.currentTenant(); err == nil {
 		t.Fatal("空租户不该借给别的机器")
 	}
-	s.keys["dashscope"] = vendorKey{key: "sk-test", source: keyFromEnv}
+	s.keys["dashscope"] = "sk-test"
 	if err := s.rebuild(); err != nil {
 		t.Fatal(err)
 	}

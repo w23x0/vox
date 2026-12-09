@@ -3,9 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +12,7 @@ import (
 	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/app/borrow"
 	"github.com/w23x0/Vox/app/captionfeed"
+	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
 	nodedrv "github.com/w23x0/Vox/drivers/node" // 也注册了 node driver：借来的机器靠它当上游
 	"github.com/w23x0/Vox/engine"
@@ -40,13 +39,16 @@ type VoxService struct {
 	sys *audio.System
 	eng *engine.Engine
 
-	mu      sync.Mutex
-	vendors []pipeline.Vendor    // 编进来的厂商（driver 报上来的），启动时定下
-	keys    map[string]vendorKey // 按 Vendor.ID，只有填了的
-	tenant  *engine.Tenant       // 启动后一直在（没有模型时是空的），改设置用 Replace 整体换 profile
-	borrow  *borrow.Store        // 借来的机器（borrow.go）；名单文件读不出来时为 nil
-	bErr    string               // 名单读不出来的原因
-	running map[pipeline.Kind]*pipeline.Pipeline
+	mu       sync.Mutex
+	channels []channel.Channel // 模型配置：渠道 → 模型（channels.go）
+	chPath   string            // 渠道文件；空 = 读不出来，不写（原因在 chErr）
+	chErr    string
+	keys     map[string]string // 钥匙串里的密钥，按渠道 ID，只有填了的
+	entries  []channel.Entry   // 上次 rebuild 的「渠道 × 模型」，带打不开的原因
+	tenant   *engine.Tenant    // 启动后一直在（没有模型时是空的），改设置用 Replace 整体换 profile
+	borrow   *borrow.Store     // 借来的机器（borrow.go）；名单文件读不出来时为 nil
+	bErr     string            // 名单读不出来的原因
+	running  map[pipeline.Kind]*pipeline.Pipeline
 
 	api apiState      // App 开的内核接口（api.go）
 	set settingsState // 界面和功能设置（settings.go）
@@ -81,13 +83,7 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	})
 	s.eng = engine.New(nil)
 	s.running = map[pipeline.Kind]*pipeline.Pipeline{}
-	s.vendors = pipeline.Vendors()
-	s.keys = map[string]vendorKey{}
-	for _, v := range s.vendors {
-		if k, src := loadKey(v); k != "" {
-			s.keys[v.ID] = vendorKey{key: k, source: src}
-		}
-	}
+	s.loadChannels()
 	s.loadBorrow()
 	if err := s.rebuild(); err != nil {
 		return err
@@ -131,18 +127,12 @@ func (s *VoxService) ServiceShutdown() error {
 // tenantID 是 App 的内核租户：流水线和接口进来的请求都用它。
 const tenantID = "local"
 
-// vendorKey 是一家厂商的密钥和它的来源。
-type vendorKey struct{ key, source string }
-
-// rebuild 按当前的各家密钥和借来的机器换上租户的 profile：每家的预设都变成 profile，借来的机器的模型由内核
-// 和本机同名的合成路线（drivers/node.Merge）。不关租户：正在进行的会话（流水线、接口进来的）继续用旧模型直到结束，
-// 新会话用新配置（engine.Tenant.Replace）。新配置打不开时整体不换，返回错误。第一次调用时创建租户。
+// rebuild 按当前的渠道、密钥和借来的机器换上租户的 profile：每个「渠道 × 模型」变成 profile（打不开的记下原因、
+// 不交给租户，见 channel.Build），借来的机器的模型由内核和本机同名的合成路线（drivers/node.Merge）。
+// 不关租户：正在进行的会话（流水线、接口进来的）继续用旧模型直到结束，新会话用新配置（engine.Tenant.Replace）。
+// 新配置打不开时整体不换，返回错误。第一次调用时创建租户。
 func (s *VoxService) rebuild() error {
-	keys := map[string]string{}
-	for id, k := range s.keys {
-		keys[id] = k.key
-	}
-	profiles := pipeline.Profiles(keys)
+	profiles, entries := channel.Build(s.channels, s.keys)
 	var mine []string
 	if s.borrow != nil {
 		merged, m, err := nodedrv.Merge(profiles, s.borrow.Machines())
@@ -154,13 +144,17 @@ func (s *VoxService) rebuild() error {
 		}
 	}
 	if s.tenant != nil {
-		return s.tenant.Replace(profiles, mine)
+		if err := s.tenant.Replace(profiles, mine); err != nil {
+			return err
+		}
+	} else {
+		t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles, MyMachines: mine})
+		if err != nil {
+			return err
+		}
+		s.tenant = t
 	}
-	t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles, MyMachines: mine})
-	if err != nil {
-		return err
-	}
-	s.tenant = t
+	s.entries = entries
 	return nil
 }
 
@@ -173,11 +167,11 @@ func (s *VoxService) Options() Options {
 	return Options{Languages: pipeline.Languages}
 }
 
-// Models 列出能做实时翻译的模型：内核报上来的能力，加上没填密钥、暂时用不了的（附原因）。
+// Models 列出能做实时翻译的模型（流水线的模型下拉框用）：以 driver 打开后声明的能力为准，显示「渠道名 / 模型名」。
 func (s *VoxService) Models() []pipeline.Model {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return pipeline.Models(s.tenant)
+	return pipeline.Models(s.tenant, s.entries)
 }
 
 // AudioStatus 是到音频服务的连接状态。
@@ -216,86 +210,6 @@ func (s *VoxService) Microphones() ([]audio.Device, error) {
 	return s.sys.Microphones()
 }
 
-// VendorKey 是一家厂商的密钥状态。只说有没有、来自哪里，不回传密钥本身。
-type VendorKey struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Set    bool   `json:"set"`
-	Source string `json:"source"` // "keyring" | "env" | ""
-}
-
-// Keys 列出各家厂商的密钥状态。
-func (s *VoxService) Keys() []VendorKey {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.keysLocked()
-}
-
-func (s *VoxService) keysLocked() []VendorKey {
-	out := make([]VendorKey, 0, len(s.vendors))
-	for _, v := range s.vendors {
-		k := s.keys[v.ID]
-		out = append(out, VendorKey{ID: v.ID, Name: v.Name, Set: k.key != "", Source: k.source})
-	}
-	return out
-}
-
-func (s *VoxService) vendor(id string) (pipeline.Vendor, error) {
-	for _, v := range s.vendors {
-		if v.ID == id {
-			return v, nil
-		}
-	}
-	return pipeline.Vendor{}, fmt.Errorf("没有厂商 %q", id)
-}
-
-// SaveKey 把一家厂商的密钥写进系统钥匙串并立即生效：之后开始的会话用新密钥，正在进行的不打断。
-func (s *VoxService) SaveKey(vendor, key string) ([]VendorKey, error) {
-	key = strings.TrimSpace(key)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v, err := s.vendor(vendor)
-	if err != nil {
-		return nil, err
-	}
-	if err := saveKey(v, key); err != nil {
-		return nil, fmt.Errorf("写入系统钥匙串失败：%w", err)
-	}
-	old, had := s.keys[v.ID]
-	s.keys[v.ID] = vendorKey{key: key, source: keyFromKeyring}
-	if err := s.rebuild(); err != nil {
-		// 新密钥让 profile 打不开（不该发生：driver 打开时只检查有没有密钥）。租户里还是旧配置，内存里的密钥也退回去。
-		if had {
-			s.keys[v.ID] = old
-		} else {
-			delete(s.keys, v.ID)
-		}
-		return nil, err
-	}
-	return s.keysLocked(), nil
-}
-
-// DeleteKey 删掉一家厂商存在钥匙串里的密钥。来自环境变量的删不掉（重启后还会读到），界面不给删。
-func (s *VoxService) DeleteKey(vendor string) ([]VendorKey, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	v, err := s.vendor(vendor)
-	if err != nil {
-		return nil, err
-	}
-	if err := deleteKey(v); err != nil {
-		return nil, fmt.Errorf("从系统钥匙串删除失败：%w", err)
-	}
-	delete(s.keys, v.ID)
-	if k, src := loadKey(v); k != "" { // 环境变量里还有
-		s.keys[v.ID] = vendorKey{key: k, source: src}
-	}
-	if err := s.rebuild(); err != nil {
-		return nil, err
-	}
-	return s.keysLocked(), nil
-}
-
 // Start 启动一条流水线。同一种流水线同时只能有一条。
 func (s *VoxService) Start(cfg pipeline.Config) error {
 	s.mu.Lock()
@@ -309,7 +223,7 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 	if err := s.sys.Status(); err != nil {
 		return errNoAudio(err)
 	}
-	p, err := pipeline.Start(s.sys, s.tenant, cfg, pipeline.Callbacks{
+	p, err := pipeline.Start(s.sys, s.tenant, pipeline.Models(s.tenant, s.entries), cfg, pipeline.Callbacks{
 		Status: func(st pipeline.Status) { s.app.Event.Emit(eventStatus, st) },
 		Caption: func(c pipeline.Caption) {
 			if s.rec != nil {

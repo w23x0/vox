@@ -132,7 +132,15 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				// 预检不带令牌（浏览器规定预检不发 Authorization），所以在令牌检查之前应答。
 				h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Vox-Protocol")
+				// 来源已经过白名单、真正的请求还要验令牌，所以预检时浏览器要带什么头就放什么头：
+				// OpenAI / Anthropic 的 JS SDK 会带 x-api-key、anthropic-version、x-stainless-* 等一串头，
+				// 写死清单总会漏。浏览器没说要带什么头时给一份基本清单。
+				if req := r.Header.Get("Access-Control-Request-Headers"); req != "" {
+					h.Set("Access-Control-Allow-Headers", req)
+					h.Add("Vary", "Access-Control-Request-Headers")
+				} else {
+					h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key, X-Vox-Protocol, X-Vox-Tenant")
+				}
 				h.Set("Access-Control-Max-Age", "600")
 				// Chromium（Discord 桌面版即是）从公网页面访问 127.0.0.1 时会额外要求这个头，
 				// 否则预检通过了请求也发不出去。

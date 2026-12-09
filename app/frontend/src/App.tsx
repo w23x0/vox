@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Events } from "@wailsio/runtime";
 import { ArrowLeft, RefreshCw, Settings as SettingsIcon, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, VendorKey } from "../bindings/github.com/w23x0/Vox/app";
+import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Caption, Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
@@ -17,10 +17,10 @@ import { Choice } from "@/components/choice";
 import OverlaySettings from "./OverlaySettings";
 import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
-import ModelSettings, { keysSummary } from "./ModelSettings";
+import ModelSettings from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
 import { Switch } from "@/components/ui/switch";
-import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
+import { autoPick, canSource, canTarget, makeNames, modelLabel, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -79,7 +79,6 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function App() {
   const [langs, setLangs] = useState<Language[]>([]);
-  const [keys, setKeys] = useState<VendorKey[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   // 主界面只放每次都要用的；配一次就不常动的东西收进「设置」。view 是 "main" 或设置里的某一节。
   const [view, setView] = useState<View>("main");
@@ -100,7 +99,6 @@ export default function App() {
       })
       .catch((e) => console.error("读取设置失败", e));
     VoxService.Options().then((o) => setLangs(o.languages ?? []));
-    VoxService.Keys().then((k) => setKeys(k ?? []));
     VoxService.Models().then((m) => setModels(m ?? []));
     // 先订阅再查询：两者之间刚好连上也不会漏掉。
     const offAudio = Events.On(AppEvents.Audio, (ev) => setAudio(ev.data));
@@ -116,12 +114,8 @@ export default function App() {
     };
   }, []);
 
-  // 换了密钥、借来的电脑变了，可用的模型跟着变。
+  // 渠道、密钥、借来的电脑变了，可用的模型跟着变。
   const onModels = () => VoxService.Models().then((m) => setModels(m ?? []));
-  const onKeys = (k: VendorKey[]) => {
-    setKeys(k);
-    onModels();
-  };
   const names = makeNames(langs);
   const ready = usable(models).length > 0;
 
@@ -157,7 +151,7 @@ export default function App() {
             className={ready ? "text-sm text-muted-foreground hover:underline" : "text-sm text-destructive hover:underline"}
             onClick={() => setView("models")}
           >
-            {keysSummary(keys)}
+            {ready ? `可用的翻译模型 ${usable(models).length} 个` : "还没有可用的翻译模型"}
           </button>
           {view === "main" && (
             <Button variant="outline" size="sm" onClick={() => setView("models")}>
@@ -292,7 +286,7 @@ export default function App() {
             <TabsTrigger value="api">接口</TabsTrigger>
           </TabsList>
           <TabsContent value="models" className="min-h-0 overflow-y-auto">
-            <ModelSettings keys={keys} models={models} names={names} onKeys={onKeys} onModels={onModels} />
+            <ModelSettings models={models} names={names} onModels={onModels} />
           </TabsContent>
           <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
             <OverlaySettings {...overlay} />
@@ -551,35 +545,40 @@ function Panel(p: PanelProps) {
   const chosen = p.models.find((m) => m.name === p.model);
   const candidates = chosen ? [chosen] : usable(p.models);
   const picked = chosen ?? autoPick(p.models, p.src, p.dst, p.audio, p.names);
-  const noModel = usable(p.models).length === 0 ? "未填写密钥" : "";
+  const noModel = usable(p.models).length === 0 ? "没有可用的模型" : "";
+  // 存着的模型不在列表里了（渠道没填密钥、被删掉，或不能做实时翻译）：照样显示出来，说明原因，不悄悄换成别的。
+  const missing = p.model !== "" && !chosen;
   const srcOptions = sourceUniverse(p.models, p.langs).map((c) => {
     const ok = candidates.some((m) => canSource(m.translate, c));
-    const note = noModel || (ok ? "" : chosen ? `（${why(chosen.translate, c, p.dst, p.names)}）` : "（已填密钥的模型都不支持）");
+    const note = noModel || (ok ? "" : chosen ? `（${why(chosen.translate, c, p.dst, p.names)}）` : "（可用的模型都不支持）");
     return { value: c, label: p.names(c), disabled: !!noModel || !ok, note: noModel ? "" : note };
   });
   const dstOptions = targetUniverse(p.models, p.langs).map((c) => {
     const ok = candidates.some((m) => canTarget(m.translate, c));
-    const note = ok ? "" : chosen ? `（${chosen.title}不支持）` : "（已填密钥的模型都不支持）";
+    const note = ok ? "" : chosen ? `（${modelLabel(chosen)}不支持）` : "（可用的模型都不支持）";
     return { value: c, label: p.names(c), disabled: !!noModel || !ok, note: noModel ? "" : note };
   });
   const AUTO_MODEL = "@auto"; // 下拉框不接受空字符串作值
   const modelOptions = [
-    { value: AUTO_MODEL, label: "自动选择", note: picked && !chosen ? `（将用${picked.title}）` : "" },
+    { value: AUTO_MODEL, label: "自动选择", note: picked && !chosen && !missing ? `（将用${modelLabel(picked)}）` : "" },
+    ...(missing ? [{ value: p.model, label: p.model, disabled: true, note: "（现在用不了）" }] : []),
     ...p.models.map((m) => {
       const reason = m.unavailable || whyModel(m, p.src, p.dst, p.audio, p.names);
-      return { value: m.name, label: m.title, disabled: !!reason, note: reason ? `（${reason}）` : "" };
+      return { value: m.name, label: modelLabel(m), disabled: !!reason, note: reason ? `（${reason}）` : "" };
     }),
   ];
   // 指定的模型或自动选中的模型做不到这对语种时，在按钮旁边说明。
   const pairProblem = !p.captions && !p.audio
     ? "字幕和译音至少要开一个"
-    : noModel
-      ? ""
-      : chosen
-        ? chosen.unavailable || whyModel(chosen, p.src, p.dst, p.audio, p.names)
-        : picked
-          ? ""
-          : `已填密钥的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
+    : missing
+      ? "所选模型现在用不了（渠道没填密钥、已删除，或不能做实时翻译），请换一个"
+      : noModel
+        ? ""
+        : chosen
+          ? chosen.unavailable || whyModel(chosen, p.src, p.dst, p.audio, p.names)
+          : picked
+            ? ""
+            : `可用的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
   const noList = picked && picked.translate && !picked.translate.targets?.length;
 
   return (
@@ -649,7 +648,7 @@ function Panel(p: PanelProps) {
           {active && p.status?.route && <RouteLine route={p.status.route} />}
           {!active && pairProblem && <span className="text-xs text-destructive">{pairProblem}</span>}
           {!active && !pairProblem && noList && (
-            <span className="text-xs text-muted-foreground">{picked!.title}没有公布支持的语种列表，所选语种不保证能用</span>
+            <span className="text-xs text-muted-foreground">{modelLabel(picked!)}没有公布支持的语种列表，所选语种不保证能用</span>
           )}
           {p.status?.state === "reconnecting" && p.status.detail && (
             <span className="text-xs text-muted-foreground">{p.status.detail}</span>
@@ -684,7 +683,7 @@ function RouteLine({ route }: { route: NonNullable<Status["route"]> }) {
   const warn = route.security === "other" || route.security === "unknown";
   return (
     <span className={warn ? "text-xs text-amber-600" : "text-xs text-muted-foreground"} title={`${route.model}${route.node ? "\n" + route.node : ""}`}>
-      {machine} · {route.path} {route.vendor}
+      {machine} · {route.path} {route.channel}
     </span>
   );
 }

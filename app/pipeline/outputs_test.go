@@ -35,7 +35,7 @@ func TestPickByOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var text Model
-	for _, m := range Models(ten) {
+	for _, m := range Models(ten, nil) {
 		if m.Name == "text" {
 			text = m
 		}
@@ -43,13 +43,13 @@ func TestPickByOutputs(t *testing.T) {
 	if text.Name == "" || text.Unavailable != "" || text.AudioOut {
 		t.Fatalf("只出字幕的模型：%+v", text)
 	}
-	if _, err := Pick(Models(ten), "", "", "zh", false, LanguageName); err != nil {
+	if _, err := Pick(Models(ten, nil), "", "", "zh", false, LanguageName); err != nil {
 		t.Fatalf("只开字幕时应能选它：%v", err)
 	}
-	if _, err := Pick(Models(ten), "", "", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "不出译音") {
+	if _, err := Pick(Models(ten, nil), "", "", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "不出译音") {
 		t.Fatalf("开着译音时应说明能翻的模型都不出译音，实际 %v", err)
 	}
-	if _, err := Pick(Models(ten), "text", "", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "不出译音") {
+	if _, err := Pick(Models(ten, nil), "text", "", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "不出译音") {
 		t.Fatalf("指定了不出译音的模型又开着译音应报错，实际 %v", err)
 	}
 
@@ -74,7 +74,7 @@ func TestPickByOutputs(t *testing.T) {
 
 // 一个输出都没开：在碰音频设备之前就报错。
 func TestStartNeedsAnOutput(t *testing.T) {
-	_, err := Start(nil, nil, Config{Kind: Listen, Program: "x", Target: "zh"}, Callbacks{})
+	_, err := Start(nil, nil, nil, Config{Kind: Listen, Program: "x", Target: "zh"}, Callbacks{})
 	if !errors.Is(err, ErrNoOutput) {
 		t.Fatalf("err = %v, want ErrNoOutput", err)
 	}

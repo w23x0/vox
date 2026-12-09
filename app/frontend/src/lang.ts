@@ -37,6 +37,9 @@ export function why(t: LiveTranslate | null | undefined, src: string, dst: strin
 
 export const usable = (models: Model[]) => models.filter((m) => !m.unavailable);
 
+// modelLabel 是「渠道名 / 模型名」，和 Go 的 pipeline.Model.Label 一致：同一个模型挂在两个渠道下时靠它分清。
+export const modelLabel = (m: Model) => (m.channel ? `${m.channel} / ${m.title}` : m.title);
+
 // noAudioOut 和 Go 的 errNoAudioOut 一致：开着译音输出时，模型还得出译音。
 export const noAudioOut = "不出译音，只能关掉译音、只开字幕";
 

@@ -91,7 +91,18 @@ func TestGuard(t *testing.T) {
 		}
 	}
 	w := do("OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://discord.com", "Access-Control-Request-Method": "POST"})
-	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, X-Vox-Protocol" {
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, X-Api-Key, X-Vox-Protocol, X-Vox-Tenant" {
 		t.Errorf("preflight Allow-Headers %q", got)
+	}
+	// Anthropic / OpenAI 的 JS SDK 预检时要带的头原样放行（来源已过白名单，真正的请求还要验令牌）。
+	sdk := "anthropic-version, content-type, x-api-key, x-stainless-lang, x-stainless-retry-count"
+	w = do("OPTIONS", "/v1/messages", map[string]string{"Origin": "https://discord.com", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": sdk})
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != sdk {
+		t.Errorf("SDK preflight Allow-Headers %q, want %q", got, sdk)
+	}
+	// 不在白名单的来源照样拒绝，不会因为要求的头而放行。
+	w = do("OPTIONS", "/v1/messages", map[string]string{"Origin": "https://evil.example", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": sdk})
+	if w.Code != http.StatusForbidden || w.Header().Get("Access-Control-Allow-Headers") != "" {
+		t.Errorf("foreign SDK preflight: status %d, Allow-Headers %q", w.Code, w.Header().Get("Access-Control-Allow-Headers"))
 	}
 }
