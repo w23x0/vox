@@ -92,6 +92,8 @@ type liveModel struct {
 	cfg       config
 	key       string
 	translate bool
+	// token 非空：用别的机器给的短期令牌连（token.go），key 为空。
+	token string
 }
 
 func (m *liveModel) Spec() contract.Spec {
@@ -119,7 +121,19 @@ type liveParams struct {
 }
 
 func (m *liveModel) wsURL() string {
-	return wsx.HTTPToWS(m.cfg.Endpoint) + "/ws/google.ai.generativelanguage." + m.cfg.APIVersion + ".GenerativeService.BidiGenerateContent"
+	method := "BidiGenerateContent"
+	if m.token != "" {
+		method = "BidiGenerateContentConstrained" // 短期令牌只能连这个方法（见 token.go）
+	}
+	return wsx.HTTPToWS(m.cfg.Endpoint) + "/ws/google.ai.generativelanguage." + m.cfg.APIVersion + ".GenerativeService." + method
+}
+
+// authHeader：长期密钥用 x-goog-api-key；短期令牌用 Authorization: Token <令牌>（见 token.go）。
+func (m *liveModel) authHeader() http.Header {
+	if m.token != "" {
+		return http.Header{"Authorization": {"Token " + m.token}}
+	}
+	return http.Header{"X-Goog-Api-Key": {m.key}}
 }
 
 // setup 构造第一条消息。形状对照 testdata/sdk_*.json 里 google-genai 发出的 setup（键统一成 lowerCamelCase）。
@@ -181,8 +195,8 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 
 	conn, resp, err := websocket.Dial(ctx, m.wsURL(), &websocket.DialOptions{
 		// 和 google-genai 一样用 x-goog-api-key 头（官方文档的例子把 key 放在 ?key= 查询串里，
-		// 那样密钥会出现在 URL 和各种日志里，不用）。
-		HTTPHeader: http.Header{"X-Goog-Api-Key": {m.key}},
+		// 那样密钥会出现在 URL 和各种日志里，不用）。短期令牌同理用请求头，不放进查询串。
+		HTTPHeader: m.authHeader(),
 	})
 	if err != nil {
 		return dialError(err, resp)

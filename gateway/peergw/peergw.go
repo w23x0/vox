@@ -1,0 +1,309 @@
+// Package peergw 是两台互相允许的 Vox 之间「一个人说话、另一个人看字」（node 协议的 talk）。
+//
+// 说话人 B 凭看字的人 A 签的 publish 凭证连到 A（直连 A 的 /v1/node，或经常开节点牵线后点对点；
+// A 这边的入口复用 nodegw.Server，见 nodegw.Server.Talk）。会话开始时按实测延迟选一次走法，中途不换：
+//
+//	self（自己调）  B 本机调模型，把字幕帧发给 A
+//	peer（对方调）  B 把语音发给 A，A 调模型，结果留在 A 本机（B 要的话顺带发一份文字回去）
+//
+// 对方调时用谁的额度：谁说话谁出钱。B 用长期密钥签短期令牌（contract.TokenIssuer），经连接交给 A；
+// A 每次（重）连厂商前向 B 要一张新的，不做续期。厂商不支持令牌、或 B 没有模型时，只有 A 明确允许
+// 用自己的某个模型替这个人调（Policy.Own）才用 A 的密钥，否则对方调不可用。长期密钥不离开本机。
+//
+// 选法：比较「B 到服务商」与「A 到服务商」（B→A 那段两条走法都要走，互相抵消），peer 那边更小才走 peer；有一项测不到时走 self。
+// 「到服务商」取 engine.Tenant.UpstreamLatency（Start → 模型就绪，真实调用顺手更新），没有或太旧
+// （MeasureMaxAge）时先探测一次：开个会话，等模型就绪就关。B ↔ A 在这条连接上 ping 三次取最小。
+// 选的结果和依据（Decision）两边都拿得到：B 在 Speaker.Decision，A 在 Talk.Decision。
+//
+// 线上：hello 的 params 是 Hello，welcome 的 talk 是 Offer，之后的控制消息是 msg：
+//
+//	B → A  ping{n}                 A → B  pong{n}
+//	B → A  probe{key, token}       A → B  probed{latency | error}    只在 A 手上没有新数据时
+//	B → A  start{decision}
+//	self：  B → A 字幕帧……；B → A done{error, usage}
+//	peer：  A → B token_request    B → A token{token | error}        仅 key = token，每次连厂商前
+//	        A → B ready{audio_in}（每次连上厂商）；B → A 语音帧……，end
+//	        A → B 文字帧（Hello.Text 时）；A → B done{error, usage}
+//
+// 属于自家协议（试验，0.x）。
+package peergw
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/queue"
+)
+
+// 走法。
+const (
+	RouteSelf = "self" // 说话人本机调，把字幕发过去
+	RoutePeer = "peer" // 看字的人调
+)
+
+// 对方调时用谁的密钥。
+const (
+	KeyToken = "token" // 说话人签的短期令牌（说话人出钱）
+	KeyOwn   = "own"   // 看字的人自己的模型（看字的人出钱，须对方明确允许）
+)
+
+// MeasureMaxAge：到服务商的延迟数据超过这么久没更新就重新探测（线路基本不变，低频测）。
+var MeasureMaxAge = 6 * time.Hour
+
+// ProbeTimeout 是一次探测等模型就绪的上限。
+var ProbeTimeout = 15 * time.Second
+
+// retryBackoff：对方调时厂商断开，等这么久再重连（测试里改短）。
+var retryBackoff = time.Second
+
+const (
+	pings            = 3
+	negotiateTimeout = 45 * time.Second // 握手之后到 start：含两边各一次探测
+	tokenTimeout     = 15 * time.Second // 向说话人要令牌
+	maxQuickRetries  = 3                // 对方调时连续这么多次「连上没多久就断」就放弃
+	quickRun         = 30 * time.Second // 连上不到这么久就断算一次「很快断」
+)
+
+var (
+	// ErrNoRoute：两条走法都走不了（说话人没有模型，对方又不允许替他调）。
+	ErrNoRoute = errors.New("peergw: 没有能用的走法")
+	// ErrProtocol：对方发来的消息不合协议。
+	ErrProtocol = errors.New("peergw: 对方发来的消息不合协议")
+)
+
+// Hello 是说话人在握手里报的情况（node hello 的 params）。
+type Hello struct {
+	// Model：说话人本机有模型，能自己调。
+	Model bool `json:"model"`
+	// Upstream / Driver：说话人模型的上游（模型目录里的 provider/id）和 driver；看字的人据此查自己到这个上游的延迟、
+	// 判断能不能用说话人的令牌打开。
+	Upstream string `json:"upstream,omitempty"`
+	Driver   string `json:"driver,omitempty"`
+	// Token：说话人的模型能签短期令牌。
+	Token bool `json:"token,omitempty"`
+	// Source 是说话人说的语种（source_language）；空 = 让模型自动识别。
+	Source string `json:"source_language,omitempty"`
+	// Text：对方调时，要一份文字发回说话人。
+	Text bool `json:"text,omitempty"`
+}
+
+// Offer 是看字的人在 welcome 里的回答。
+type Offer struct {
+	// Target 是看字的人要的语种（target_language）：两条走法都译成它。空 = 模型默认。
+	Target string `json:"target_language,omitempty"`
+	// Token：看字的人允许、也能用说话人的令牌替他调（driver 编进来了）。
+	Token bool `json:"token,omitempty"`
+	// TokenLatency 是看字的人到说话人那个上游的延迟；0 = 没有新数据（要的话发 probe）。
+	TokenLatency time.Duration `json:"token_latency,omitempty"`
+	// Own：看字的人允许用自己的模型替说话人调（自己出钱）。
+	Own bool `json:"own,omitempty"`
+	// OwnLatency 是看字的人到自己那个模型上游的延迟；0 = 没有新数据。
+	OwnLatency time.Duration `json:"own_latency,omitempty"`
+}
+
+// Decision 是一次会话选的走法和依据。时长为 0 表示测不到 / 这条走法不可用。
+type Decision struct {
+	Route string `json:"route"`         // RouteSelf / RoutePeer
+	Key   string `json:"key,omitempty"` // peer 时用谁的密钥：KeyToken / KeyOwn
+	// Self 是说话人到服务商，Peer 是看字的人到服务商，RTT 是两台机器之间的往返。
+	Self   time.Duration `json:"self,omitempty"`
+	Peer   time.Duration `json:"peer,omitempty"`
+	RTT    time.Duration `json:"rtt,omitempty"`
+	Reason string        `json:"reason"`
+}
+
+func (d Decision) String() string {
+	s := d.Route
+	if d.Key != "" {
+		s += "/" + d.Key
+	}
+	return fmt.Sprintf("%s（%s；说话人→服务商 %s，两机往返 %s，看字的人→服务商 %s）", s, d.Reason, ms(d.Self), ms(d.RTT), ms(d.Peer))
+}
+
+func ms(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "未知"
+	case d < time.Millisecond:
+		return d.Round(time.Microsecond).String()
+	}
+	return d.Round(time.Millisecond).String()
+}
+
+// choice 是选走法的输入。
+type choice struct {
+	selfOK  bool   // 说话人能自己调
+	selfWhy string // 不能自己调的原因
+	peerKey string // 对方调用谁的密钥；空 = 对方调不可用
+	peerWhy string // 对方调不可用的原因
+	self    time.Duration
+	peer    time.Duration
+	rtt     time.Duration
+	force   string // 调试：指定走法
+}
+
+// decide 选走法：比「B 到服务商」和「A 到服务商」，peer 严格更小才走 peer；测不到就 self。
+//
+// B 说话、A 看字时，B→A 这一段两条走法都要走一次（自己调送字幕、对方调送语音），互相抵消，
+// 所以不计入比较。两机往返照样测、照样记进 Decision，方便看日志。
+func decide(c choice) (Decision, error) {
+	d := Decision{Self: c.self, Peer: c.peer, RTT: c.rtt}
+	peer := func(reason string) (Decision, error) {
+		d.Route, d.Key, d.Reason = RoutePeer, c.peerKey, reason
+		return d, nil
+	}
+	self := func(reason string) (Decision, error) {
+		d.Route, d.Reason = RouteSelf, reason
+		return d, nil
+	}
+	switch c.force {
+	case "":
+	case RouteSelf:
+		if !c.selfOK {
+			return d, fmt.Errorf("%w：指定了自己调，但%s", ErrNoRoute, c.selfWhy)
+		}
+		return self("指定自己调")
+	case RoutePeer:
+		if c.peerKey == "" {
+			return d, fmt.Errorf("%w：指定了对方调，但%s", ErrNoRoute, c.peerWhy)
+		}
+		return peer("指定对方调")
+	default:
+		return d, fmt.Errorf("peergw: 不认识的走法 %q（self / peer）", c.force)
+	}
+	switch {
+	case !c.selfOK && c.peerKey == "":
+		return d, fmt.Errorf("%w：%s；%s", ErrNoRoute, c.selfWhy, c.peerWhy)
+	case !c.selfOK:
+		return peer(c.selfWhy)
+	case c.peerKey == "":
+		return self(c.peerWhy)
+	case c.self <= 0 || c.peer <= 0:
+		return self("延迟测不全，按自己调")
+	case c.peer < c.self:
+		return peer("看字的人→服务商 更短")
+	default:
+		return self("说话人→服务商 不比 看字的人→服务商 长")
+	}
+}
+
+// fresh 返回还新的延迟数据；没有、太旧、最近一次是失败时返回 0。
+func fresh(st engine.CandidateStats, now time.Time) time.Duration {
+	if st.Samples == 0 || st.Failures > 0 || now.Sub(st.LastUsed) > MeasureMaxAge {
+		return 0
+	}
+	return st.Latency
+}
+
+// probe 开一个会话等模型就绪就关，返回之后这个上游的延迟估计（engine 在会话结束时已按同一口径记进统计）。
+// 不说话、不出字：实时模型的厂商一般只按音频 / 字数计费，连上不说话不花钱（以厂商规则为准）。
+func probe(ctx context.Context, ten *engine.Tenant, upstream string, open func(context.Context) (*engine.Session, error)) (time.Duration, error) {
+	if upstream == "" {
+		return 0, errors.New("peergw: 模型没声明上游，测不了")
+	}
+	pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+	defer cancel()
+	s, err := open(pctx)
+	if err != nil {
+		return 0, err
+	}
+	sub := s.Subscribe(queue.Reliable, 16, contract.KindControl)
+	s.Start()
+	ready := false
+wait:
+	for {
+		select {
+		case f, ok := <-sub.C():
+			if !ok {
+				break wait
+			}
+			if f.IsControl(contract.CtlReady) {
+				ready = true
+				break wait
+			}
+		case <-pctx.Done():
+			break wait
+		}
+	}
+	s.Cancel()
+	<-s.Done()
+	if !ready {
+		if err := s.Err(); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, errors.New("peergw: 探测时模型没有就绪（超时，或模型不报就绪）")
+	}
+	st := ten.UpstreamLatency(upstream)
+	if st.Samples == 0 {
+		return 0, errors.New("peergw: 探测后没有延迟数据")
+	}
+	return st.Latency, nil
+}
+
+// msg 是 talk 的控制消息，T 决定哪些字段有意义（见包注释）。
+type msg struct {
+	T        string                `json:"t"`
+	N        int                   `json:"n,omitempty"`
+	Key      string                `json:"key,omitempty"`
+	Token    *contract.ShortToken  `json:"token,omitempty"`
+	Latency  time.Duration         `json:"latency,omitempty"`
+	Error    string                `json:"error,omitempty"`
+	Decision *Decision             `json:"decision,omitempty"`
+	AudioIn  *contract.AudioFormat `json:"audio_in,omitempty"`
+}
+
+const (
+	tPing         = "ping"
+	tPong         = "pong"
+	tProbe        = "probe"
+	tProbed       = "probed"
+	tStart        = "start"
+	tTokenRequest = "token_request"
+	tToken        = "token"
+	tReady        = "ready"
+)
+
+// strict 解析对方发来的 JSON：认不出的字段直接报错（不支持的不悄悄忽略）。
+func strict(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("%w：%v", ErrProtocol, err)
+	}
+	return nil
+}
+
+// callParams 是两条走法调模型的参数：译成看字的人要的语种，源语种按说话人报的。
+func callParams(target, source string) json.RawMessage {
+	m := map[string]string{}
+	if target != "" {
+		m["target_language"] = target
+	}
+	if source != "" {
+		m["source_language"] = source
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(m)
+	return b
+}
+
+// sumUsage 累加用量；都没有时返回 nil。
+func sumUsage(acc *contract.Usage, s *engine.Session) *contract.Usage {
+	u, ok := s.Usage()
+	if !ok {
+		return acc
+	}
+	if acc == nil {
+		return &u
+	}
+	v := acc.Add(u)
+	return &v
+}

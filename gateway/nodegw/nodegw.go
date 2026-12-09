@@ -46,6 +46,10 @@ type Server struct {
 	Identity   *stream.Identity
 	// Revoked 查撤销名单；nil 不查。
 	Revoked func(stream.TokenID) bool
+	// Talk 非 nil 时接 talk（两台互相允许的机器之间「一个人说话、另一个人看字」，见 gateway/peergw）：
+	// 握手（凭证要 publish 权限）、撤销名单、Admit、凭证到期都和调用一样由这里管，之后整条连接交给它。
+	// ctx 跟着凭证到期和 Recheck 走，断开原因见 context.Cause。nil = 不接 talk。
+	Talk func(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant) error
 	// Admit 在握手通过、开会话之前调用，可以做限流、按调用方限并发、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的调用会再调一次。
 	Admit func(node.Caller, node.Request) error
@@ -147,7 +151,8 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	req, caller := sc.Request(), sc.Caller()
-	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList {
+	talk := req.Op == node.OpTalk && s.Talk != nil
+	if req.Op != node.OpCall && req.Op != node.OpDescribe && req.Op != node.OpList && !talk {
 		// 牵线归常开节点（node.Rendezvous），调用入口不接。
 		sc.Reject(fmt.Errorf("%w：这里只接调用，不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
@@ -171,6 +176,9 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	if err := s.allowed(caller, req); err != nil {
 		sc.Reject(err)
 		return err
+	}
+	if talk {
+		return s.Talk(cctx, sc, ten)
 	}
 	if req.Op == node.OpDescribe {
 		return s.describe(cctx, sc, ten, req)

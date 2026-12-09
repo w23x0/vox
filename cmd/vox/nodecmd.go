@@ -20,6 +20,8 @@ import (
 //	                                                    签一张「调本机模型」的凭证，打印出来交给对方
 //	vox token issue -rights signal -holder <ID> -ttl 720h
 //	                                                    常开节点上：签一张「经本机牵线」的凭证
+//	vox token issue -rights talk -holder <ID>           签一张「允许对方说话给本机看字」的凭证（熟人互相说话，见 speakcmd.go）
+//	vox speak …                                         说话的一方连过去，见 speakcmd.go
 //	vox token revoke <凭证>                             撤销一张本机签出的凭证（写进撤销名单，节点不用重启）
 //	vox token show <凭证>                               看凭证内容（不验证签名）
 
@@ -30,6 +32,8 @@ func subcommand(args []string) (handled bool, err error) {
 	switch args[0] {
 	case "id":
 		return true, cmdID(args[1:])
+	case "speak":
+		return true, cmdSpeak(args[1:])
 	case "token":
 		if len(args) < 2 {
 			return true, errors.New("用法：vox token issue|revoke|show …")
@@ -85,7 +89,7 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线），可用逗号同时给")
+	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线）、talk（对方说话、本机看字），可用逗号同时给")
 	holder := fs.String("holder", "", "持有者的机器 ID（对方 vox id 打印的）；凭证只有那台机器能用。不给 = 谁拿到谁能用（不推荐）")
 	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 不限（只对 call 有意义）")
 	ttl := fs.Duration("ttl", 30*24*time.Hour, "有效期")
@@ -103,8 +107,10 @@ func cmdIssue(args []string) error {
 			c.Rights |= stream.RightCall
 		case "signal":
 			c.Rights |= stream.RightSignal
+		case "talk":
+			c.Rights |= stream.RightPublish
 		default:
-			return fmt.Errorf("未知权限 %q（call / signal）", r)
+			return fmt.Errorf("未知权限 %q（call / signal / talk）", r)
 		}
 	}
 	if *holder != "" {

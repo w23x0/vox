@@ -11,6 +11,11 @@
 //	{"usage":{"input_tokens":10,…}}         每次调用结束时（含出错、被取消）原样上报这份用量
 //
 // 验证选路用：{"delay_ms":300} 让每次调用的第一帧输出晚这么久才发（假装是一条慢路）。
+// {"ready":true} 让 Duplex 调用一开始先发一个 CtlReady（像实时模型握手完成那样），配合 delay_ms 假装握手要这么久；
+// 不说话也有第一帧输出，测速探测（开会话等上游就绪）才测得出来。
+//
+// 验证短期令牌交接用（见 contract/token.go，token.go）：echo 的每个模型都能「签」一张假令牌，
+// 拿到令牌的一方用它打开一个同样的 echo。不连任何厂商，只证明令牌经节点连接交过去、用上了。
 //
 // 验证识别链路用：{"asr":true} 让它扮成一个识别模型（只收音频、不出音频，默认 16 kHz 单声道 PCM16，可用 audio 改）。
 // 它不识别任何东西，输出的「文字」只是收到的音频时长，让兼容接口的转写入口能端到端跑通：
@@ -49,6 +54,7 @@ type config struct {
 	Usage    *contract.Usage       `json:"usage,omitempty"`
 	DelayMS  int                   `json:"delay_ms,omitempty"`
 	ASR      bool                  `json:"asr,omitempty"`
+	Ready    bool                  `json:"ready,omitempty"`
 }
 
 func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
@@ -61,7 +67,11 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	if c.DelayMS < 0 {
 		return nil, fmt.Errorf("echo: delay_ms must be >= 0")
 	}
-	m := model{usage: c.Usage, delay: time.Duration(c.DelayMS) * time.Millisecond}
+	return open(c)
+}
+
+func open(c config) (contract.Model, error) {
+	m := model{usage: c.Usage, delay: time.Duration(c.DelayMS) * time.Millisecond, ready: c.Ready, cfg: c}
 	if c.ASR {
 		in := contract.AudioFormat{Codec: contract.CodecPCM16, Rate: 16000, Channels: 1}
 		if c.Audio != nil {
@@ -91,6 +101,8 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 type model struct {
 	usage *contract.Usage // 非 nil 时每次调用结束上报一次
 	delay time.Duration   // 第一帧输出前的延迟
+	ready bool            // Duplex 一开始先发 CtlReady
+	cfg   config          // 签假令牌时照抄能力声明（token.go）
 }
 
 // Run 支持全部三种形态：逐帧回送，直到输入关闭或 ctx 取消。轮次结束信号见包注释。
@@ -123,6 +135,11 @@ func (m model) Run(ctx context.Context, c contract.Call) error {
 			delay = 0
 		}
 		return c.Out.Put(ctx, f)
+	}
+	if m.ready && c.Mode == contract.Duplex {
+		if err := put(contract.Control(contract.CtlReady, nil)); err != nil {
+			return err
+		}
 	}
 	for {
 		select {
