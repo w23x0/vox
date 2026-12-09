@@ -16,11 +16,10 @@ import (
 // 机器身份与凭证的子命令。凭证是节点主人用自己的机器身份签的，所以签发要在节点那台机器上做：
 //
 //	vox id                                              打印本机的机器 ID（别人给你签凭证时要用）
-//	vox token issue -rights call -holder <ID> -scope qwen -ttl 720h
-//	                                                    签一张「调本机模型」的凭证，打印出来交给对方
+//	vox token issue -rights talk -holder <ID> -ttl 720h
+//	                                                    签一张「允许对方说话给本机看字」的凭证，打印出来交给对方（熟人互相说话，见 speakcmd.go）
 //	vox token issue -rights signal -holder <ID> -ttl 720h
 //	                                                    常开节点上：签一张「经本机牵线」的凭证
-//	vox token issue -rights talk -holder <ID>           签一张「允许对方说话给本机看字」的凭证（熟人互相说话，见 speakcmd.go）
 //	vox speak …                                         说话的一方连过去，见 speakcmd.go
 //	vox token revoke <凭证>                             撤销一张本机签出的凭证（写进撤销名单，节点不用重启）
 //	vox token show <凭证>                               看凭证内容（不验证签名）
@@ -89,9 +88,8 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "call", "权限：call（调本机模型）、signal（经本机牵线）、talk（对方说话、本机看字），可用逗号同时给")
+	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），可用逗号同时给")
 	holder := fs.String("holder", "", "持有者的机器 ID（对方 vox id 打印的）；凭证只有那台机器能用。不给 = 谁拿到谁能用（不推荐）")
-	scope := fs.String("scope", "", "允许调的 profile，逗号分隔；不给 = 不限（只对 call 有意义）")
 	ttl := fs.Duration("ttl", 30*24*time.Hour, "有效期")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -103,14 +101,12 @@ func cmdIssue(args []string) error {
 	c := stream.Caveats{NotAfter: time.Now().Add(*ttl)}
 	for _, r := range strings.Split(*rights, ",") {
 		switch strings.TrimSpace(r) {
-		case "call":
-			c.Rights |= stream.RightCall
+		case "talk":
+			c.Rights |= stream.RightTalk
 		case "signal":
 			c.Rights |= stream.RightSignal
-		case "talk":
-			c.Rights |= stream.RightPublish
 		default:
-			return fmt.Errorf("未知权限 %q（call / signal / talk）", r)
+			return fmt.Errorf("未知权限 %q（talk / signal）", r)
 		}
 	}
 	if *holder != "" {
@@ -121,13 +117,6 @@ func cmdIssue(args []string) error {
 		c.Holder = pub
 	} else {
 		fmt.Fprintln(os.Stderr, "注意：没绑定持有者，这张凭证谁拿到谁能用")
-	}
-	if *scope != "" {
-		for _, s := range strings.Split(*scope, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				c.Scope = append(c.Scope, s)
-			}
-		}
 	}
 	tok, err := stream.Issue(id, stream.NodeAddr(id.PublicKey()), c)
 	if err != nil {

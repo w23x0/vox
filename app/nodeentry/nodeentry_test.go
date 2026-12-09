@@ -4,19 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
-
-	_ "github.com/w23x0/Vox/drivers/echo"
 )
 
 type fixture struct {
@@ -34,7 +30,7 @@ func newFixture(t *testing.T, ttl time.Duration) *fixture {
 	}
 	e := engine.New(nil)
 	t.Cleanup(func() { e.Shutdown(context.Background()) })
-	ten, err := e.AddTenant(engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{"echo": {Driver: "echo"}}})
+	ten, err := e.AddTenant(engine.TenantConfig{ID: "local"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +44,19 @@ func newFixture(t *testing.T, ttl time.Duration) *fixture {
 		Addr:        "127.0.0.1:0",
 	})
 	t.Cleanup(f.h.Close)
+	// 上层的 talk（App 还没接）：握手通过后就等着，被断开时把原因告诉对方。
+	f.h.srv.Talk = func(ctx context.Context, sc *node.ServerConn, _ *engine.Tenant) error {
+		if err := sc.Welcome(ctx, node.Welcome{}); err != nil {
+			sc.Close()
+			return err
+		}
+		tc := sc.Talk()
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = tc.SendDone(sctx, context.Cause(ctx), nil)
+		return tc.Close()
+	}
 	if st, err := f.h.SetOpen(true); err != nil || !st.Listening {
 		t.Fatalf("open: %+v %v", st, err)
 	}
@@ -63,8 +72,8 @@ func newID(t *testing.T) *stream.Identity {
 	return id
 }
 
-// dial 真走 TCP + WebSocket 连节点入口，按 mode 发起一次 echo 调用。
-func (f *fixture) dial(t *testing.T, who *stream.Identity, token string, mode contract.Mode) (*node.ClientCall, error) {
+// dial 真走 TCP + WebSocket 连节点入口，发起一次 talk。
+func (f *fixture) dial(t *testing.T, who *stream.Identity, token string) (*node.ClientCall, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
@@ -72,49 +81,22 @@ func (f *fixture) dial(t *testing.T, who *stream.Identity, token string, mode co
 	if err != nil {
 		t.Fatal(err)
 	}
-	return node.Open(ctx, conn, node.DialOptions{Identity: who, Token: token}, node.Request{Op: node.OpCall, Profile: "echo", Mode: mode})
+	return node.Open(ctx, conn, node.DialOptions{Identity: who, Token: token}, node.Request{Op: node.OpTalk})
 }
 
-func roundTrip(t *testing.T, call *node.ClientCall) string {
-	t.Helper()
-	ctx := context.Background()
-	if err := call.Send(ctx, contract.Text("你好")); err != nil {
-		t.Fatal(err)
-	}
-	_ = call.End(ctx)
-	var text string
-	for {
-		fr, err := call.Recv(ctx)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fr.Kind == contract.KindText {
-			text += string(fr.Data)
-		}
-	}
-	if _, err := call.Result(); err != nil {
-		t.Fatal(err)
-	}
-	return text
-}
-
-// waitEnd 等进行中的调用结束，返回对方给的结束原因。
+// waitEnd 等进行中的 talk 结束，返回对方给的结束原因。
 func waitEnd(t *testing.T, call *node.ClientCall) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	tc := call.Talk()
 	for {
-		if _, err := call.Recv(ctx); err != nil {
-			if _, res := call.Result(); res != nil {
-				return res
-			}
-			if err == io.EOF {
-				return nil
-			}
+		m, err := tc.Recv(ctx)
+		if err != nil {
 			return err
+		}
+		if m.Done {
+			return m.Err
 		}
 	}
 }
@@ -150,33 +132,31 @@ func TestAllowListAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 名单里的机器凭自己的凭证：能调。
-	call, err := f.dial(t, friend, tok, contract.Unary)
+	// 名单里的机器凭自己的凭证：能连进来。
+	call, err := f.dial(t, friend, tok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := roundTrip(t, call); got != "你好" {
-		t.Fatalf("echo = %q", got)
-	}
+	call.Close()
 
 	// 别的机器偷了这张凭证：绑定的不是它。
-	if _, err := f.dial(t, stranger, tok, contract.Unary); !errors.Is(err, stream.ErrHolder) {
+	if _, err := f.dial(t, stranger, tok); !errors.Is(err, stream.ErrHolder) {
 		t.Fatalf("stolen token: %v", err)
 	}
 	// 本机签的、绑定在陌生机器上的凭证（比如用 vox token issue 签的），但它不在名单里。
 	pub := stranger.PublicKey()
-	own, _ := stream.Issue(f.owner, stream.NodeAddr(f.owner.PublicKey()), stream.Caveats{Rights: stream.RightCall, Holder: pub, NotAfter: time.Now().Add(time.Hour)})
-	if _, err := f.dial(t, stranger, own.String(), contract.Unary); !errors.Is(err, node.ErrDenied) {
+	own, _ := stream.Issue(f.owner, stream.NodeAddr(f.owner.PublicKey()), stream.Caveats{Rights: stream.RightTalk, Holder: pub, NotAfter: time.Now().Add(time.Hour)})
+	if _, err := f.dial(t, stranger, own.String()); !errors.Is(err, node.ErrDenied) {
 		t.Fatalf("unlisted: %v", err)
 	}
 	// 别的节点签的凭证。
 	other := newID(t)
-	foreign, _ := stream.Issue(other, stream.NodeAddr(other.PublicKey()), stream.Caveats{Rights: stream.RightCall, Holder: friend.PublicKey(), NotAfter: time.Now().Add(time.Hour)})
-	if _, err := f.dial(t, friend, foreign.String(), contract.Unary); !errors.Is(err, stream.ErrWrongStream) {
+	foreign, _ := stream.Issue(other, stream.NodeAddr(other.PublicKey()), stream.Caveats{Rights: stream.RightTalk, Holder: friend.PublicKey(), NotAfter: time.Now().Add(time.Hour)})
+	if _, err := f.dial(t, friend, foreign.String()); !errors.Is(err, stream.ErrWrongStream) {
 		t.Fatalf("foreign: %v", err)
 	}
 	// 乱写的凭证。
-	if _, err := f.dial(t, friend, "vt1.garbage", contract.Unary); !errors.Is(err, stream.ErrBadToken) {
+	if _, err := f.dial(t, friend, "vt1.garbage"); !errors.Is(err, stream.ErrBadToken) {
 		t.Fatalf("garbage: %v", err)
 	}
 }
@@ -187,7 +167,7 @@ func TestRemoveCutsAndRevokes(t *testing.T) {
 	f.h.Add(friend.ID(), "笔记本")
 	tok, _ := f.h.Token(friend.ID())
 
-	live, err := f.dial(t, friend, tok, contract.Duplex)
+	live, err := f.dial(t, friend, tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,23 +178,23 @@ func TestRemoveCutsAndRevokes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := waitEnd(t, live); !errors.Is(err, node.ErrDenied) {
-		t.Fatalf("live call after remove: %v", err)
+		t.Fatalf("live talk after remove: %v", err)
 	}
 	// 再加回来也不能用旧凭证：它已经写进撤销名单（vox 命令行同一个文件）。
 	time.Sleep(1100 * time.Millisecond) // 撤销名单每秒最多重读一次
 	f.h.Add(friend.ID(), "笔记本")
-	if _, err := f.dial(t, friend, tok, contract.Unary); !errors.Is(err, stream.ErrRevoked) {
+	if _, err := f.dial(t, friend, tok); !errors.Is(err, stream.ErrRevoked) {
 		t.Fatalf("old token after re-add: %v", err)
 	}
 	newTok, _ := f.h.Token(friend.ID())
 	if newTok == tok {
 		t.Fatal("re-add should issue a new token")
 	}
-	call, err := f.dial(t, friend, newTok, contract.Unary)
+	call, err := f.dial(t, friend, newTok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	roundTrip(t, call)
+	call.Close()
 }
 
 func TestRenewAndExpiry(t *testing.T) {
@@ -223,7 +203,7 @@ func TestRenewAndExpiry(t *testing.T) {
 	f.h.Add(friend.ID(), "笔记本")
 	old, _ := f.h.Token(friend.ID())
 
-	live, err := f.dial(t, friend, old, contract.Duplex)
+	live, err := f.dial(t, friend, old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,10 +217,10 @@ func TestRenewAndExpiry(t *testing.T) {
 	// 撤销名单最多每秒重读一次，Renew 里那次 Recheck 可能还没看到，所以这条最迟到旧凭证过期（2 秒 + 偏差）时断开。
 	// 这里只要求它结束，原因可能是撤销也可能是过期。
 	if err := waitEnd(t, live); err == nil {
-		t.Fatal("live call on old token should end")
+		t.Fatal("live talk on old token should end")
 	}
 	time.Sleep(1100 * time.Millisecond)
-	if _, err := f.dial(t, friend, old, contract.Unary); !errors.Is(err, stream.ErrRevoked) && !errors.Is(err, stream.ErrExpired) {
+	if _, err := f.dial(t, friend, old); !errors.Is(err, stream.ErrRevoked) && !errors.Is(err, stream.ErrExpired) {
 		t.Fatalf("old token after renew: %v", err)
 	}
 }
@@ -253,9 +233,9 @@ func TestExpired(t *testing.T) {
 	// 握手允许 30 秒时钟偏差，所以用过期很久的凭证测「过期被拒」：手动签一张。
 	pub := friend.PublicKey()
 	expired, _ := stream.Issue(f.owner, stream.NodeAddr(f.owner.PublicKey()), stream.Caveats{
-		Rights: stream.RightCall, Holder: pub, NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(-time.Hour),
+		Rights: stream.RightTalk, Holder: pub, NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(-time.Hour),
 	})
-	if _, err := f.dial(t, friend, expired.String(), contract.Unary); !errors.Is(err, stream.ErrExpired) {
+	if _, err := f.dial(t, friend, expired.String()); !errors.Is(err, stream.ErrExpired) {
 		t.Fatalf("expired: %v", err)
 	}
 	time.Sleep(1500 * time.Millisecond)
@@ -270,7 +250,7 @@ func TestCloseCutsCalls(t *testing.T) {
 	friend := newID(t)
 	f.h.Add(friend.ID(), "笔记本")
 	tok, _ := f.h.Token(friend.ID())
-	live, err := f.dial(t, friend, tok, contract.Duplex)
+	live, err := f.dial(t, friend, tok)
 	if err != nil {
 		t.Fatal(err)
 	}

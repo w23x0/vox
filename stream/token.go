@@ -17,31 +17,37 @@ import (
 )
 
 // Rights 是凭证授予的权限（位掩码）。
+//
+// 位的数值是已签发凭证的一部分，不能改：不用的位留作保留（rightReserved*），不重新分配，
+// 老凭证里带着这些位也照常解析，只是不授予任何东西。
 type Rights uint8
 
 const (
-	// RightSubscribe：订阅这个流。
-	RightSubscribe Rights = 1 << iota
-	// RightPublish：往这个流里发帧。
-	RightPublish
-	// RightCall：经这个节点调模型（地址用 NodeAddr）。范围见 Caveats.Scope。
-	RightCall
+	// 保留：旧的「订阅一个流」（1）。
+	rightReservedSubscribe Rights = 1 << iota
+	// RightTalk：两台互相允许的机器之间，对方可以把话推过来（节点协议 talk，地址用 NodeAddr）。
+	// 位的数值从原来的 RightPublish 沿用。
+	RightTalk
+	// 保留：旧的「经这个节点调模型」（4）。
+	rightReservedCall
 	// RightSignal：在这个节点上登记、请它牵线点对点（地址用 NodeAddr）。
 	RightSignal
 
-	rightsAll = RightSubscribe | RightPublish | RightCall | RightSignal
+	// rightsIssuable 是现在能签发的权限；rightsAll 还包括保留位（解析和叠加时接受）。
+	rightsIssuable = RightTalk | RightSignal
+	rightsAll      = rightsIssuable | rightReservedSubscribe | rightReservedCall
 )
 
 func (r Rights) String() string {
 	var s []string
-	if r&RightSubscribe != 0 {
-		s = append(s, "subscribe")
+	if r&rightReservedSubscribe != 0 {
+		s = append(s, "reserved-1")
 	}
-	if r&RightPublish != 0 {
-		s = append(s, "publish")
+	if r&RightTalk != 0 {
+		s = append(s, "talk")
 	}
-	if r&RightCall != 0 {
-		s = append(s, "call")
+	if r&rightReservedCall != 0 {
+		s = append(s, "reserved-4")
 	}
 	if r&RightSignal != 0 {
 		s = append(s, "signal")
@@ -88,7 +94,7 @@ type Caveats struct {
 	// （HolderProof），凭证泄露了别人也用不了。零值表示沿用上一层（没绑过就是不绑）。
 	// 已绑定的凭证往下分时可以改绑给另一台机器（持有者把它转交出去），但不能解绑。
 	Holder ed25519.PublicKey
-	// Scope：只允许这些名字（调模型时是 profile 名）；为空表示不限（往下分时表示沿用上一层）。
+	// Scope：只允许这些名字（目前没有权限用它，旧的「调模型」用它限定 profile 名；格式保留）；为空表示不限（往下分时表示沿用上一层）。
 	// 往下分只能取上一层的子集。每个名字 1–255 字节，最多 MaxScope 个。
 	Scope []string
 }
@@ -152,8 +158,11 @@ func Issue(owner *Identity, addr Addr, c Caveats) (*Token, error) {
 	if !addr.Owner.Equal(owner.PublicKey()) {
 		return nil, errors.New("stream: 只有流的所有者能签发根凭证")
 	}
-	if c.Rights == 0 || c.Rights&^rightsAll != 0 {
+	if c.Rights == 0 {
 		return nil, errors.New("stream: 根凭证必须写明权限")
+	}
+	if c.Rights&^rightsIssuable != 0 {
+		return nil, errors.New("stream: 不能签发已停用的权限位")
 	}
 	if c.NotAfter.IsZero() {
 		return nil, errors.New("stream: 根凭证必须带过期时间")
