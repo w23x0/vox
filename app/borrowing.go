@@ -131,15 +131,12 @@ func (s *VoxService) RemoveBorrowed(id string) (BorrowStatus, error) {
 	return s.changeBorrow("移除", func() error { return s.borrow.Remove(id) })
 }
 
-// changeBorrow 改名单并重建租户。重建会打断进行中的会话，所以和换密钥一样，有会话在用时不改。
-func (s *VoxService) changeBorrow(what string, f func() error) (BorrowStatus, error) {
+// changeBorrow 改名单并换上租户的 profile。和换密钥一样不打断进行中的会话（见 rebuild）。
+func (s *VoxService) changeBorrow(_ string, f func() error) (BorrowStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.borrow == nil {
 		return s.borrowStatusLocked(), errors.New("借来的机器的名单不可用：" + s.bErr)
-	}
-	if err := s.busyLocked(what + "别的电脑"); err != nil {
-		return s.borrowStatusLocked(), err
 	}
 	if err := f(); err != nil {
 		return s.borrowStatusLocked(), fmt.Errorf("保存失败：%w", err)

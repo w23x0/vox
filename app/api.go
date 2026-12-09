@@ -144,7 +144,7 @@ func (s *VoxService) startAPI() {
 func (s *VoxService) currentTenant() (*engine.Tenant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.tenant == nil {
+	if s.tenant == nil || len(s.tenant.Profiles()) == 0 {
 		return nil, errors.New("主人还没在 App 里填任何厂商的密钥，也没借别的电脑的模型")
 	}
 	return s.tenant, nil

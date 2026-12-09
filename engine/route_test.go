@@ -200,7 +200,7 @@ func TestLatencySelectorSwitches(t *testing.T) {
 		t.Fatalf("vias = %v", vias)
 	}
 	// via-b 变慢：直接改它的配置（同一个模型实例）。一次明显变慢就该翻转。
-	ten.models["via-b"].model.(*hopModel).cfg.DelayMS = 120
+	ten.profiles().models["via-b"].model.(*hopModel).cfg.DelayMS = 120
 	if info, _ := runOnce(t, ten, "r"); info.Via != "via-b" {
 		t.Fatalf("slow run went via %q", info.Via)
 	}

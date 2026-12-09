@@ -43,7 +43,7 @@ type VoxService struct {
 	mu      sync.Mutex
 	vendors []pipeline.Vendor    // 编进来的厂商（driver 报上来的），启动时定下
 	keys    map[string]vendorKey // 按 Vendor.ID，只有填了的
-	tenant  *engine.Tenant       // 一把密钥都没有、也没借别的机器时为 nil
+	tenant  *engine.Tenant       // 启动后一直在（没有模型时是空的），改设置用 Replace 整体换 profile
 	borrow  *borrow.Store        // 借来的机器（borrow.go）；名单文件读不出来时为 nil
 	bErr    string               // 名单读不出来的原因
 	running map[pipeline.Kind]*pipeline.Pipeline
@@ -131,14 +131,10 @@ const tenantID = "local"
 // vendorKey 是一家厂商的密钥和它的来源。
 type vendorKey struct{ key, source string }
 
-// rebuild 按当前的各家密钥和借来的机器重建内核租户：每家的预设都变成 profile，借来的机器的模型由内核
-// 和本机同名的合成路线（drivers/node.Merge）。调用方保证没有会话在用旧租户，或者接受它们被打断。
-// 一把密钥都没有、也没借机器时没有租户。
+// rebuild 按当前的各家密钥和借来的机器换上租户的 profile：每家的预设都变成 profile，借来的机器的模型由内核
+// 和本机同名的合成路线（drivers/node.Merge）。不关租户：正在进行的会话（流水线、接口进来的）继续用旧模型直到结束，
+// 新会话用新配置（engine.Tenant.Replace）。新配置打不开时整体不换，返回错误。第一次调用时创建租户。
 func (s *VoxService) rebuild() error {
-	if s.tenant != nil {
-		s.tenant.Close()
-		s.tenant = nil
-	}
 	keys := map[string]string{}
 	for id, k := range s.keys {
 		keys[id] = k.key
@@ -154,8 +150,8 @@ func (s *VoxService) rebuild() error {
 			profiles, mine = merged, m
 		}
 	}
-	if len(profiles) == 0 {
-		return nil
+	if s.tenant != nil {
+		return s.tenant.Replace(profiles, mine)
 	}
 	t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles, MyMachines: mine})
 	if err != nil {
@@ -250,21 +246,7 @@ func (s *VoxService) vendor(id string) (pipeline.Vendor, error) {
 	return pipeline.Vendor{}, fmt.Errorf("没有厂商 %q", id)
 }
 
-// busyLocked 说明为什么现在不能换密钥、改借来的机器（what 是要做的事）：都要重建租户，会打断所有正在用模型的会话，
-// 包括从接口进来的。
-func (s *VoxService) busyLocked(what string) error {
-	if len(s.running) > 0 {
-		return errors.New("请先停止翻译再" + what)
-	}
-	if s.tenant != nil {
-		if n := len(s.tenant.Sessions()); n > 0 {
-			return fmt.Errorf("还有 %d 个通过接口进来的会话在用模型，等它们结束再%s", n, what)
-		}
-	}
-	return nil
-}
-
-// SaveKey 把一家厂商的密钥写进系统钥匙串并立即生效。
+// SaveKey 把一家厂商的密钥写进系统钥匙串并立即生效：之后开始的会话用新密钥，正在进行的不打断。
 func (s *VoxService) SaveKey(vendor, key string) ([]VendorKey, error) {
 	key = strings.TrimSpace(key)
 	s.mu.Lock()
@@ -273,22 +255,18 @@ func (s *VoxService) SaveKey(vendor, key string) ([]VendorKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.busyLocked("更换密钥"); err != nil {
-		return nil, err
-	}
 	if err := saveKey(v, key); err != nil {
 		return nil, fmt.Errorf("写入系统钥匙串失败：%w", err)
 	}
 	old, had := s.keys[v.ID]
 	s.keys[v.ID] = vendorKey{key: key, source: keyFromKeyring}
 	if err := s.rebuild(); err != nil {
-		// 新密钥让租户建不起来（不该发生：driver 打开时只检查有没有密钥），退回旧的，免得别家也跟着用不了。
+		// 新密钥让 profile 打不开（不该发生：driver 打开时只检查有没有密钥）。租户里还是旧配置，内存里的密钥也退回去。
 		if had {
 			s.keys[v.ID] = old
 		} else {
 			delete(s.keys, v.ID)
 		}
-		_ = s.rebuild()
 		return nil, err
 	}
 	return s.keysLocked(), nil
@@ -300,9 +278,6 @@ func (s *VoxService) DeleteKey(vendor string) ([]VendorKey, error) {
 	defer s.mu.Unlock()
 	v, err := s.vendor(vendor)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.busyLocked("更换密钥"); err != nil {
 		return nil, err
 	}
 	if err := deleteKey(v); err != nil {
