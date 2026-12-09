@@ -74,3 +74,12 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 ```
 
 `url` 是「接口」页列出的地址之一，`token` 是复制来的凭证，`profile` 是 App「模型」页里的模型名。直连是明文 WebSocket，没有通道绑定，跨不可信网络时防不了中间人。
+
+## 熟人互相说话（talk）
+
+两台互相允许的 Vox，一个人（B）说话、另一个人（A）看字。A 签给 B 一张 talk 凭证（`vox token issue -rights talk -holder <B 的 vox id>`），B 凭它连 A 的 `/v1/node`（或经常开节点牵线），走节点协议的 `talk`，实现在 `gateway/peergw`。会话开始时按实测延迟选一次走法：B 自己调、把字幕发给 A；或 B 把语音交给 A，由 A 调，结果留在 A。A 替 B 调时用 B 签的短期令牌（B 出钱，A 每次连厂商前要一张新的）；B 给不了令牌时，只有 A 明确允许（`-peer-own <profile>`）才用 A 自己的模型。B 的长期密钥不离开 B。
+
+- A：`vox -node -peer-lang zh [-peer-token] [-peer-own <profile>]`。不给 `-peer-token` / `-peer-own` 时只收 B 自己调好的字幕。
+- B：`vox speak -url ws://A:8787/v1/node -token-file a.token -profile <模型> [-source en] [-in voice.pcm] [-force self|peer]`。选的走法和依据（两边到服务商的延迟、两机往返）打在日志里。
+
+只用 echo 和本机回环验证过，没跨真机、没调真模型。

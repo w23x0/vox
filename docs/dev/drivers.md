@@ -20,11 +20,13 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 
 | driver | profile 配置 | 调用参数（`params`） |
 |---|---|---|
-| `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量）、`delay_ms`（假装慢路，测选路）、`asr`（扮识别模型：只收音频，「文字」是音频时长，测转写入口） | `max_tokens`（Unary / 流式按字符截断） |
+| `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量）、`delay_ms`（假装慢路，测选路）、`ready`（Duplex 先发一个 CtlReady，假装实时模型握手，测延迟探测）、`asr`（扮识别模型：只收音频，「文字」是音频时长，测转写入口） | `max_tokens`（Unary / 流式按字符截断） |
 | `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`；识别：`language`（`source_language` 同义）、`enable_itn` |
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`，只用于官方地址；自定义地址要密钥须显式写）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model` |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality` |
 | `node` | `url` 或 `rendezvous` + `signal_token`（二选一）、`token` / `token_file`（对方签的调用凭证）、`profile`（对方的 profile 名）、`identity`、`ice_servers`、`spec`（可选，上次问到的对方能力，对方不在线时先用它） | 原样转给对方 |
+
+短期令牌（`contract.TokenIssuer` / `TokenOpener`，给熟人之间「对方调」用，见 [auth.md](auth.md#熟人互相说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
 
 密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
 
