@@ -10,7 +10,7 @@ import (
 	"github.com/w23x0/Vox/contract"
 )
 
-// replayLead 是 App 启动到开始回放之间的等待：主窗口要先把悬浮窗设置推过去、悬浮窗页面要加载完，
+// replayLead 是 App 启动到开始回放之间的等待：后端要先按设置打开悬浮窗、悬浮窗页面要加载完，
 // 否则开头几条快照没人收。录制里第一条快照一般也在几秒之后，这点等待不影响观看。
 const replayLead = 2 * time.Second
 

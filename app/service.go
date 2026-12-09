@@ -48,7 +48,8 @@ type VoxService struct {
 	bErr    string               // 名单读不出来的原因
 	running map[pipeline.Kind]*pipeline.Pipeline
 
-	api apiState // App 开的内核接口（api.go）
+	api apiState      // App 开的内核接口（api.go）
+	set settingsState // 界面和功能设置（settings.go）
 
 	ov  overlayState // 悬浮字幕窗（overlay.go）
 	hk  hotkeyState  // 全局热键（hotkeys.go）
@@ -63,6 +64,7 @@ type VoxService struct {
 // 音频服务（PipeWire / PulseAudio）连不上不算启动失败：窗口照常出来，界面提示「音频服务不可用」，
 // audio 层在后台一直重连，连上后通过 audio 事件告诉界面。
 func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
+	s.loadSettings() // 只读文件；按设置打开悬浮窗等要等应用启动后（applySettings）
 	s.startHotkeys() // 后台探测 portal，不支持也不影响启动
 	s.sys = audio.OpenBackground()
 	if err := s.sys.Status(); err != nil {
@@ -94,7 +96,8 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	return nil
 }
 
-// ServiceShutdown 在退出时调用（关窗口、Ctrl+C、SIGTERM 都会走到）：停流水线、关内核、卸载虚拟麦克风。
+// ServiceShutdown 在退出时调用（托盘菜单「退出」、Ctrl+C、SIGTERM 都会走到；关主窗口只是隐藏，不退出）：
+// 停流水线、关内核、卸载虚拟麦克风。
 func (s *VoxService) ServiceShutdown() error {
 	defer s.closeVRChat() // 关掉亮着的 typing 指示
 	defer s.closeHotkeys()

@@ -11,7 +11,7 @@ import { CaptionScreen, useLiveCaptions } from "./caption";
 // 路名就是流水线的 Kind（"listen" 听进来 / "speak" 说出去），样式里的区域、标签、染色都按它匹配。
 export default function Overlay() {
   const [cfg, setCfg] = useState<OverlayConfig | null>(null);
-  const style = cfg?.style?.version ? cfg.style : null; // 主窗口还没把设置推过来时什么都不画
+  const style = cfg?.style?.version ? cfg.style : null; // 还没拿到后端的设置时什么都不画
   const { rec, now, push, drop } = useLiveCaptions(style);
   const includeSpeak = useRef(false);
   includeSpeak.current = !!cfg?.includeSpeak;

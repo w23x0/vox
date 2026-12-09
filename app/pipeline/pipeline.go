@@ -152,6 +152,9 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 	if !cfg.Captions && !cfg.Audio {
 		return nil, ErrNoOutput
 	}
+	if cfg.Kind == Listen && cfg.Program == "" {
+		return nil, errors.New("请先选择要抓的程序")
+	}
 	if cfg.Source == "auto" {
 		cfg.Source = ""
 	}
