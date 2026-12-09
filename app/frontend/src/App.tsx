@@ -635,6 +635,7 @@ function Panel(p: PanelProps) {
             清空字幕
           </Button>
           {active && p.status?.model && <RouteLine model={p.status.model} />}
+          {active && (p.status?.peers ?? []).map((peer) => <PeerLine key={peer.id} peer={peer} />)}
           {!active && pairProblem && <span className="text-xs text-destructive">{pairProblem}</span>}
           {!active && !pairProblem && noList && (
             <span className="text-xs text-muted-foreground">{modelLabel(picked!)}没有公布支持的语种列表，所选语种不保证能用</span>
@@ -661,6 +662,20 @@ function Panel(p: PanelProps) {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+// PeerLine 是「对熟人说话」的一路（在「插件」页的熟人配对里开始 / 停止）：谁调模型、用谁的额度。
+function PeerLine({ peer }: { peer: NonNullable<Status["peers"]>[number] }) {
+  const route =
+    peer.route === "self" ? "本机调" : peer.key === "token" ? `${peer.name} 调（用我的额度）` : peer.key === "own" ? `${peer.name} 调（用 ${peer.name} 的额度）` : "";
+  const state: Record<string, string> = { connecting: "连接中", reconnecting: "重连中", error: "断了" };
+  const bad = peer.state === "error";
+  return (
+    <span className={bad ? "text-xs text-destructive" : "text-xs text-muted-foreground"} title={peer.detail}>
+      对 {peer.name}：{state[peer.state] ?? route}
+      {bad && peer.detail ? `（${peer.detail}）` : ""}
+    </span>
   );
 }
 

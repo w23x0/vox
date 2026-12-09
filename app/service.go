@@ -227,6 +227,8 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 			s.publishCaption(c.Kind, c.Caption)
 		},
 		PluginInput: s.pluginInput,
+		TalkTo:      s.pairingTalkTo,
+		PeerName:    s.pairingName,
 	})
 	if errors.Is(err, audio.ErrDisconnected) { // 刚好在检查之后断开
 		return errNoAudio(err)

@@ -93,7 +93,7 @@ func TestLoadSettingsMigratesOnce(t *testing.T) {
 	}
 	s2 := &VoxService{}
 	s2.loadSettings()
-	if s2.set.fresh || s2.settings().Listen != cfg {
+	if s2.set.fresh || !reflect.DeepEqual(s2.settings().Listen, cfg) {
 		t.Fatalf("重启后读回：fresh=%v %+v", s2.set.fresh, s2.settings().Listen)
 	}
 }
@@ -127,7 +127,7 @@ func TestLoadSettingsFillsDefaults(t *testing.T) {
 	if err != nil || fresh {
 		t.Fatal(err, fresh)
 	}
-	if st.Listen.Kind != pipeline.Listen || st.Listen.Target != "ko" || st.Speak != defaultSettings().Speak || !reflect.DeepEqual(st.Overlay.Style, captionstyle.Default()) {
+	if st.Listen.Kind != pipeline.Listen || st.Listen.Target != "ko" || !reflect.DeepEqual(st.Speak, defaultSettings().Speak) || !reflect.DeepEqual(st.Overlay.Style, captionstyle.Default()) {
 		t.Fatalf("%+v", st)
 	}
 }

@@ -4,9 +4,10 @@ package main
 // 配对插件（plugins/pairing）经本机插件接口（/v1/plugin/pairing/…）向它要能力，插件拿不到机器私钥和密钥。
 //
 // 看字：熟人对本机说话时，字幕发进字幕总线的 pairing 这一路，带熟人的名字作标签，悬浮窗和本机字幕页自然显示。
-// 说话：「对某人说话」是「让别人听懂我」这条流水线的一个输出（pipeline.Config.Peers，见 pairingTalk）。
+// 说话：「对某人说话」是「让别人听懂我」这条流水线的一个输出（pipeline.Config.Peers，见 pairingAPI.StartTalk）。
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -94,4 +95,75 @@ func (s *VoxService) onPairingTalk(f pairing.Friend, t *peergw.Talk) {
 		<-t.Session.Done()
 		log.Printf("熟人配对：%s 说完了：%v", f.Name, t.Session.Err())
 	}()
+}
+
+// pairingAPI 是给插件接口的熟人配对能力（pluginapi.Pairing）：名单和入口交给 app/pairing，
+// 「对某人说话」挂在「让别人听懂我」流水线上。
+type pairingAPI struct{ s *VoxService }
+
+func (p pairingAPI) Status() pairing.Status { return p.s.api.pair.Status() }
+func (p pairingAPI) Hold() func()           { return p.s.api.pair.Hold() }
+
+// Remove 移出名单：先停掉本机对他说的话（流水线里少一路），再断开他对本机说的话。
+func (p pairingAPI) Remove(id string) error {
+	_ = p.StopTalk(id)
+	return p.s.api.pair.Remove(id)
+}
+func (p pairingAPI) Update(id string, patch pairing.Patch) error {
+	return p.s.api.pair.Update(id, patch)
+}
+func (p pairingAPI) Configure(c pairing.Config) error { return p.s.api.pair.Configure(c) }
+func (p pairingAPI) Add(code, name string) (pairing.Friend, error) {
+	return p.s.api.pair.Add(code, name)
+}
+
+// StartTalk 开始对熟人说话：「让别人听懂我」在跑就给它多加这一路；没在跑就只为熟人开它
+// （麦克风、模型、源语种用存的设置，不开虚拟麦克风和本机字幕，这样每一路能按延迟自动选走法）。
+func (p pairingAPI) StartTalk(id string) error {
+	s := p.s
+	if _, ok := s.api.pair.Friend(id); !ok {
+		return fmt.Errorf("名单里没有这个熟人")
+	}
+	s.mu.Lock()
+	running := s.running[pipeline.Speak]
+	s.mu.Unlock()
+	if running != nil {
+		return running.AddPeer(id)
+	}
+	cfg := s.settings().Speak
+	cfg.Captions, cfg.Audio, cfg.Peers = false, false, []string{id}
+	return s.Start(cfg)
+}
+
+// StopTalk 停止对熟人说话；只为熟人开的流水线一路都不剩时整条停下。
+func (p pairingAPI) StopTalk(id string) error {
+	s := p.s
+	s.mu.Lock()
+	running := s.running[pipeline.Speak]
+	s.mu.Unlock()
+	if running == nil {
+		return nil
+	}
+	if running.RemovePeer(id) == 0 && !running.Local() {
+		s.Stop(pipeline.Speak)
+	}
+	return nil
+}
+
+// pairingTalkTo 给流水线开一路「对熟人说话」（pipeline.Callbacks.TalkTo）。
+func (s *VoxService) pairingTalkTo(ctx context.Context, r pipeline.TalkRequest) (pipeline.PeerTalk, error) {
+	ten, err := s.currentTenant()
+	if err != nil {
+		return pipeline.PeerTalk{}, err
+	}
+	sp, err := s.api.pair.Talk(ctx, r.ID, peergw.SpeakOptions{Tenant: ten, Relay: r.Relay, Profile: r.Profile, Source: r.Source})
+	if err != nil {
+		return pipeline.PeerTalk{}, err
+	}
+	return pipeline.PeerTalk{Speaker: sp, Release: func() { s.api.pair.Untrack(sp) }}, nil
+}
+
+func (s *VoxService) pairingName(id string) string {
+	f, _ := s.api.pair.Friend(id)
+	return f.Name
 }

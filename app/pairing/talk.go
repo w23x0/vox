@@ -2,7 +2,6 @@ package pairing
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -93,7 +92,7 @@ func (h *Host) Talk(ctx context.Context, id string, o peergw.SpeakOptions) (*pee
 	}
 	f, ok := h.Friend(id)
 	if !ok {
-		return nil, errors.New("名单里没有这个熟人")
+		return nil, fmt.Errorf("%w：名单里没有这个熟人", node.ErrDenied)
 	}
 	h.mu.Lock()
 	rv, rvTok := h.cfg.Rendezvous, h.cfg.RendezvousToken
@@ -112,7 +111,7 @@ func (h *Host) Talk(ctx context.Context, id string, o peergw.SpeakOptions) (*pee
 	if _, still := h.friendLocked(id); !still { // 连的时候被移出了名单
 		h.mu.Unlock()
 		s.Close()
-		return nil, errors.New("这个熟人刚被移出名单")
+		return nil, fmt.Errorf("%w：这个熟人刚被移出名单", node.ErrDenied)
 	}
 	h.out[out] = struct{}{}
 	h.mu.Unlock()

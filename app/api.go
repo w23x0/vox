@@ -226,6 +226,7 @@ func apiHandler(s *VoxService, token string) (http.Handler, error) {
 	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token,
 		Extra: pluginapi.Routes(pluginapi.Config{
 			Bus: c.bus, Inputs: c.inputs, Reserved: shellStreams, Origins: gateway.DefaultOrigins, Page: page,
+			Pairing: pairingAPI{s},
 		})})
 }
 

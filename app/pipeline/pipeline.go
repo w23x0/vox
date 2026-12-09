@@ -8,6 +8,8 @@
 // 输出各自独立开关（Config.Captions / Config.Audio）：只开字幕时不要求模型出译音，也不开播放器 / 虚拟麦克风；
 // 模型声明了能只出文字（contract.LiveTranslate.TextOnly）时还让它只出文字，不生成译音（见 TextOnly）。
 //
+// Speak 还可以对熟人说话（Config.Peers，见 peers.go）：开着本机输出时只转字幕，只给熟人用时不开本机会话、各路自己选走法。
+//
 // 内核以 Go 库的形式进程内嵌入：这里直接调 engine.Tenant.Open，帧在 channel 里流动，不经过任何网络入口。
 package pipeline
 
@@ -16,7 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
@@ -51,10 +55,12 @@ type Config struct {
 	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
+	// Peers 是开始时就对哪些熟人说话（机器身份，只有 Speak）；运行中用 AddPeer / RemovePeer 增减。不存盘。
+	Peers []string `json:"-"`
 }
 
 // ErrNoOutput 是一个输出都没开。
-var ErrNoOutput = errors.New("字幕和译音至少要开一个")
+var ErrNoOutput = errors.New("字幕和译音至少要开一个（或者对熟人说话）")
 
 // 状态值。
 const (
@@ -70,8 +76,10 @@ type Status struct {
 	Kind   Kind   `json:"kind"`
 	State  string `json:"state"`
 	Detail string `json:"detail,omitempty"`
-	// Model 是本机调的模型（选定模型后就有）。模型只在本机调，所以不再显示「哪台机器、经哪条路」。
+	// Model 是本机这条流水线调的模型（开着本机输出时才有）。
 	Model *ModelRef `json:"model,omitempty"`
+	// Peers 是「对熟人说话」各路的状态（各自是本机调还是对方调、用谁的额度）。
+	Peers []PeerStatus `json:"peers,omitempty"`
 }
 
 // ModelRef 是给人看的模型：渠道名和模型显示名。
@@ -93,6 +101,9 @@ type Callbacks struct {
 	// PluginInput 打开一个插件当声音输入（Config.Program / Mic 以 PluginInputPrefix 开头时用，name 是前缀后面的部分）；
 	// 要 rate Hz 的 16 位单声道 PCM，交给 onData（不能阻塞）。nil = 不支持插件输入。
 	PluginInput func(name string, rate int, onData func([]byte)) (Source, error)
+	// TalkTo 连上熟人、选好走法，开始一路「对熟人说话」（app/pairing）；nil = 不支持。PeerName 把机器身份换成名单里的名字。
+	TalkTo   func(context.Context, TalkRequest) (PeerTalk, error)
+	PeerName func(id string) string
 }
 
 // PluginInputPrefix：输入 ID 以它开头表示声音来自插件（见 app/pluginapi）。
@@ -108,10 +119,19 @@ type Source interface {
 
 // Pipeline 是一条运行中的流水线。
 type Pipeline struct {
-	cfg   Config
-	t     *engine.Tenant
-	cb    Callbacks
-	model Model
+	cfg     Config
+	t       *engine.Tenant
+	cb      Callbacks
+	model   Model
+	profile string // 本机的模型；只给熟人用、本机又没有模型时为空
+	ctx     context.Context
+
+	mu           sync.Mutex
+	state        string // 最近一次的状态，熟人那几路变化时连同它一起报
+	detail       string
+	peers        map[string]*peerOut
+	closed       bool
+	allPeersDown chan string
 
 	capture Source
 	player  *audio.Player // 关掉译音时为 nil
@@ -136,8 +156,12 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 	if cfg.Target == "" {
 		return nil, errors.New("pipeline: target language is required")
 	}
-	if !cfg.Captions && !cfg.Audio {
+	local := cfg.Captions || cfg.Audio
+	if !local && len(cfg.Peers) == 0 {
 		return nil, ErrNoOutput
+	}
+	if len(cfg.Peers) > 0 && (cfg.Kind != Speak || cb.TalkTo == nil) {
+		return nil, errors.New("只有「让别人听懂我」能对熟人说话")
 	}
 	if cfg.Kind == Listen && cfg.Program == "" {
 		return nil, errors.New("请先选择要抓的程序")
@@ -146,17 +170,24 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 		cfg.Source = ""
 	}
 	m, err := Pick(models, cfg.Model, cfg.Source, cfg.Target, cfg.Audio, LanguageName)
-	if err != nil {
+	inRate := 16000 // 只给熟人用、本机又没有模型时按 16 kHz 采集，每一路按对方要的再转
+	var profile string
+	switch {
+	case err == nil:
+		profile = m.Name
+		spec, err := specOf(t, profile, cfg.Audio)
+		if err != nil {
+			return nil, err
+		}
+		inRate = spec.AudioIn.Rate
+	case local:
 		return nil, err
-	}
-	profile := m.Name
-	spec, err := specOf(t, profile, cfg.Audio)
-	if err != nil {
-		return nil, err
+	default:
+		m = Model{} // 只给熟人用：本机没有能用的模型也可以，看对方允不允许用他的额度
 	}
 
-	p := &Pipeline{cfg: cfg, t: t, cb: cb, model: m, frames: make(chan []byte, 64), inRate: spec.AudioIn.Rate,
-		done: make(chan struct{}), audioKick: make(chan struct{}, 1)}
+	p := &Pipeline{cfg: cfg, t: t, cb: cb, model: m, profile: profile, frames: make(chan []byte, 64), inRate: inRate,
+		done: make(chan struct{}), audioKick: make(chan struct{}, 1), peers: map[string]*peerOut{}, allPeersDown: make(chan string, 1)}
 
 	if cfg.Audio {
 		out := cfg.Output
@@ -167,7 +198,7 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 			}
 			name = "Vox 译音 → 虚拟麦克风"
 		}
-		if p.player, err = sys.Play(out, spec.AudioOut.Rate, name); err != nil {
+		if p.player, err = sys.Play(out, outRate(t, profile), name); err != nil {
 			return nil, err
 		}
 	}
@@ -208,9 +239,33 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
-	go p.run(ctx, profile)
+	p.cancel, p.ctx = cancel, ctx
+	for _, id := range cfg.Peers {
+		if err := p.AddPeer(id); err != nil {
+			cancel()
+			p.capture.Close()
+			if p.player != nil {
+				p.player.Close()
+			}
+			return nil, err
+		}
+	}
+	if local {
+		go p.run(ctx, profile)
+	} else {
+		go p.runPeers(ctx)
+	}
 	return p, nil
+}
+
+// outRate 是模型出的译音的采样率（开着译音时 specOf 已经确认它声明了）。
+func outRate(t *engine.Tenant, profile string) int {
+	for _, pi := range t.Profiles() {
+		if pi.Name == profile && pi.Spec != nil && pi.Spec.AudioOut != nil {
+			return pi.Spec.AudioOut.Rate
+		}
+	}
+	return 0
 }
 
 // capture 把 *audio.Capture 换成 Source；出错时返回 nil 接口（而不是装着 nil 指针的接口）。
@@ -280,9 +335,28 @@ func (p *Pipeline) errAudioLost() error {
 func (p *Pipeline) Done() <-chan struct{} { return p.done }
 
 func (p *Pipeline) status(state string, detail string) {
-	if p.cb.Status != nil {
-		p.cb.Status(Status{Kind: p.cfg.Kind, State: state, Detail: detail, Model: &ModelRef{Channel: p.model.Channel, Title: p.model.Title}})
+	p.mu.Lock()
+	p.state, p.detail = state, detail
+	p.mu.Unlock()
+	p.emit()
+}
+
+// emit 报当前状态（流水线本身 + 熟人那几路）。
+func (p *Pipeline) emit() {
+	if p.cb.Status == nil {
+		return
 	}
+	p.mu.Lock()
+	st := Status{Kind: p.cfg.Kind, State: p.state, Detail: p.detail}
+	if p.Local() {
+		st.Model = &ModelRef{Channel: p.model.Channel, Title: p.model.Title}
+	}
+	for _, o := range p.peers {
+		st.Peers = append(st.Peers, o.st)
+	}
+	p.mu.Unlock()
+	slices.SortFunc(st.Peers, func(a, b PeerStatus) int { return strings.Compare(a.Name, b.Name) })
+	p.cb.Status(st)
 }
 
 // 重连策略：
@@ -298,7 +372,8 @@ const (
 
 func (p *Pipeline) run(ctx context.Context, profile string) {
 	defer func() {
-		// 不论是被 Stop 还是自己出错退出，都在这里放掉音频资源：先停采集，再关播放。
+		// 不论是被 Stop 还是自己出错退出，都在这里放掉音频资源：先停熟人那几路和采集，再关播放。
+		p.stopPeers()
 		p.capture.Close()
 		if p.player != nil {
 			p.player.Close()
@@ -363,6 +438,43 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 }
 
 var errAudioGaveUp = errors.New("pipeline: audio did not recover")
+
+// runPeers 是只给熟人用的流水线：本机不开会话，麦克风的声音分给每一路熟人。
+func (p *Pipeline) runPeers(ctx context.Context) {
+	defer func() {
+		p.stopPeers()
+		p.capture.Close()
+		close(p.done)
+	}()
+	p.status(StateRunning, "")
+	silence := make([]byte, p.inRate*2/50) // 20ms，理由同 session
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	lastAudio := time.Now()
+	p.checkAudio(true)
+	for {
+		select {
+		case <-ctx.Done():
+			p.status(StateStopped, "")
+			return
+		case <-p.audioKick:
+			p.checkAudio(true)
+		case <-p.audioDeadline:
+			p.status(StateError, p.errAudioLost().Error())
+			return
+		case why := <-p.allPeersDown:
+			p.status(StateError, "对熟人说话都断了："+why)
+			return
+		case pcm := <-p.frames:
+			lastAudio = time.Now()
+			p.fanout(contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: pcm})
+		case <-tick.C:
+			if time.Since(lastAudio) > 200*time.Millisecond {
+				p.fanout(contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: silence})
+			}
+		}
+	}
+}
 
 // sessionParams 是会话的调用参数（参数名见 contract.LiveTranslate）：只开字幕且模型能只出文字时带 modality=text。
 func sessionParams(cfg Config, m Model) json.RawMessage {
@@ -439,6 +551,9 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 			if !ok {
 				<-sess.Done()
 				return ready, sess.Err()
+			}
+			if f.Kind == contract.KindText {
+				p.fanout(f) // 熟人那几路只转字幕（Relay）
 			}
 			switch {
 			case f.IsControl(contract.CtlReady):
