@@ -37,6 +37,9 @@ type Snapshot struct {
 	Ref    string `json:"ref,omitempty"` // 仅译文：对应原文句子的 ID；后续快照可能不再带，接收方按 ID 记住
 	Text   string `json:"text"`          // 到目前为止的完整文本
 	Final  bool   `json:"final"`         // 这一侧这句话不会再变
+	// Speaker 是说话人的名字（可选）：插件推来的多人字幕（比如语音频道里谁在说）带上它，显示出口拿来做标签。
+	// v1 里后加的可选字段，不认识的读方忽略即可。
+	Speaker string `json:"speaker,omitempty"`
 }
 
 // Header 是录制文件的第一行。

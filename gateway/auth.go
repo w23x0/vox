@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -120,7 +121,7 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
-			if !allowed[NormalizeOrigin(origin)] {
+			if !allowed[NormalizeOrigin(origin)] && !loopbackSameOrigin(r, origin) {
 				deny(w, r, http.StatusForbidden, "origin not allowed")
 				return
 			}
@@ -165,14 +166,14 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 }
 
 // tokenOK 检查请求里的令牌。Anthropic SDK 默认把 API Key 放在 x-api-key 头里，所以也认它。
-// WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 另外接受 ?token=，
+// WebSocket 浏览器 API 设不了自定义头，所以 /v1/ws 和插件接口（/v1/plugin/…）另外接受 ?token=，
 // /v1/realtime 和 /v1/realtime/translations 另外接受 OpenAI 的子协议写法（见 realtimeProtocolToken）。
 func tokenOK(r *http.Request, want []byte) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok && r.Header.Get("X-Api-Key") != "" {
 		got, ok = r.Header.Get("X-Api-Key"), true
 	}
-	if !ok && r.URL.Path == "/v1/ws" {
+	if !ok && (r.URL.Path == "/v1/ws" || strings.HasPrefix(r.URL.Path, PluginPathPrefix)) {
 		got, ok = r.URL.Query().Get("token"), true
 	}
 	if !ok && (r.URL.Path == "/v1/realtime" || r.URL.Path == "/v1/realtime/translations") {
@@ -197,6 +198,28 @@ func realtimeProtocolToken(r *http.Request) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// PluginPathPrefix 是桌面外壳的插件接口（app/pluginapi）的路径前缀。寄生在浏览器里的插件（OBS 浏览器源、
+// 本机字幕页）只能用 WebSocket 的 URL 带令牌，所以这些路径也接受 ?token=。
+const PluginPathPrefix = "/v1/plugin/"
+
+// loopbackSameOrigin：页面就是本机网关自己发的（比如本机字幕页），Origin 和请求的 Host 一致，
+// 且 Host 是回环地址的字面写法。只认字面回环地址，是为了挡 DNS 重绑定：那种请求的 Host 是攻击者的域名。
+// 令牌照样要验，这里只放过 Origin 这一关。
+func loopbackSameOrigin(r *http.Request, origin string) bool {
+	if NormalizeOrigin(origin) != "http://"+strings.ToLower(r.Host) {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 // NormalizeOrigin 统一大小写、去掉结尾斜杠，便于和白名单精确比较。

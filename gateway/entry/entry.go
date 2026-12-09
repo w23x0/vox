@@ -5,6 +5,7 @@ package entry
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
@@ -18,7 +19,8 @@ import (
 type Route struct {
 	Method, Path string
 	Handler      http.Handler
-	// Public 表示不要本机令牌：节点入口、牵线入口的鉴权在节点协议里（凭证 + 机器身份证明）。
+	// Public 表示不要本机令牌：节点入口、牵线入口的鉴权在节点协议里（凭证 + 机器身份证明）；
+	// 本机字幕页的静态文件不含任何秘密。Path 以 "/" 结尾时整个前缀都不要令牌。
 	Public bool
 }
 
@@ -56,17 +58,36 @@ func New(c Config) (http.Handler, error) {
 	mux.Handle("POST /v1/rtc/offer", rtc)
 
 	public := map[string]bool{"/healthz": true}
+	var publicPrefix []string
 	for _, r := range c.Extra {
-		mux.Handle(r.Method+" "+r.Path, r.Handler)
-		if r.Public {
+		pattern := r.Path
+		if r.Method != "" {
+			pattern = r.Method + " " + r.Path
+		}
+		mux.Handle(pattern, r.Handler)
+		switch {
+		case r.Public && strings.HasSuffix(r.Path, "/"):
+			publicPrefix = append(publicPrefix, r.Path)
+		case r.Public:
 			public[r.Path] = true
 		}
+	}
+	isPublic := func(r *http.Request) bool {
+		if public[r.URL.Path] {
+			return true
+		}
+		for _, p := range publicPrefix {
+			if strings.HasPrefix(r.URL.Path, p) {
+				return true
+			}
+		}
+		return false
 	}
 	// Guard 套在整个 mux 外面（预检要先于按方法分发的路由应答），见 gateway.Guard。
 	return gateway.Guard(mux, gateway.GuardConfig{
 		Token:   c.Token,
 		Origins: origins,
-		Public:  func(r *http.Request) bool { return public[r.URL.Path] },
+		Public:  isPublic,
 		Deny: func(w http.ResponseWriter, r *http.Request, code int, msg string) {
 			if compatgw.Owns(r.URL.Path) {
 				compatgw.Deny(w, r, code, msg)
