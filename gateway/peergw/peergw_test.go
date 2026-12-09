@@ -317,7 +317,8 @@ func TestDecide(t *testing.T) {
 		want string // route / key，或 "err"
 	}{
 		{"peer faster", choice{selfOK: true, peerKey: KeyToken, self: 300 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
-		{"tie keeps self", choice{selfOK: true, peerKey: KeyToken, self: 250 * ms, peer: 100 * ms, rtt: 150 * ms}, "self"},
+		{"rtt not counted", choice{selfOK: true, peerKey: KeyToken, self: 250 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
+		{"tie keeps self", choice{selfOK: true, peerKey: KeyToken, self: 100 * ms, peer: 100 * ms, rtt: 1 * ms}, "self"},
 		{"unknown keeps self", choice{selfOK: true, peerKey: KeyOwn, self: 300 * ms, rtt: 1 * ms}, "self"},
 		{"no model", choice{selfWhy: "x", peerKey: KeyOwn}, "peer/own"},
 		{"peer unavailable", choice{selfOK: true, peerWhy: "x", self: 900 * ms}, "self"},

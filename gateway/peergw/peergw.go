@@ -10,7 +10,7 @@
 // A 每次（重）连厂商前向 B 要一张新的，不做续期。厂商不支持令牌、或 B 没有模型时，只有 A 明确允许
 // 用自己的某个模型替这个人调（Policy.Own）才用 A 的密钥，否则对方调不可用。长期密钥不离开本机。
 //
-// 选法：比较「B 到服务商」与「B 到 A + A 到服务商」，peer 那边更小才走 peer；有一项测不到时走 self。
+// 选法：比较「B 到服务商」与「A 到服务商」（B→A 那段两条走法都要走，互相抵消），peer 那边更小才走 peer；有一项测不到时走 self。
 // 「到服务商」取 engine.Tenant.UpstreamLatency（Start → 模型就绪，真实调用顺手更新），没有或太旧
 // （MeasureMaxAge）时先探测一次：开个会话，等模型就绪就关。B ↔ A 在这条连接上 ping 三次取最小。
 // 选的结果和依据（Decision）两边都拿得到：B 在 Speaker.Decision，A 在 Talk.Decision。
@@ -148,7 +148,10 @@ type choice struct {
 	force   string // 调试：指定走法
 }
 
-// decide 选走法：「B 到服务商」对「B 到 A + A 到服务商」，peer 严格更小才走 peer；测不到就 self。
+// decide 选走法：比「B 到服务商」和「A 到服务商」，peer 严格更小才走 peer；测不到就 self。
+//
+// B 说话、A 看字时，B→A 这一段两条走法都要走一次（自己调送字幕、对方调送语音），互相抵消，
+// 所以不计入比较。两机往返照样测、照样记进 Decision，方便看日志。
 func decide(c choice) (Decision, error) {
 	d := Decision{Self: c.self, Peer: c.peer, RTT: c.rtt}
 	peer := func(reason string) (Decision, error) {
@@ -181,12 +184,12 @@ func decide(c choice) (Decision, error) {
 		return peer(c.selfWhy)
 	case c.peerKey == "":
 		return self(c.peerWhy)
-	case c.self <= 0 || c.peer <= 0 || c.rtt <= 0:
+	case c.self <= 0 || c.peer <= 0:
 		return self("延迟测不全，按自己调")
-	case c.rtt+c.peer < c.self:
-		return peer("两机往返 + 看字的人→服务商 更短")
+	case c.peer < c.self:
+		return peer("看字的人→服务商 更短")
 	default:
-		return self("说话人→服务商 不比 两机往返 + 看字的人→服务商 长")
+		return self("说话人→服务商 不比 看字的人→服务商 长")
 	}
 }
 
