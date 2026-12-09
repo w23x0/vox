@@ -102,3 +102,31 @@ func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
 		t.Fatalf("profile stats %+v", st)
 	}
 }
+
+// 真实调用里常见的顺序：先就绪（CtlReady），调用方后说话。按上游的统计照样记（口径是 Start → 就绪），
+// 记的是握手时间，不是首字时间。
+func TestUpstreamLatencyIsHandshake(t *testing.T) {
+	ten := tokenTenant(t)
+	s, err := ten.Open(context.Background(), OpenOptions{Profile: "live", Mode: contract.Duplex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := s.Subscribe(queue.Reliable, 8)
+	s.Start()
+	if f := <-sub.C(); !f.IsControl(contract.CtlReady) {
+		t.Fatalf("first frame %v", f)
+	}
+	time.Sleep(100 * time.Millisecond) // 调用方晚一点才说话：不能算进握手
+	if err := s.Send(context.Background(), contract.Text("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if f := <-sub.C(); string(f.Data) != "hi" {
+		t.Fatalf("echo %v", f)
+	}
+	s.CloseInput()
+	<-s.Done()
+	st := ten.UpstreamLatency("p/live")
+	if st.Samples != 1 || st.Latency < 30*time.Millisecond || st.Latency >= 100*time.Millisecond {
+		t.Fatalf("upstream stats %+v (want ~30ms handshake)", st)
+	}
+}

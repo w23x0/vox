@@ -343,9 +343,9 @@ func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
 	return ProfileInfo{}, false
 }
 
-// UpstreamLatency 返回本机直连某个上游模型（模型目录里的 "provider/id"，即 Spec.Upstream）最近的延迟统计。
-// 所有本机直连、声明了这个上游的会话都会顺手记一份（口径同选路统计：第一帧输入到第一帧输出，
-// 没有输入时是开会话到第一帧输出——实时模型的第一帧是上游就绪），Samples 为 0 表示还没测过。
+// UpstreamLatency 返回本机直连某个上游模型（模型目录里的 "provider/id"，即 Spec.Upstream）连上厂商要多久的统计。
+// 所有本机直连、声明了这个上游的会话都会顺手记一份（口径：Start 到模型发出第一个 CtlReady，见 Session.record），
+// Samples 为 0 表示还没测过。
 func (t *Tenant) UpstreamLatency(upstream string) CandidateStats { return t.upstreams.get(upstream) }
 
 // IssueToken 用 profile 的长期密钥签一张短期令牌（见 contract.TokenIssuer），交给替本机调模型的机器。

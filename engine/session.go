@@ -65,6 +65,8 @@ type Session struct {
 	outSeq   [contract.KindControl + 1]atomic.Uint64 // 输出序号，按 Kind 各自计数
 	firstOut atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
 	firstIn  atomic.Int64                            // 第一帧输入相对 Started 的时间（纳秒），0 = 还没有
+	startAt  time.Time                               // Start 的时刻；Start 之前写、模型协程里读（go 语句保证先后）
+	ready    atomic.Int64                            // Start → 第一个 CtlReady（纳秒），0 = 还没有；见 record
 	framesIn atomic.Uint64
 	framesOu atomic.Uint64
 
@@ -303,6 +305,7 @@ func (s *Session) Start() {
 	if !s.started.CompareAndSwap(false, true) {
 		return
 	}
+	s.startAt = time.Now()
 	in := make(chan contract.Frame)
 	go s.pump(in)
 	go func() {
@@ -404,27 +407,30 @@ func (s *Session) finish(err error) {
 // 调用方是在 Open 返回之后才开始说话的，准备时间不落在它感受到的延迟上。
 // 没出一帧就出错算这条路失败；被调用方取消、或没输入就结束的不算数。
 //
-// 本机直连厂商的会话（Node 为空、声明了上游模型）另外按上游模型记一份（见 Tenant.UpstreamLatency）：
-// 那是「本机到这家厂商这个模型」有多快，节点之间比较谁去调更快时用。
+// 本机直连厂商的会话（Node 为空、声明了上游模型）另外按上游模型记一份「连上厂商要多久」（见 Tenant.UpstreamLatency）：
+// 口径是 Start → 模型发出第一个 CtlReady（实时模型握手完成、会话配置被厂商确认）。只看握手不看首字，
+// 是因为节点之间比较谁去调更快时要的是「这台机器到这家厂商」的线路快慢，模型自己出字的时间两边一样；
+// 而且这样测速探测（开会话等就绪就关，见 gateway/peergw）和真实调用是同一个口径，真实调用能顺手更新。
+// 不发 CtlReady 的模型（非实时）不记；没就绪就出错（非取消）记一次失败。
 func (s *Session) record(err error) {
 	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstOut.Load())
 	now := time.Now()
-	var tables []*routeStats
-	var keys []string
 	if s.stat != "" {
-		tables, keys = append(tables, s.t.stats), append(keys, s.stat)
-	}
-	if s.info.Node == "" && s.info.Upstream != "" {
-		tables, keys = append(tables, s.t.upstreams), append(keys, s.info.Upstream)
-	}
-	for i, st := range tables {
 		switch {
 		case out > 0 && in > 0 && out >= in:
-			st.sample(keys[i], out-in, now)
+			s.t.stats.sample(s.stat, out-in, now)
 		case out > 0 && in == 0:
-			st.sample(keys[i], out, now) // 不需要输入的模型（有，但少），以及只等上游就绪的探测
+			s.t.stats.sample(s.stat, out, now) // 不需要输入的模型（有，但少）
 		case out == 0 && err != nil && !errors.Is(err, context.Canceled):
-			st.fail(keys[i], now)
+			s.t.stats.fail(s.stat, now)
+		}
+	}
+	if s.info.Node == "" && s.info.Upstream != "" {
+		switch ready := time.Duration(s.ready.Load()); {
+		case ready > 0:
+			s.t.upstreams.sample(s.info.Upstream, ready, now)
+		case err != nil && !errors.Is(err, context.Canceled):
+			s.t.upstreams.fail(s.info.Upstream, now)
 		}
 	}
 }
@@ -439,6 +445,9 @@ func (o *output) Put(ctx context.Context, f contract.Frame) error {
 	elapsed := time.Since(s.info.Started)
 	if s.firstOut.CompareAndSwap(0, int64(elapsed)) {
 		s.t.e.hooks.FirstOutput(s.info, elapsed)
+	}
+	if s.ready.Load() == 0 && f.IsControl(contract.CtlReady) {
+		s.ready.CompareAndSwap(0, int64(max(time.Since(s.startAt), 1)))
 	}
 	s.framesOu.Add(1)
 	return s.out.Put(ctx, f)
