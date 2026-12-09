@@ -10,11 +10,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"github.com/w23x0/Vox/app/audio"
-	"github.com/w23x0/Vox/app/borrow"
 	"github.com/w23x0/Vox/app/captionfeed"
 	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
-	nodedrv "github.com/w23x0/Vox/drivers/node" // 也注册了 node driver：借来的机器靠它当上游
 	"github.com/w23x0/Vox/engine"
 )
 
@@ -46,8 +44,6 @@ type VoxService struct {
 	keys     map[string]string // 钥匙串里的密钥，按渠道 ID，只有填了的
 	entries  []channel.Entry   // 上次 rebuild 的「渠道 × 模型」，带打不开的原因
 	tenant   *engine.Tenant    // 启动后一直在（没有模型时是空的），改设置用 Replace 整体换 profile
-	borrow   *borrow.Store     // 借来的机器（borrow.go）；名单文件读不出来时为 nil
-	bErr     string            // 名单读不出来的原因
 	running  map[pipeline.Kind]*pipeline.Pipeline
 
 	api apiState      // App 开的内核接口（api.go）
@@ -86,7 +82,6 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 	s.eng = engine.New(nil)
 	s.running = map[pipeline.Kind]*pipeline.Pipeline{}
 	s.loadChannels()
-	s.loadBorrow()
 	if err := s.rebuild(); err != nil {
 		return err
 	}
@@ -129,28 +124,18 @@ func (s *VoxService) ServiceShutdown() error {
 // tenantID 是 App 的内核租户：流水线和接口进来的请求都用它。
 const tenantID = "local"
 
-// rebuild 按当前的渠道、密钥和借来的机器换上租户的 profile：每个「渠道 × 模型」变成 profile（打不开的记下原因、
-// 不交给租户，见 channel.Build），借来的机器的模型由内核和本机同名的合成路线（drivers/node.Merge）。
+// rebuild 按当前的渠道和密钥换上租户的 profile：每个「渠道 × 模型」变成 profile（打不开的记下原因、
+// 不交给租户，见 channel.Build）。
 // 不关租户：正在进行的会话（流水线、接口进来的）继续用旧模型直到结束，新会话用新配置（engine.Tenant.Replace）。
 // 新配置打不开时整体不换，返回错误。第一次调用时创建租户。
 func (s *VoxService) rebuild() error {
 	profiles, entries := channel.Build(s.channels, s.keys)
-	var mine []string
-	if s.borrow != nil {
-		merged, m, err := nodedrv.Merge(profiles, s.borrow.Machines())
-		if err != nil {
-			// 名单被手改坏了之类：借来的机器先不用，本机的模型照常。
-			log.Printf("借来的机器：%v", err)
-		} else {
-			profiles, mine = merged, m
-		}
-	}
 	if s.tenant != nil {
-		if err := s.tenant.Replace(profiles, mine); err != nil {
+		if err := s.tenant.Replace(profiles, nil); err != nil {
 			return err
 		}
 	} else {
-		t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles, MyMachines: mine})
+		t, err := s.eng.AddTenant(engine.TenantConfig{ID: tenantID, Profiles: profiles})
 		if err != nil {
 			return err
 		}

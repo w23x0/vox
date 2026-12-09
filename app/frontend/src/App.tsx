@@ -117,7 +117,7 @@ export default function App() {
     };
   }, []);
 
-  // 渠道、密钥、借来的电脑变了，可用的模型跟着变。
+  // 渠道、密钥变了，可用的模型跟着变。
   const onModels = () => VoxService.Models().then((m) => setModels(m ?? []));
   const names = makeNames(langs);
   const ready = usable(models).length > 0;
