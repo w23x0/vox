@@ -64,7 +64,7 @@ func TestRebuildKeepsSessions(t *testing.T) {
 		t.Fatalf("没有密钥时应有一个空租户，实际 %v", ten)
 	}
 	if _, err := s.currentTenant(); err == nil {
-		t.Fatal("空租户不该借给别的机器")
+		t.Fatal("空租户不该交给节点入口")
 	}
 	s.keys["dashscope"] = "sk-test"
 	if err := s.rebuild(); err != nil {

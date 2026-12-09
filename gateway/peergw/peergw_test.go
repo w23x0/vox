@@ -46,7 +46,7 @@ func newPair(t *testing.T, profA, profB map[string]engine.Profile) *pair {
 		}
 	}
 	tok, err := stream.Issue(p.idA, stream.NodeAddr(p.idA.PublicKey()), stream.Caveats{
-		Rights: stream.RightPublish, NotAfter: time.Now().Add(time.Hour), Holder: p.idB.PublicKey(),
+		Rights: stream.RightTalk, NotAfter: time.Now().Add(time.Hour), Holder: p.idB.PublicKey(),
 	})
 	if err != nil {
 		t.Fatal(err)

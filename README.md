@@ -22,16 +22,15 @@ drivers/echo/       回环 driver，冒烟验证整条链路用
 drivers/dashscope/  阿里云百炼：OpenAI 兼容文本（Unary + SSE）、实时音视频翻译（livetranslate）、语音识别（ASR，未真测）
 drivers/openai/     OpenAI：Chat、Realtime、Realtime Translation（仅对照文档 / SDK，未真测）
 drivers/gemini/     Gemini Live：实时对话与翻译（仅对照文档 / SDK，未真测）
-drivers/node/       远端 Vox 节点上游（把另一台机器上的模型当候选上游）
 stream/             机器身份（Ed25519）、能力式凭证、撤销名单、Conn 抽象（streamws / streamrtc）
-node/               节点间模型调用协议与信令牵线
+node/               节点协议（握手、talk）与信令牵线
 catalog/            模型目录：上下文、模态、价格（models.dev + LiteLLM 快照 + 补充表）
 gateway/            网关共用的线上格式（JSON 帧、二进制帧头）、协议版本号、鉴权与租户解析
 gateway/httpgw/     HTTP：控制面 + /v1/unary + /v1/stream（SSE）
 gateway/compatgw/   兼容接口：OpenAI Chat / Responses / Realtime / Realtime Translation、Anthropic Messages、/v1/models
 gateway/wsgw/       WebSocket：二进制音频帧 + JSON 控制帧，支持旁听已有会话
 gateway/rtcgw/      WebRTC（Pion v4）：HTTP offer/answer 信令，边界上 Opus ⇄ PCM16 转码 + 重采样，NACK/RTCP 报告/TWCC，DataChannel 走控制
-gateway/nodegw/     节点入口与牵线：别的 Vox 节点凭本机签的凭证调本机的模型
+gateway/nodegw/     节点入口与牵线：熟人凭本机签的凭证连进来（放行名单、撤销），连接交给 peergw 的 talk
 gateway/entry/      一整套本机入口的组装（套上令牌和 Origin 检查），cmd/vox 和桌面 App 共用
 media/opus/         libopus 薄封装（cgo；CGO_ENABLED=0 或 -tags noopus 时是报「不可用」的桩）
 media/resample/     纯 Go 流式重采样（Kaiser 窗 sinc 多相 FIR，阻带约 90 dB）
@@ -41,8 +40,7 @@ cmd/voxprobe/       手工冒烟客户端（WebSocket / WebRTC 回环）
 app/                桌面 App（独立 Go 模块，内核以库的形式进程内嵌入；Wails v3 + React）
 app/audio/          平台音频：程序/麦克风列表、按程序采集、播放、虚拟麦克风（Linux：Pulse 原生协议，纯 Go）
 app/pipeline/       翻译流水线：采集 → 内核会话 → 播放 + 字幕，断线自动重连
-app/nodeentry/      节点入口：让名单里的机器凭本机签的凭证连进来借模型（单独端口，默认关）
-app/borrow/         借用列表：添加和管理别的机器借给本机的模型
+app/nodeentry/      节点入口和放行名单：让名单里的机器凭本机签的凭证连进来（单独端口，默认关；设置页里的界面暂时藏起来，给以后的熟人配对用）
 app/captionfeed/    字幕快照格式 v1（jsonl 录制），各显示出口共用的输入
 app/captionstyle/   通用字幕样式数据（扁平 JSON），悬浮字幕和以后的其他承载方共用
 app/cmd/voxpipe/    不开界面跑一条流水线，排查音频与端到端验证用

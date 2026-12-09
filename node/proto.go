@@ -1,31 +1,24 @@
-// Package node 是节点之间互相调模型的协议：一个节点（比如朋友的桌面 App、自己的另一台电脑、
-// 常开节点）把它的 profile 借给别的机器调，对调用方来说它只是又一个模型上游。
+// Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后做两件事：
 //
-// 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手和帧往返既能走 WebSocket
-// 直连，也能走牵线之后的 WebRTC 点对点。鉴权沿用「流与凭证」：调用方出示节点主人签的凭证
-// （权限 RightCall，地址 stream.NodeAddr），并用自己的机器身份签服务端的挑战。签挑战而不是
-// 在请求头里放令牌，是因为一次握手的证明挪不到别的连接上用（防重放），点对点连上之后也没有
+//   - talk：两台互相允许的熟人机器之间「一个人说话、另一个人看字」（见 talk.go，上层在 gateway/peergw）；
+//   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
+//
+// 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket 直连，
+// 也能走牵线之后的 WebRTC 点对点。鉴权沿用「流与凭证」：调用方出示节点主人签的凭证
+// （地址 stream.NodeAddr，权限 RightTalk 或 RightSignal），并用自己的机器身份签服务端的挑战。
+// 签挑战而不是在请求头里放令牌，是因为一次握手的证明挪不到别的连接上用（防重放），点对点连上之后也没有
 // HTTP 头可放。
 //
-// 一条连接 = 一次调用（一个会话）。消息 = 类型(1) + 内容；握手和收尾用 JSON，帧用二进制。
+// 一条连接 = 一次 talk（或一次牵线）。消息 = 类型(1) + 内容；握手和收尾用 JSON，帧用二进制。
 //
 //	服务端 → 调用方  challenge  32 字节随机数
-//	调用方 → 服务端  hello      op、凭证、机器公钥 + 对挑战的签名、profile、mode、params
-//	服务端 → 调用方  welcome    会话 ID、能力声明、实际路线（谁在调、安全等级）；或 error 后断开
-//	之后            frame      双向：调用方送输入，服务端回输出
-//	调用方 → 服务端  end        输入结束
-//	服务端 → 调用方  done       调用结束：错误（如有）+ 累计用量；然后断开
+//	调用方 → 服务端  hello      op、凭证、机器公钥 + 对挑战的签名、params
+//	服务端 → 调用方  welcome    凭证到期时间 + 服务端的身份证明；或 error 后断开
 //
-// op 为 "describe" 时只回 welcome（带能力声明），不开会话。
-// op 为 "list" 时不带 profile，welcome 里列出这张凭证能调的全部 profile（名字、能力声明、路线），
-// 调用方据此把对方的模型一次都配成自己的上游（桌面 App 的「经别的电脑」）。
-//
-// op 为 "talk" 时是两台互相允许的机器之间「说话人 → 看字的人」（见 talk.go）：凭证要的权限是 RightPublish
-// （看字的人允许说话人把话推过来），hello 的 params、welcome 的 talk 由上层（gateway/peergw）定义，
-// 之后双方都能发控制消息（JSON）和帧。
-//
-// 同一套握手也用于常开节点的牵线（见 signal.go）：op 为 "register"（被调的节点挂上来等人连）
-// 或 "connect"（调用方要连某个节点），凭证要的权限是 RightSignal，由常开节点的主人签。
+// op 为 "talk" 时，凭证要的权限是 RightTalk（看字的人允许说话人把话推过来），hello 的 params、
+// welcome 的 talk 由上层（gateway/peergw）定义，之后双方都能发控制消息（JSON）和帧。
+// op 为 "register"（被连的节点挂上常开节点等人连）或 "connect"（要连某个节点）时，
+// 凭证要的权限是 RightSignal，由常开节点的主人签。
 //
 // 属于自家协议（试验，0.x），版本见 ProtoVersion。
 package node
@@ -40,7 +33,7 @@ import (
 	"github.com/w23x0/Vox/stream"
 )
 
-// ProtoVersion 是节点间调用协议的版本。
+// ProtoVersion 是节点协议的版本。
 const ProtoVersion = 1
 
 const (
@@ -57,9 +50,6 @@ const (
 
 // 操作。
 const (
-	OpCall     = "call"
-	OpDescribe = "describe"
-	OpList     = "list"
 	OpRegister = "register"
 	OpConnect  = "connect"
 	OpTalk     = "talk"
@@ -69,48 +59,30 @@ const challengeSize = 32
 
 // Request 是调用方在 hello 里提的请求（已通过验证的部分见 Caller）。
 type Request struct {
-	Op      string          `json:"op"`
-	Profile string          `json:"profile"`
-	Mode    contract.Mode   `json:"-"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Thread  string          `json:"thread,omitempty"`
+	Op     string          `json:"op"`
+	Params json.RawMessage `json:"params,omitempty"`
 	// Target 是 connect 要连的节点（机器 ID）。
 	Target string `json:"target,omitempty"`
 }
 
 type helloMsg struct {
-	V       int             `json:"v"`
-	Op      string          `json:"op"`
-	Token   string          `json:"token"`
-	Pub     []byte          `json:"pub"`
-	Proof   []byte          `json:"proof"`
-	Profile string          `json:"profile"`
-	Mode    string          `json:"mode,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Thread  string          `json:"thread,omitempty"`
-	Nonce   []byte          `json:"nonce"` // 调用方的随机数，服务端签它来证明自己是这个节点
-	Target  string          `json:"target,omitempty"`
+	V      int             `json:"v"`
+	Op     string          `json:"op"`
+	Token  string          `json:"token"`
+	Pub    []byte          `json:"pub"`
+	Proof  []byte          `json:"proof"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Nonce  []byte          `json:"nonce"` // 调用方的随机数，服务端签它来证明自己是这个节点
+	Target string          `json:"target,omitempty"`
 }
 
 // Welcome 是服务端接受请求后的回复。
 type Welcome struct {
-	Session  string         `json:"session,omitempty"`
-	Spec     *contract.Spec `json:"spec,omitempty"`
-	Route    contract.Route `json:"route"`
-	NotAfter int64          `json:"not_after"` // 凭证到期（unix 秒）；到期服务端断开
+	NotAfter int64 `json:"not_after"` // 凭证到期（unix 秒）；到期服务端断开
 	// Proof 是节点用自己的身份对这次握手的签名（见 transcript），证明调用方连到的就是凭证里那个节点。
 	Proof []byte `json:"proof"`
-	// Profiles 只在 list 时有：凭证能调的 profile。
-	Profiles []Profile `json:"profiles,omitempty"`
 	// Talk 只在 talk 时有，内容由上层定义（gateway/peergw）。
 	Talk json.RawMessage `json:"talk,omitempty"`
-}
-
-// Profile 是 list 回的一个 profile。
-type Profile struct {
-	Name  string         `json:"name"`
-	Spec  *contract.Spec `json:"spec,omitempty"`
-	Route contract.Route `json:"route"` // 对方调它会经过哪里、安全等级多少（相对对方说的）
 }
 
 // Binder 是 stream.Conn 的可选接口：返回这条底层连接的「通道绑定」值，两端看到的必须一样。
@@ -148,7 +120,7 @@ type doneMsg struct {
 	Usage *contract.Usage `json:"usage,omitempty"`
 }
 
-// wireError 是线上的错误。上游错误带上分类和厂商错误码，调用方那边还原成 contract.UpstreamError，
+// wireError 是线上的错误。上游错误带上分类和厂商错误码，对端那边还原成 contract.UpstreamError，
 // 这样「朋友那台机器的阿里云欠费了」能原样传回来，而不是笼统的「远端出错」。
 type wireError struct {
 	Code    string `json:"code"`
@@ -160,14 +132,12 @@ type wireError struct {
 
 // 节点协议自己的错误。
 var (
-	ErrBadRequest     = errors.New("node: 请求格式不对")
-	ErrUnknownProfile = errors.New("node: 对方没有这个 profile")
-	ErrDenied         = errors.New("node: 对方拒绝了这次调用")
-	ErrBusy           = errors.New("node: 对方太忙（会话数到上限）")
-	ErrNoRoute        = errors.New("node: 对方没有能用的路线")
-	ErrOffline        = errors.New("node: 要连的节点不在线")
-	ErrClosed         = errors.New("node: 连接已断开")
-	ErrRemote         = errors.New("node: 对方出错")
+	ErrBadRequest = errors.New("node: 请求格式不对")
+	ErrDenied     = errors.New("node: 对方拒绝了这次请求")
+	ErrNoRoute    = errors.New("node: 对方没有能用的路线")
+	ErrOffline    = errors.New("node: 要连的节点不在线")
+	ErrClosed     = errors.New("node: 连接已断开")
+	ErrRemote     = errors.New("node: 对方出错")
 )
 
 // 错误码和错误值的对应。凭证类错误沿用 stream 的错误值，调用方能直接 errors.Is(err, stream.ErrRevoked)。
@@ -184,14 +154,11 @@ var errorCodes = []struct {
 	{"holder_missing", stream.ErrHolderMissing},
 	{"holder", stream.ErrHolder},
 	{"bad_request", ErrBadRequest},
-	{"unknown_profile", ErrUnknownProfile},
 	{"denied", ErrDenied},
-	{"busy", ErrBusy},
 	{"no_route", ErrNoRoute},
 	{"offline", ErrOffline},
 	{"unsupported", contract.ErrUnsupported},
 	{"bad_input", contract.ErrBadInput},
-	{"thread_not_found", contract.ErrThreadNotFound},
 }
 
 func toWire(err error) *wireError {

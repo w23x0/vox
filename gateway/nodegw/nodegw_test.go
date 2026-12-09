@@ -2,21 +2,16 @@ package nodegw
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream"
-
-	_ "github.com/w23x0/Vox/drivers/echo"
 )
 
 type fixture struct {
@@ -38,24 +33,35 @@ func newFixture(t *testing.T) *fixture {
 	}
 	e := engine.New(nil)
 	t.Cleanup(func() { e.Shutdown(context.Background()) })
-	ten, err := e.AddTenant(engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{
-		"echo":   {Driver: "echo", Config: json.RawMessage(`{"upstream":"p/x","usage":{"input_tokens":3}}`)},
-		"secret": {Driver: "echo"},
-	}})
+	ten, err := e.AddTenant(engine.TenantConfig{ID: "local"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "revoked")
-	return &fixture{
+	f := &fixture{
 		srv: &Server{Tenant: ten, Identity: ids[0], Revoked: NewRevocationFile(path).Revoked},
 		b:   ids[0], a: ids[1], c: ids[2], revokeLog: path,
 	}
+	// 上层的 talk：握手通过后就等着，被断开时把原因告诉对方。
+	f.srv.Talk = func(ctx context.Context, sc *node.ServerConn, _ *engine.Tenant) error {
+		if err := sc.Welcome(ctx, node.Welcome{}); err != nil {
+			sc.Close()
+			return err
+		}
+		tc := sc.Talk()
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = tc.SendDone(sctx, context.Cause(ctx), nil)
+		return tc.Close()
+	}
+	return f
 }
 
 func (f *fixture) issue(t *testing.T, c stream.Caveats) *stream.Token {
 	t.Helper()
 	if c.Rights == 0 {
-		c.Rights = stream.RightCall
+		c.Rights = stream.RightTalk
 	}
 	if c.NotAfter.IsZero() {
 		c.NotAfter = time.Now().Add(time.Hour)
@@ -67,8 +73,8 @@ func (f *fixture) issue(t *testing.T, c stream.Caveats) *stream.Token {
 	return tok
 }
 
-// call 在一条内存管道上发起调用，返回节点那边 Serve 的错误和客户端的握手结果。
-func (f *fixture) call(t *testing.T, who *stream.Identity, tok *stream.Token, req node.Request) (*node.ClientCall, error) {
+// open 在一条内存管道上发起请求，返回客户端的握手结果。
+func (f *fixture) open(t *testing.T, who *stream.Identity, tok *stream.Token, req node.Request) (*node.ClientCall, error) {
 	t.Helper()
 	cc, sc := stream.Pipe()
 	go f.srv.Serve(context.Background(), sc)
@@ -81,50 +87,12 @@ func (f *fixture) call(t *testing.T, who *stream.Identity, tok *stream.Token, re
 	return node.Open(ctx, cc, node.DialOptions{Identity: who, Token: s}, req)
 }
 
-func TestCallThroughNode(t *testing.T) {
-	f := newFixture(t)
-	tok := f.issue(t, stream.Caveats{Holder: f.a.PublicKey(), Scope: []string{"echo"}})
-	call, err := f.call(t, f.a, tok, node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Unary})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if call.Welcome.Spec == nil || call.Welcome.Spec.Upstream != "p/x" || call.Welcome.Route.Security != contract.SecurityDirect {
-		t.Fatalf("welcome = %+v", call.Welcome)
-	}
-	ctx := context.Background()
-	if err := call.Send(ctx, contract.Text("你好")); err != nil {
-		t.Fatal(err)
-	}
-	if err := call.End(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var text string
-	var ended bool
-	for {
-		fr, err := call.Recv(ctx)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case fr.Kind == contract.KindText:
-			text += string(fr.Data)
-		case fr.IsControl(contract.CtlTurnEnd):
-			ended = true
-		}
-	}
-	u, err := call.Result()
-	if err != nil || text != "你好" || !ended || u == nil || u.InputTokens != 3 {
-		t.Fatalf("text %q ended %v usage %+v err %v", text, ended, u, err)
-	}
-}
+var talk = node.Request{Op: node.OpTalk}
 
 func TestRejections(t *testing.T) {
 	f := newFixture(t)
 	other, _ := stream.NewIdentity()
-	foreign, _ := stream.Issue(other, stream.NodeAddr(other.PublicKey()), stream.Caveats{Rights: stream.RightCall, NotAfter: time.Now().Add(time.Hour)})
+	foreign, _ := stream.Issue(other, stream.NodeAddr(other.PublicKey()), stream.Caveats{Rights: stream.RightTalk, NotAfter: time.Now().Add(time.Hour)})
 	// 改动凭证里的一个字节：签名对不上（或干脆解析不了），都是 ErrBadToken。
 	raw := []byte(f.issue(t, stream.Caveats{}).String())
 	raw[len(raw)/2] ^= 1
@@ -137,7 +105,6 @@ func TestRejections(t *testing.T) {
 	if err := AppendRevocation(f.revokeLog, ids[len(ids)-1], "测试"); err != nil {
 		t.Fatal(err)
 	}
-	call := node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Unary}
 	for _, tc := range []struct {
 		name string
 		who  *stream.Identity
@@ -145,45 +112,24 @@ func TestRejections(t *testing.T) {
 		req  node.Request
 		want error
 	}{
-		{"unpermitted profile", f.a, f.issue(t, stream.Caveats{Scope: []string{"echo"}}), node.Request{Op: node.OpCall, Profile: "secret", Mode: contract.Unary}, stream.ErrForbidden},
-		{"subscribe-only token", f.a, f.issue(t, stream.Caveats{Rights: stream.RightSubscribe}), call, stream.ErrForbidden},
-		{"signed by another node", f.a, foreign, call, stream.ErrWrongStream},
-		{"tampered token", f.a, nil, call, stream.ErrBadToken},
-		{"expired", f.a, f.issue(t, stream.Caveats{NotBefore: time.Now().Add(-3 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}), call, stream.ErrExpired},
-		{"revoked", f.a, revoked, call, stream.ErrRevoked},
-		{"wrong holder", f.c, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), call, stream.ErrHolder},
-		{"unknown profile", f.a, f.issue(t, stream.Caveats{}), node.Request{Op: node.OpCall, Profile: "nope", Mode: contract.Unary}, node.ErrUnknownProfile},
+		{"signal-only token", f.a, f.issue(t, stream.Caveats{Rights: stream.RightSignal}), talk, stream.ErrForbidden},
+		{"signed by another node", f.a, foreign, talk, stream.ErrWrongStream},
+		{"tampered token", f.a, nil, talk, stream.ErrBadToken},
+		{"expired", f.a, f.issue(t, stream.Caveats{NotBefore: time.Now().Add(-3 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}), talk, stream.ErrExpired},
+		{"revoked", f.a, revoked, talk, stream.ErrRevoked},
+		{"wrong holder", f.c, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), talk, stream.ErrHolder},
+		// 牵线归常开节点，这个入口不接：凭证再对也是坏请求。
+		{"register is not served here", f.a, f.issue(t, stream.Caveats{Rights: stream.RightSignal}), node.Request{Op: node.OpRegister}, node.ErrBadRequest},
 	} {
-		_, err := f.call(t, tc.who, tc.tok, tc.req)
+		_, err := f.open(t, tc.who, tc.tok, tc.req)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
-}
-
-func TestDescribeAndBadInput(t *testing.T) {
-	f := newFixture(t)
-	tok := f.issue(t, stream.Caveats{})
-	cc, sc := stream.Pipe()
-	go f.srv.Serve(context.Background(), sc)
-	w, err := node.Describe(context.Background(), cc, node.DialOptions{Identity: f.a, Token: tok.String()}, "echo")
-	if err != nil || w.Spec == nil || w.Spec.Upstream != "p/x" || w.Route.Security != contract.SecurityDirect {
-		t.Fatalf("describe: %+v %v", w, err)
-	}
-
-	// 上游参数错：错误分类跨过节点后还在。
-	call, err := f.call(t, f.a, tok, node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Unary, Params: json.RawMessage(`{"max_tokens":"x"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = call.End(context.Background())
-	for {
-		if _, err := call.Recv(context.Background()); err != nil {
-			break
-		}
-	}
-	if _, err := call.Result(); !errors.Is(err, contract.ErrBadInput) {
-		t.Fatalf("result = %v, want ErrBadInput", err)
+	// 上层没接 talk：入口什么都不接。
+	f.srv.Talk = nil
+	if _, err := f.open(t, f.a, f.issue(t, stream.Caveats{}), talk); !errors.Is(err, node.ErrBadRequest) {
+		t.Errorf("no talk handler: err = %v", err)
 	}
 }
 
@@ -215,8 +161,8 @@ func TestRevocationFileReload(t *testing.T) {
 	}
 }
 
-// 进行中的长会话：撤销凭证或 Admit 改口后，Recheck 立即断开它，对方从 done 里看到原因；
-// Admit 不放行的新调用以 ErrDenied 拒绝；Active 列出进行中的调用方；TenantFunc 每次现取租户。
+// 进行中的长连接：撤销凭证或 Admit 改口后，Recheck 立即断开它，对方从 done 里看到原因；
+// Admit 不放行的新连接以 ErrDenied 拒绝；Active 列出进行中的对方；TenantFunc 每次现取租户。
 func TestRecheckCutsLiveCalls(t *testing.T) {
 	f := newFixture(t)
 	ten := f.srv.Tenant
@@ -234,34 +180,36 @@ func TestRecheckCutsLiveCalls(t *testing.T) {
 	}
 
 	// 不在名单里的机器：凭证本身没问题，也被拒。
-	if _, err := f.call(t, f.c, f.issue(t, stream.Caveats{Holder: f.c.PublicKey()}), node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Duplex}); !errors.Is(err, node.ErrDenied) {
+	if _, err := f.open(t, f.c, f.issue(t, stream.Caveats{Holder: f.c.PublicKey()}), talk); !errors.Is(err, node.ErrDenied) {
 		t.Fatalf("unlisted: %v", err)
 	}
 
 	open := func(tok *stream.Token) *node.ClientCall {
-		call, err := f.call(t, f.a, tok, node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Duplex})
+		call, err := f.open(t, f.a, tok, talk)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return call
 	}
+	// finish 读到对方的 done，返回断开原因。
 	finish := func(call *node.ClientCall) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		tc := call.Talk()
 		for {
-			if _, err := call.Recv(ctx); err != nil {
-				_, res := call.Result()
-				if err != io.EOF && res == nil {
-					return err
-				}
-				return res
+			m, err := tc.Recv(ctx)
+			if err != nil {
+				return err
+			}
+			if m.Done {
+				return m.Err
 			}
 		}
 	}
 
 	// 1) 移出名单（Admit 改口）
 	call := open(f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}))
-	if act := f.srv.Active(); len(act) != 1 || act[0].Caller != f.a.ID() || act[0].Profile != "echo" {
+	if act := f.srv.Active(); len(act) != 1 || act[0].Caller != f.a.ID() {
 		t.Fatalf("active = %+v", act)
 	}
 	if n := f.srv.Recheck(); n != 0 {
@@ -304,31 +252,7 @@ func TestRecheckCutsLiveCalls(t *testing.T) {
 
 	// 3) 租户暂时没有（App 一把密钥都没填）：以「没有路线」拒绝。
 	f.srv.TenantFunc = func() (*engine.Tenant, error) { return nil, errors.New("还没填密钥") }
-	if _, err := f.call(t, f.a, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), node.Request{Op: node.OpCall, Profile: "echo", Mode: contract.Unary}); !errors.Is(err, node.ErrNoRoute) {
+	if _, err := f.open(t, f.a, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), talk); !errors.Is(err, node.ErrNoRoute) {
 		t.Fatalf("no tenant: %v", err)
-	}
-}
-
-// list：凭证限了范围的只列范围内的；不限的列全部；带了 profile 的 list 是坏请求。
-func TestList(t *testing.T) {
-	f := newFixture(t)
-	list := func(tok *stream.Token) ([]node.Profile, error) {
-		cc, sc := stream.Pipe()
-		go f.srv.Serve(context.Background(), sc)
-		return node.List(context.Background(), cc, node.DialOptions{Identity: f.a, Token: tok.String()})
-	}
-	ps, err := list(f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}))
-	if err != nil || len(ps) != 2 || ps[0].Name != "echo" || ps[1].Name != "secret" || ps[0].Spec == nil || ps[0].Spec.Upstream != "p/x" {
-		t.Fatalf("不限范围：%+v %v", ps, err)
-	}
-	if ps[0].Route.Security != contract.SecurityDirect {
-		t.Fatalf("路线：%+v", ps[0].Route)
-	}
-	ps, err = list(f.issue(t, stream.Caveats{Holder: f.a.PublicKey(), Scope: []string{"echo"}}))
-	if err != nil || len(ps) != 1 || ps[0].Name != "echo" {
-		t.Fatalf("限 echo：%+v %v", ps, err)
-	}
-	if _, err := f.call(t, f.a, f.issue(t, stream.Caveats{}), node.Request{Op: node.OpList, Profile: "echo"}); err == nil {
-		t.Fatal("带 profile 的 list 应被拒")
 	}
 }

@@ -1,45 +1,32 @@
 package engine
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/w23x0/Vox/contract"
 )
 
-// 选路：一个「路线 profile」列出几个候选 profile（本机直连厂商、经自己的另一台机器、经朋友的节点……），
-// 开会话时内核挑一个。App 只认路线 profile 的名字，不知道、也不决定这次在哪台机器上调。
+// 选路：一个「路线 profile」列出几个候选 profile（同一个模型挂在多个渠道下，各有各的地址和密钥），
+// 开会话时内核挑一个。App 只认路线 profile 的名字，不决定这次走哪个渠道。
 //
-//	"translate": {"route": {"candidates": ["direct", "via-home"], "min_security": "own"}}
+//	"translate": {"route": {"candidates": ["channel-a/model", "channel-b/model"]}}
 //
-// 规则分两层：安全等级是硬约束（低于 min_security 的候选一律不用，选法改不了这一条）；
-// 剩下的谁先谁后交给 Selector，默认按实测首字延迟。挑中的候选如果能先准备（contract.Preparer，
-// 比如连远端节点），准备失败就换下一个——这时调用方的输入还一帧都没读，换路对它不可见。
-// 会话开始之后不再换路：输入已经交出去了。换路在下一个会话生效。
+// 谁先谁后交给 Selector，默认按实测首字延迟。会话开始之后不再换：输入已经交出去了，换路在下一个会话生效。
 
 // RouteConfig 是路线 profile 的配置。
 type RouteConfig struct {
 	Candidates []string `json:"candidates"`
-	// MinSecurity：最低安全等级（direct / own / other），空 = 不限。
-	MinSecurity contract.Security `json:"min_security,omitempty"`
 }
 
-// ErrNoRoute：路线里没有一个候选能用（都低于安全等级，或都准备失败）。
+// ErrNoRoute：路线里没有能用的候选（Selector 一个都没留下）。
 var ErrNoRoute = errors.New("engine: no usable route")
-
-// PrepareTimeout 是准备一个候选（连远端节点、握手、远端开会话）的上限。
-const PrepareTimeout = 10 * time.Second
 
 // Candidate 是交给 Selector 排序的一个候选。
 type Candidate struct {
-	Profile  string            `json:"profile"`
-	Node     string            `json:"node,omitempty"` // 第一跳的机器；空 = 本机
-	Security contract.Security `json:"security"`       // 按第一跳算的安全等级（准备后可能更低，见 Route）
+	Profile string `json:"profile"`
 	CandidateStats
 }
 
@@ -49,13 +36,13 @@ type CandidateStats struct {
 	Latency  time.Duration `json:"latency"`
 	Samples  int           `json:"samples"`
 	LastUsed time.Time     `json:"last_used,omitzero"`
-	// Failures 是连续失败次数（准备失败，或会话没出一帧就出错），成功一次清零。
+	// Failures 是连续失败次数（会话没出一帧就出错），成功一次清零。
 	Failures int       `json:"failures,omitempty"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
 }
 
-// Selector 决定候选的先后。拿到的候选都已满足安全等级；返回的顺序就是尝试的顺序，
-// 可以丢掉不想试的（全丢掉则开会话失败）。必须快、不阻塞：它在开会话的路径上同步调用。
+// Selector 决定候选的先后。返回的第一个就是这次用的；可以丢掉不想用的（全丢掉则开会话失败）。
+// 必须快、不阻塞：它在开会话的路径上同步调用。
 type Selector interface {
 	Order(route string, cands []Candidate) []Candidate
 }
@@ -161,153 +148,39 @@ func (r *routeStats) fail(profile string, at time.Time) {
 	s.LastUsed = at
 }
 
-// hopSecurity：第一跳的安全等级。node 为空是本机；在「我的机器」名单里是自己的；否则是别人的。
-func (ps *profileSet) hopSecurity(node string) contract.Security {
-	switch {
-	case node == "":
-		return contract.SecurityDirect
-	case slices.Contains(ps.mine, node):
-		return contract.SecurityOwn
-	default:
-		return contract.SecurityOther
-	}
-}
-
-// routeOf 算出一个（准备好的）模型的路线。prepared 报的安全等级是相对远端节点说的
-// （远端直连厂商就是 direct），整条路线取两段里较弱的那个。
-func (ps *profileSet) routeOf(m contract.Model, p contract.Prepared) contract.Route {
-	var first string
-	if s := specOf(m); s != nil {
-		first = s.Node
-	}
-	r := contract.Route{Node: first, Security: ps.hopSecurity(first)}
-	if p != nil {
-		pr := p.Route()
-		if pr.Node != "" {
-			r.Node = pr.Node
-		}
-		if pr.Security != contract.SecurityUnknown {
-			r.Security = min(r.Security, pr.Security)
-		}
-	}
-	return r
-}
-
-// pick 为一次会话选定模型：普通 profile 直接用（能准备就先准备）；路线 profile 按安全等级过滤、
-// 交给 Selector 排序，依次尝试。返回实际用的 profile 名（路线时是候选名）。ps 是调用方取好的那一份 profile。
-func (t *Tenant) pick(ctx context.Context, ps *profileSet, name string, o OpenOptions) (used string, bm boundModel, p contract.Prepared, prepDur time.Duration, err error) {
+// pick 为一次会话选定模型：普通 profile 直接用；路线 profile 交给 Selector 排序，用排第一的。
+// 返回实际用的 profile 名（路线时是候选名）。ps 是调用方取好的那一份 profile。
+func (t *Tenant) pick(ps *profileSet, name string) (used string, bm boundModel, err error) {
 	rc, isRoute := ps.routes[name]
 	if !isRoute {
 		bm, ok := ps.models[name]
 		if !ok {
-			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q", ErrUnknownProfile, name)
+			return "", boundModel{}, fmt.Errorf("%w: %q", ErrUnknownProfile, name)
 		}
-		if s := specOf(bm.model); s != nil && o.Lent && s.Node != "" {
-			return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q goes through machine %s; calls from other machines only use this machine's own models", ErrNoRoute, name, s.Node)
-		}
-		p, d, err := t.prepare(ctx, name, bm, o)
-		return name, bm, p, d, err
+		return name, bm, nil
 	}
-	var cands []Candidate
+	cands := make([]Candidate, 0, len(rc.Candidates))
 	for _, c := range rc.Candidates {
-		var node string
-		if s := specOf(ps.models[c].model); s != nil {
-			node = s.Node
-		}
-		sec := ps.hopSecurity(node)
-		if sec < rc.MinSecurity {
-			continue
-		}
-		if o.Lent && node != "" {
-			// 替别的机器调只用本机自己的模型（自己的密钥、免费模型），不再转给别的机器：
-			// 路由只由发起的那台选；转出去等于替它选路、把它的内容交给它没允许过的机器，还会兜圈子。
-			continue
-		}
-		cands = append(cands, Candidate{Profile: c, Node: node, Security: sec, CandidateStats: t.stats.get(c)})
+		cands = append(cands, Candidate{Profile: c, CandidateStats: t.stats.get(c)})
 	}
-	if len(cands) == 0 {
-		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: no candidate meets security %s (calls from other machines only use this machine's own models)", ErrNoRoute, name, rc.MinSecurity)
-	}
-	var errs []error
 	for _, c := range t.e.selector.Order(name, cands) {
-		bm := ps.models[c.Profile]
 		if !slices.Contains(rc.Candidates, c.Profile) {
 			continue // Selector 不能塞进路线以外的 profile
 		}
-		p, d, err := t.prepare(ctx, c.Profile, bm, o)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", c.Profile, err))
-			continue
-		}
-		if r := ps.routeOf(bm.model, p); r.Security < rc.MinSecurity {
-			// 远端自己又经别人的节点转了一手（现在的节点替人调不再转，防的是老版本或别的实现），整条路线不够安全。
-			if p != nil {
-				p.Close()
-			}
-			errs = append(errs, fmt.Errorf("%w: %s: route security %s is below %s", ErrNoRoute, c.Profile, r.Security, rc.MinSecurity))
-			continue
-		}
-		return c.Profile, bm, p, d, nil
+		return c.Profile, ps.models[c.Profile], nil
 	}
-	if len(errs) == 0 {
-		return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: selector returned no candidate", ErrNoRoute, name)
-	}
-	// 只有一个候选时把它的错误原样交出去（网关按它选状态码）；多个时合在一起。
-	if len(errs) == 1 {
-		return "", boundModel{}, nil, 0, errs[0]
-	}
-	return "", boundModel{}, nil, 0, fmt.Errorf("%w: %q: %w", ErrNoRoute, name, errors.Join(errs...))
-}
-
-func (t *Tenant) prepare(ctx context.Context, name string, bm boundModel, o OpenOptions) (contract.Prepared, time.Duration, error) {
-	pr, ok := bm.model.(contract.Preparer)
-	if !ok {
-		return nil, 0, nil
-	}
-	start := time.Now()
-	pctx, cancel := context.WithTimeout(ctx, PrepareTimeout)
-	defer cancel()
-	p, err := pr.Prepare(pctx, contract.PrepareOptions{Mode: o.Mode, Params: o.Params, Thread: o.Thread})
-	if err != nil {
-		t.stats.fail(name, time.Now())
-		return nil, 0, err
-	}
-	return p, time.Since(start), nil
+	return "", boundModel{}, fmt.Errorf("%w: %q: selector returned no candidate", ErrNoRoute, name)
 }
 
 // RouteInfo 是路线 profile 对外展示的样子（App 据此显示有哪些路可走）。
 type RouteInfo struct {
-	MinSecurity contract.Security `json:"min_security,omitempty"`
-	Candidates  []Candidate       `json:"candidates"`
+	Candidates []Candidate `json:"candidates"`
 }
 
-func (t *Tenant) routeInfo(ps *profileSet, rc RouteConfig) *RouteInfo {
-	ri := &RouteInfo{MinSecurity: rc.MinSecurity}
+func (t *Tenant) routeInfo(rc RouteConfig) *RouteInfo {
+	ri := &RouteInfo{}
 	for _, c := range rc.Candidates {
-		var node string
-		if s := specOf(ps.models[c].model); s != nil {
-			node = s.Node
-		}
-		ri.Candidates = append(ri.Candidates, Candidate{Profile: c, Node: node, Security: ps.hopSecurity(node), CandidateStats: t.stats.get(c)})
+		ri.Candidates = append(ri.Candidates, Candidate{Profile: c, CandidateStats: t.stats.get(c)})
 	}
 	return ri
-}
-
-// lendable：别的机器来调时能用的部分。普通 profile 要不经别的机器；路线只留本机候选，一个都没有就不能借。
-func (ps *profileSet) lendable(name string) (bool, []string) {
-	if bm, ok := ps.models[name]; ok {
-		s := specOf(bm.model)
-		return s == nil || s.Node == "", nil
-	}
-	rc, ok := ps.routes[name]
-	if !ok {
-		return false, nil
-	}
-	var local []string
-	for _, c := range rc.Candidates {
-		if s := specOf(ps.models[c].model); s == nil || s.Node == "" {
-			local = append(local, c)
-		}
-	}
-	return len(local) > 0, local
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/stream"
 )
 
@@ -23,7 +22,7 @@ type AcceptOptions struct {
 	Now func() time.Time
 }
 
-// Caller 是验证通过的调用方。
+// Caller 是验证通过的对方机器。
 type Caller struct {
 	// ID 是调用方机器身份的文本形式（和 stream.Identity.ID 一样）。
 	ID    string
@@ -31,7 +30,7 @@ type Caller struct {
 	Grant *stream.Grant
 }
 
-// ServerConn 是服务端这一侧握手通过的一条调用。
+// ServerConn 是服务端这一侧握手通过的一条连接。
 type ServerConn struct {
 	conn   stream.Conn
 	req    Request
@@ -39,7 +38,6 @@ type ServerConn struct {
 	addr   stream.Addr
 	id     *stream.Identity
 	trans  []byte // 服务端要签的握手内容
-	buf    []byte
 }
 
 // Accept 在 conn 上做握手：发挑战、收 hello、验凭证和身份。失败时已把原因发给对方并关闭 conn。
@@ -89,22 +87,11 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if len(h.Nonce) < 16 || len(h.Nonce) > 64 {
 		return nil, fmt.Errorf("%w：随机数长度不对", ErrBadRequest)
 	}
-	req := Request{Op: h.Op, Profile: h.Profile, Params: h.Params, Thread: h.Thread, Target: h.Target}
-	need := stream.RightCall
+	req := Request{Op: h.Op, Params: h.Params, Target: h.Target}
+	var need stream.Rights
 	switch h.Op {
-	case OpCall:
-		m, ok := contract.ParseMode(h.Mode)
-		if !ok {
-			return nil, fmt.Errorf("%w：未知形态 %q", ErrBadRequest, h.Mode)
-		}
-		req.Mode = m
-	case OpDescribe:
-	case OpList:
-		if h.Profile != "" {
-			return nil, fmt.Errorf("%w：list 不带 profile", ErrBadRequest)
-		}
 	case OpTalk:
-		need = stream.RightPublish
+		need = stream.RightTalk
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
@@ -114,9 +101,6 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		}
 	default:
 		return nil, fmt.Errorf("%w：未知操作 %q", ErrBadRequest, h.Op)
-	}
-	if need == stream.RightCall && h.Op != OpList && h.Profile == "" {
-		return nil, fmt.Errorf("%w：没写 profile", ErrBadRequest)
 	}
 
 	addr := stream.NodeAddr(o.Identity.PublicKey())
@@ -136,9 +120,6 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	}
 	if grant.Holder != nil && !grant.Holder.Equal(pub) {
 		return nil, fmt.Errorf("%w：凭证绑定的是另一台机器", stream.ErrHolder)
-	}
-	if need == stream.RightCall && h.Op != OpList && !grant.AllowsScope(h.Profile) {
-		return nil, fmt.Errorf("%w：凭证不允许调 %q", stream.ErrForbidden, h.Profile)
 	}
 	return &ServerConn{
 		conn: conn, req: req, addr: addr, id: o.Identity,
@@ -160,50 +141,10 @@ func (s *ServerConn) Welcome(ctx context.Context, w Welcome) error {
 	return sendJSON(ctx, s.conn, msgWelcome, w)
 }
 
-// Reject 拒绝请求（握手已过、但开会话失败时用），然后关闭连接。
+// Reject 拒绝请求（握手已过、但接不下来时用），然后关闭连接。
 func (s *ServerConn) Reject(err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	_ = sendJSON(ctx, s.conn, msgError, toWire(err))
-	cancel()
-	s.conn.Close()
-}
-
-// Recv 读调用方的下一条输入。输入结束时 end 为 true。
-func (s *ServerConn) Recv(ctx context.Context) (f contract.Frame, end bool, err error) {
-	for {
-		msg, err := s.conn.Recv(ctx)
-		if err != nil {
-			return contract.Frame{}, false, err
-		}
-		if len(msg) == 0 {
-			continue
-		}
-		switch msg[0] {
-		case msgFrame:
-			f, err := stream.DecodeFrame(msg[1:])
-			if err != nil {
-				return contract.Frame{}, false, fmt.Errorf("%w：%v", ErrBadRequest, err)
-			}
-			return f, false, nil
-		case msgEnd:
-			return contract.Frame{}, true, nil
-		default:
-			return contract.Frame{}, false, fmt.Errorf("%w：调用方发来未知消息 %d", ErrBadRequest, msg[0])
-		}
-	}
-}
-
-// Send 回一帧输出。不可并发调用。
-func (s *ServerConn) Send(ctx context.Context, f contract.Frame) error {
-	var err error
-	s.buf, err = sendFrame(ctx, s.conn, s.buf, f)
-	return err
-}
-
-// Done 告诉调用方调用结束（附错误和累计用量），然后关闭连接。
-func (s *ServerConn) Done(err error, usage *contract.Usage) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = sendJSON(ctx, s.conn, msgDone, doneMsg{Error: toWire(err), Usage: usage})
 	cancel()
 	s.conn.Close()
 }

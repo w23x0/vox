@@ -38,7 +38,7 @@ func TestReplaceKeepsOpenSessions(t *testing.T) {
 		"m":   echoProfile("new/m"),
 		"new": echoProfile("new/y"),
 		"r":   {Route: &RouteConfig{Candidates: []string{"new"}}},
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -92,7 +92,7 @@ func TestReplaceRejectsBadConfig(t *testing.T) {
 		{"m": {Driver: "echo", Config: json.RawMessage(`{"delay_ms":-1}`)}},
 	}
 	for i, p := range bad {
-		if err := ten.Replace(p, nil); err == nil {
+		if err := ten.Replace(p); err == nil {
 			t.Errorf("case %d: want error", i)
 		}
 	}
@@ -100,27 +100,8 @@ func TestReplaceRejectsBadConfig(t *testing.T) {
 		t.Errorf("after rejected replace: %+v %v", info, err)
 	}
 	ten.Close()
-	if err := ten.Replace(map[string]Profile{"m": echoProfile("new/m")}, nil); err == nil {
+	if err := ten.Replace(map[string]Profile{"m": echoProfile("new/m")}); err == nil {
 		t.Error("replace on closed tenant should fail")
-	}
-}
-
-// 「我的机器」名单也随 Replace 换。
-func TestReplaceMyMachines(t *testing.T) {
-	e := New(nil)
-	profiles := map[string]Profile{
-		"via-home": hopProfile(`{"node":"home"}`),
-		"own":      {Route: &RouteConfig{Candidates: []string{"via-home"}, MinSecurity: contract.SecurityOwn}},
-	}
-	ten, _ := e.AddTenant(TenantConfig{ID: "t", Profiles: profiles})
-	if _, err := runOnce(t, ten, "own"); !errors.Is(err, ErrNoRoute) {
-		t.Fatalf("home not mine yet: err = %v", err)
-	}
-	if err := ten.Replace(profiles, []string{"home"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runOnce(t, ten, "own"); err != nil {
-		t.Fatalf("home is mine now: %v", err)
 	}
 }
 
@@ -144,13 +125,12 @@ func TestReplaceConcurrent(t *testing.T) {
 					_, _ = runOnce(t, ten, "m")
 				} else {
 					_ = ten.Profiles()
-					_ = ten.Lendable()
 				}
 			}
 		}()
 	}
 	for i := range 50 {
-		if err := ten.Replace(map[string]Profile{"m": echoProfile(fmt.Sprintf("v/%d", i+1))}, nil); err != nil {
+		if err := ten.Replace(map[string]Profile{"m": echoProfile(fmt.Sprintf("v/%d", i+1))}); err != nil {
 			t.Fatal(err)
 		}
 	}

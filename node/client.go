@@ -4,14 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"io"
-	"sync"
 
-	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/stream"
 )
 
-// DialOptions 是调用方的配置。
+// DialOptions 是发起连接一方的配置。
 type DialOptions struct {
 	// Identity 是调用方机器的身份，用来签挑战。
 	Identity *stream.Identity
@@ -19,17 +16,11 @@ type DialOptions struct {
 	Token string
 }
 
-// ClientCall 是调用方这一侧握手成功的一次调用。
+// ClientCall 是发起方这一侧握手成功的一条连接。
 type ClientCall struct {
 	Welcome Welcome
 
-	conn  stream.Conn
-	sendM sync.Mutex
-	buf   []byte
-
-	done   bool
-	result error
-	usage  *contract.Usage
+	conn stream.Conn
 }
 
 // Open 在 conn 上握手，发起 req。对方拒绝时返回的错误能 errors.Is 到 stream / contract / 本包的错误值，
@@ -78,11 +69,8 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 	binding := bindingOf(conn)
 	h := helloMsg{
 		V: ProtoVersion, Op: req.Op, Token: o.Token, Pub: o.Identity.PublicKey(),
-		Proof:   stream.HolderProof(o.Identity, addr, transcript(roleCaller, challenge, nonce, binding)),
-		Profile: req.Profile, Params: req.Params, Thread: req.Thread, Nonce: nonce, Target: req.Target,
-	}
-	if req.Op == OpCall {
-		h.Mode = req.Mode.String()
+		Proof:  stream.HolderProof(o.Identity, addr, transcript(roleCaller, challenge, nonce, binding)),
+		Params: req.Params, Nonce: nonce, Target: req.Target,
 	}
 	if err := sendJSON(hctx, conn, msgHello, h); err != nil {
 		return nil, err
@@ -118,84 +106,5 @@ func remoteErr(body []byte) error {
 	return fromWire(&w)
 }
 
-// Send 送一帧输入。可以和 Recv 并发，但 Send 之间不可并发。
-func (c *ClientCall) Send(ctx context.Context, f contract.Frame) error {
-	c.sendM.Lock()
-	defer c.sendM.Unlock()
-	var err error
-	c.buf, err = sendFrame(ctx, c.conn, c.buf, f)
-	return err
-}
-
-// End 声明输入结束。
-func (c *ClientCall) End(ctx context.Context) error {
-	c.sendM.Lock()
-	defer c.sendM.Unlock()
-	return c.conn.Send(ctx, []byte{msgEnd})
-}
-
-// Recv 读下一帧输出。调用结束时返回 io.EOF，结果见 Result。不可并发调用。
-func (c *ClientCall) Recv(ctx context.Context) (contract.Frame, error) {
-	if c.done {
-		return contract.Frame{}, io.EOF
-	}
-	for {
-		msg, err := c.conn.Recv(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				// 对端没发 done 就断了。
-				c.done, c.result = true, fmt.Errorf("%w：%v", ErrClosed, err)
-				return contract.Frame{}, io.EOF
-			}
-			return contract.Frame{}, err
-		}
-		if len(msg) == 0 {
-			continue
-		}
-		switch msg[0] {
-		case msgFrame:
-			return stream.DecodeFrame(msg[1:])
-		case msgDone:
-			var d doneMsg
-			if err := decodeJSON(msg[1:], &d); err != nil {
-				c.done, c.result = true, err
-			} else {
-				c.done, c.result, c.usage = true, fromWire(d.Error), d.Usage
-			}
-			c.conn.Close()
-			return contract.Frame{}, io.EOF
-		case msgError:
-			c.done, c.result = true, remoteErr(msg[1:])
-			c.conn.Close()
-			return contract.Frame{}, io.EOF
-		default:
-			return contract.Frame{}, fmt.Errorf("%w：节点发来未知消息 %d", ErrBadRequest, msg[0])
-		}
-	}
-}
-
-// Result 返回调用结束的原因和对方报的累计用量；Recv 返回 io.EOF 之后才有意义。
-func (c *ClientCall) Result() (*contract.Usage, error) { return c.usage, c.result }
-
-// Close 断开（对方随之取消会话）。
+// Close 断开。
 func (c *ClientCall) Close() error { return c.conn.Close() }
-
-// Describe 问节点某个 profile 的能力声明（不开会话）。
-func Describe(ctx context.Context, conn stream.Conn, o DialOptions, profile string) (Welcome, error) {
-	c, err := Open(ctx, conn, o, Request{Op: OpDescribe, Profile: profile})
-	if err != nil {
-		return Welcome{}, err
-	}
-	c.Close()
-	return c.Welcome, nil
-}
-
-// List 问对方：这张凭证能调哪些 profile（不开会话）。对方是不认 list 的旧版本时回 ErrBadRequest。
-func List(ctx context.Context, conn stream.Conn, o DialOptions) ([]Profile, error) {
-	c, err := Open(ctx, conn, o, Request{Op: OpList})
-	if err != nil {
-		return nil, err
-	}
-	c.Close()
-	return c.Welcome.Profiles, nil
-}

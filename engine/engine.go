@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,9 +33,9 @@ type Profile struct {
 	Driver string          `json:"driver,omitempty"`
 	Config json.RawMessage `json:"config,omitempty"`
 	Route  *RouteConfig    `json:"route,omitempty"`
-	// Hidden：不出现在 Profiles() 列表里（也就不出现在 /v1/models、App 的模型列表、借给别的机器的列表里），
-	// 只给路线当候选。同一个模型在本机和别的机器上各有一份时，对外只露路线这一个名字，
-	// 调用方不用、也不该自己挑在哪台机器上调。按名字直接调仍然可以。
+	// Hidden：不出现在 Profiles() 列表里（也就不出现在 /v1/models、App 的模型列表里），
+	// 只给路线当候选。同一个模型挂在多个渠道下时，对外只露路线这一个名字，
+	// 调用方不用、也不该自己挑走哪个渠道。按名字直接调仍然可以。
 	Hidden bool `json:"hidden,omitempty"`
 }
 
@@ -45,8 +44,6 @@ type TenantConfig struct {
 	ID          string             `json:"id"`
 	Profiles    map[string]Profile `json:"profiles"`
 	MaxSessions int                `json:"max_sessions,omitempty"` // 0 = 不限
-	// MyMachines 是「我自己的机器」（机器 ID）。经这些机器调模型算 own，经别的机器算 other。
-	MyMachines []string `json:"my_machines,omitempty"`
 }
 
 // Engine 是内核实例。一个进程里可以有多个（测试、嵌入时很方便），彼此完全隔离。
@@ -124,7 +121,7 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 	if cfg.ID == "" {
 		return nil, errors.New("engine: tenant id is empty")
 	}
-	ps, err := openProfiles(cfg.Profiles, cfg.MyMachines)
+	ps, err := openProfiles(cfg.Profiles)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +145,7 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 }
 
 // openProfiles 用各 driver 打开全部 profile 并校验路线，得到一份新的 profileSet。
-func openProfiles(profiles map[string]Profile, myMachines []string) (*profileSet, error) {
+func openProfiles(profiles map[string]Profile) (*profileSet, error) {
 	models := make(map[string]boundModel, len(profiles))
 	routes := map[string]RouteConfig{}
 	for name, p := range profiles {
@@ -178,21 +175,21 @@ func openProfiles(profiles map[string]Profile, myMachines []string) (*profileSet
 		}
 		for _, c := range rc.Candidates {
 			if _, ok := models[c]; !ok {
-				// 路线不能嵌套路线：嵌套后安全等级和延迟统计都说不清是哪一段的。
+				// 路线不能嵌套路线：嵌套后延迟统计说不清是哪一段的。
 				return nil, fmt.Errorf("engine: route %q: candidate %q is not a driver profile", name, c)
 			}
 		}
 	}
-	return &profileSet{models: models, routes: routes, mine: slices.Clone(myMachines)}, nil
+	return &profileSet{models: models, routes: routes}, nil
 }
 
-// Replace 整体替换租户的 profile（模型和路线）与「我的机器」名单，不用关掉重建租户。
+// Replace 整体替换租户的 profile（模型和路线），不用关掉重建租户。
 //
 // 新配置先全部打开、校验，任何一个出错就整体不换（返回错误，旧配置照常可用）。
 // 换上之后：已经开着的会话继续用它打开时选定的模型，直到结束；之后 Open 的会话用新配置。
 // 选路的延迟统计按 profile 名保留，同名候选沿用原来的样本。
-func (t *Tenant) Replace(profiles map[string]Profile, myMachines []string) error {
-	ps, err := openProfiles(profiles, myMachines)
+func (t *Tenant) Replace(profiles map[string]Profile) error {
+	ps, err := openProfiles(profiles)
 	if err != nil {
 		return err
 	}
@@ -239,7 +236,6 @@ type boundModel struct {
 type profileSet struct {
 	models map[string]boundModel
 	routes map[string]RouteConfig
-	mine   []string // 「我的机器」，见 TenantConfig.MyMachines
 }
 
 // Tenant 是一个租户：自己的 profile 集合、会话表和会话上限。
@@ -284,7 +280,7 @@ func (t *Tenant) profileInfos(ps *profileSet) []ProfileInfo {
 		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
 	}
 	for n, rc := range ps.routes {
-		pi := ProfileInfo{Name: n, Route: t.routeInfo(ps, rc)}
+		pi := ProfileInfo{Name: n, Route: t.routeInfo(rc)}
 		for _, c := range rc.Candidates {
 			if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
 				break
@@ -296,35 +292,6 @@ func (t *Tenant) profileInfos(ps *profileSet) []ProfileInfo {
 	return out
 }
 
-// Lendable 是给别的机器看的列表：替别的机器调只用本机自己的模型（见 pick），
-// 所以只列不经别的机器就能调的；路线只报本机候选，Spec 也取自本机候选。
-// 本机候选都是直连厂商，路线安全等级是 direct。
-func (t *Tenant) Lendable() []ProfileInfo {
-	ps := t.profiles()
-	var out []ProfileInfo
-	for _, pi := range t.profileInfos(ps) {
-		ok, local := ps.lendable(pi.Name)
-		if !ok {
-			continue
-		}
-		if pi.Route != nil {
-			ri := &RouteInfo{MinSecurity: pi.Route.MinSecurity}
-			pi.Spec = nil
-			for _, c := range pi.Route.Candidates {
-				if slices.Contains(local, c.Profile) {
-					ri.Candidates = append(ri.Candidates, c)
-					if pi.Spec == nil {
-						pi.Spec = specOf(ps.models[c.Profile].model)
-					}
-				}
-			}
-			pi.Route = ri
-		}
-		out = append(out, pi)
-	}
-	return out
-}
-
 // Profile 按名字查一个 profile 的摘要（隐藏的也查得到）。
 func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
 	ps := t.profiles()
@@ -332,7 +299,7 @@ func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
 		return ProfileInfo{Name: name, Driver: m.driver, Spec: specOf(m.model)}, true
 	}
 	if rc, ok := ps.routes[name]; ok {
-		pi := ProfileInfo{Name: name, Route: t.routeInfo(ps, rc)}
+		pi := ProfileInfo{Name: name, Route: t.routeInfo(rc)}
 		for _, c := range rc.Candidates {
 			if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
 				break
@@ -377,9 +344,6 @@ func (t *Tenant) tokenIssuer(profile string) (contract.TokenIssuer, string, erro
 			return nil, "", fmt.Errorf("%w: %q is a route; tokens are issued by a single driver profile", contract.ErrNoToken, profile)
 		}
 		return nil, "", fmt.Errorf("%w: %q", ErrUnknownProfile, profile)
-	}
-	if s := specOf(bm.model); s != nil && s.Node != "" {
-		return nil, "", fmt.Errorf("%w: %q is called on machine %s, its key is not here", contract.ErrNoToken, profile, s.Node)
 	}
 	ti, ok := bm.model.(contract.TokenIssuer)
 	if !ok {

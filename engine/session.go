@@ -30,9 +30,6 @@ type OpenOptions struct {
 	Thread string
 	// Caller 原样记进 SessionInfo.Caller。
 	Caller string
-	// Lent：这次是替别的机器调（节点入口填）。只用本机自己的模型，不再经任何机器转：
-	// 路由只由发起的那台选，见 Tenant.Lendable。
-	Lent bool
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。
@@ -43,8 +40,7 @@ type Session struct {
 	info   SessionInfo
 	model  contract.Model
 	spec   *contract.Spec
-	prep   contract.Prepared // 准备好的模型（远端节点的会话等）；会话结束时关闭
-	stat   string            // 记延迟统计用的 profile 名（路线时是候选）
+	stat   string // 记延迟统计用的 profile 名（路线时是候选）
 	param  json.RawMessage
 	thread string
 
@@ -102,9 +98,8 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
 	}
 
-	// 选路、准备在会话登记之前：准备可能要连远端，失败了直接换候选或报错，
-	// 不让一个半成品会话出现在会话表和钩子里。
-	used, bm, prep, _, err := t.pick(ctx, ps, o.Profile, o)
+	// 选路在会话登记之前：选不出来直接报错，不让一个半成品会话出现在会话表和钩子里。
+	used, bm, err := t.pick(ps, o.Profile)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +107,7 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	if used != o.Profile {
 		via = used
 	}
-	return t.newSession(ctx, ps, o, bm, prep, used, via)
+	return t.newSession(ctx, o, bm, used, via)
 }
 
 // AdHocModel 是不在 profile 表里、由调用方临时交来的模型（比如拿别的机器给的短期令牌打开的模型、
@@ -125,7 +120,6 @@ type AdHocModel struct {
 }
 
 // OpenModel 用一个临时模型开会话，其余和 Open 一样（o.Profile 被忽略，Name 代替它）。
-// 模型能准备（contract.Preparer）就先准备，准备的时间不算进延迟。
 func (t *Tenant) OpenModel(ctx context.Context, m AdHocModel, o OpenOptions) (*Session, error) {
 	if m.Model == nil {
 		return nil, errors.New("engine: OpenModel without a model")
@@ -141,30 +135,13 @@ func (t *Tenant) OpenModel(ctx context.Context, m AdHocModel, o OpenOptions) (*S
 	}
 	o.Profile = m.Name
 	bm := boundModel{driver: m.Driver, model: m.Model}
-	var prep contract.Prepared
-	if pr, ok := m.Model.(contract.Preparer); ok {
-		pctx, cancel := context.WithTimeout(ctx, PrepareTimeout)
-		p, err := pr.Prepare(pctx, contract.PrepareOptions{Mode: o.Mode, Params: o.Params})
-		cancel()
-		if err != nil {
-			return nil, err
-		}
-		prep = p
-	}
 	// used 为空：临时模型不进按 profile 名的选路统计（名字不是 profile，记了也没人查）。
-	return t.newSession(ctx, t.profiles(), o, bm, prep, "", "")
+	return t.newSession(ctx, o, bm, "", "")
 }
 
-// newSession 用选定（并已准备好）的模型建会话、登记进租户。used 是选路统计用的 profile 名，空 = 不记。
-func (t *Tenant) newSession(ctx context.Context, ps *profileSet, o OpenOptions, bm boundModel, prep contract.Prepared, used, via string) (*Session, error) {
+// newSession 用选定的模型建会话、登记进租户。used 是选路统计用的 profile 名，空 = 不记。
+func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, used, via string) (*Session, error) {
 	model, spec := bm.model, specOf(bm.model)
-	if prep != nil {
-		model = prep
-		if ps := specOf(prep); ps != nil {
-			spec = ps
-		}
-	}
-	route := ps.routeOf(bm.model, prep)
 	var upstream string
 	if spec != nil {
 		upstream = spec.Upstream
@@ -183,14 +160,13 @@ func (t *Tenant) newSession(ctx context.Context, ps *profileSet, o OpenOptions, 
 		t:      t,
 		model:  model,
 		spec:   spec,
-		prep:   prep,
 		stat:   used,
 		param:  o.Params,
 		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
 			Mode: o.Mode, Upstream: upstream, Started: time.Now(),
-			Caller: o.Caller, Via: via, Node: route.Node, Security: route.Security,
+			Caller: o.Caller, Via: via, Security: contract.SecurityDirect,
 		},
 		ctx: sctx,
 		cancel: func() {
@@ -208,13 +184,11 @@ func (t *Tenant) newSession(ctx context.Context, ps *profileSet, o OpenOptions, 
 	if err := t.ctx.Err(); err != nil { // 租户/引擎已关停，不再接新会话
 		t.mu.Unlock()
 		s.cancel()
-		s.closePrep()
 		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
 	}
 	if t.max > 0 && len(t.sessions) >= t.max {
 		t.mu.Unlock()
 		s.cancel()
-		s.closePrep()
 		return nil, ErrTooManySessions
 	}
 	t.sessions[s.info.ID] = s
@@ -244,12 +218,6 @@ func (s *Session) Spec() (spec contract.Spec, ok bool) {
 		return *s.spec, true
 	}
 	return contract.Spec{}, false
-}
-
-func (s *Session) closePrep() {
-	if s.prep != nil {
-		s.prep.Close()
-	}
 }
 
 // Context 返回会话 ctx（会话结束后被取消）。
@@ -381,7 +349,6 @@ func (s *Session) finish(err error) {
 		s.t.mu.Lock()
 		delete(s.t.sessions, s.info.ID)
 		s.t.mu.Unlock()
-		s.closePrep()
 		s.record(err)
 
 		s.err = err
@@ -425,7 +392,7 @@ func (s *Session) record(err error) {
 			s.t.stats.fail(s.stat, now)
 		}
 	}
-	if s.info.Node == "" && s.info.Upstream != "" {
+	if s.info.Upstream != "" {
 		switch ready := time.Duration(s.ready.Load()); {
 		case ready > 0:
 			s.t.upstreams.sample(s.info.Upstream, ready, now)

@@ -1,4 +1,7 @@
-// Package nodeentry 是桌面 App 的节点入口：让主人明确允许的机器凭机器凭证连进来，借本机的模型。
+// Package nodeentry 是桌面 App 的节点入口：让主人明确允许的机器凭机器凭证连进来。
+//
+// 旧的「放进来的机器可以调本机模型」已经删了；入口和放行名单留着，给以后的熟人配对用（对方说话、本机看字，
+// 节点协议的 talk）。目前 App 还没往 nodegw.Server.Talk 上接东西，所以连进来的请求都会被拒绝。
 //
 // 为什么单独开一个端口、而不是把本机接口（127.0.0.1:8080）改听所有地址：本机接口靠本机令牌鉴权，
 // 那把令牌是给本机插件用的，不该暴露到网络上。节点入口只挂 /v1/node 一个路径，鉴权全在节点协议里
@@ -45,7 +48,7 @@ type Machine struct {
 	ID    string    `json:"id"` // 对方的机器身份（stream.Identity.ID()）
 	Name  string    `json:"name"`
 	Added time.Time `json:"added"`
-	// Token 是签给它的调用凭证。绑定了这台机器，别人拿到也用不了，所以和名单存在一起。
+	// Token 是签给它的 talk 凭证（允许它把话推过来）。绑定了这台机器，别人拿到也用不了，所以和名单存在一起。
 	Token   string    `json:"token,omitempty"`
 	Expires time.Time `json:"expires,omitzero"`
 }
@@ -345,7 +348,7 @@ func CheckID(id string) error {
 	return nil
 }
 
-// issue 签一张只有 holder 那台机器能用的调用凭证（本机所有模型，不限 profile）。
+// issue 签一张只有 holder 那台机器能用的 talk 凭证（允许它把话推过来，不给任何别的权限）。
 func (h *Host) issue(holder string) (string, time.Time, error) {
 	pub, err := stream.ParseID(holder)
 	if err != nil {
@@ -353,7 +356,7 @@ func (h *Host) issue(holder string) (string, time.Time, error) {
 	}
 	exp := time.Now().Add(h.o.TTL).Truncate(time.Second)
 	tok, err := stream.Issue(h.o.Identity, stream.NodeAddr(h.o.Identity.PublicKey()), stream.Caveats{
-		Rights: stream.RightCall, Holder: pub, NotAfter: exp,
+		Rights: stream.RightTalk, Holder: pub, NotAfter: exp,
 	})
 	if err != nil {
 		return "", time.Time{}, err

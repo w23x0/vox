@@ -3,7 +3,7 @@ package main
 // App 自己开内核接口：和 cmd/vox 同一套入口（gateway/entry）、同一个本机令牌，外部程序（Vencord 插件、dictate 这类）
 // 连 App 就能用 App 里配好的模型，不用另起一个 vox 进程、也不用再填一遍密钥。默认开着、只听 127.0.0.1。
 //
-// 别的机器借用本机的模型走另一个入口：节点入口（app/nodeentry），单独的端口、默认关，
+// 别的机器连本机走另一个入口：节点入口（app/nodeentry），单独的端口、默认关，
 // 只放行名单里的机器，且对方要出示本机签给它的凭证。本机令牌不会因此暴露到网络上。
 
 import (
@@ -50,7 +50,7 @@ type APIStatus struct {
 	TokenFile string           `json:"tokenFile"`
 	Error     string           `json:"error,omitempty"` // 开不起来的原因（端口被占等）
 	MachineID string           `json:"machineId"`       // 本机的机器身份，给别的机器加名单用
-	Node      nodeentry.Status `json:"node"`            // 节点入口：别的机器连进来借本机的模型
+	Node      nodeentry.Status `json:"node"`            // 节点入口：放行名单里的机器连进来
 }
 
 type apiState struct {
@@ -147,7 +147,7 @@ func (s *VoxService) currentTenant() (*engine.Tenant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tenant == nil || len(s.tenant.Profiles()) == 0 {
-		return nil, errors.New("主人还没在 App 里填任何厂商的密钥，也没借别的电脑的模型")
+		return nil, errors.New("主人还没在 App 里填任何厂商的密钥")
 	}
 	return s.tenant, nil
 }
@@ -323,7 +323,7 @@ func (s *VoxService) nodeCall(f func(*nodeentry.Host) (nodeentry.Status, error))
 	return s.APIStatus(), err
 }
 
-// SetNodeOpen 打开或关闭节点入口（别的机器连进来借本机模型的入口）。关闭时进行中的会话一并断开。
+// SetNodeOpen 打开或关闭节点入口。关闭时进行中的会话一并断开。
 func (s *VoxService) SetNodeOpen(on bool) (APIStatus, error) {
 	return s.nodeCall(func(h *nodeentry.Host) (nodeentry.Status, error) { return h.SetOpen(on) })
 }
@@ -365,12 +365,8 @@ func (s *VoxService) CopyMachineToken(id string) error {
 	return nil
 }
 
-// machineName 给面板显示路线用：先看「经别的电脑」里给它起的名字（调模型的机器多半是借来的那台），
-// 再看「让别的电脑借用」的名单；都没有返回空（面板显示身份前几位）。
+// machineName 给面板显示路线用：把机器身份换成放行名单里起的名字；名单里没有返回空（面板显示身份前几位）。
 func (s *VoxService) machineName(id string) string {
-	if n := s.borrowedName(id); n != "" {
-		return n
-	}
 	if s.api.node == nil {
 		return ""
 	}

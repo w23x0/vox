@@ -29,9 +29,9 @@ func talkPair(t *testing.T, rights stream.Rights) (viewer, speaker *stream.Ident
 	return viewer, speaker, tok.String()
 }
 
-// talk：说话人凭看字的人签的 publish 凭证连进来，之后双方对等地收发控制消息、帧、结束。
+// talk：说话人凭看字的人签的 talk 凭证连进来，之后双方对等地收发控制消息、帧、结束。
 func TestTalk(t *testing.T) {
-	viewer, speaker, token := talkPair(t, stream.RightPublish)
+	viewer, speaker, token := talkPair(t, stream.RightTalk)
 	a, b := stream.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -94,9 +94,9 @@ func TestTalk(t *testing.T) {
 	}
 }
 
-// 只有「调模型」权限的凭证不能用来 talk：互相允许推话是单独给的。
-func TestTalkNeedsPublish(t *testing.T) {
-	viewer, speaker, token := talkPair(t, stream.RightCall)
+// 只有牵线权限的凭证不能用来 talk：互相允许推话是单独给的。
+func TestTalkNeedsTalkRight(t *testing.T) {
+	viewer, speaker, token := talkPair(t, stream.RightSignal)
 	a, b := stream.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

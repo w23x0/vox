@@ -23,9 +23,9 @@
 //
 // WebRTC 音频需要 cgo + libopus 构建（CGO_ENABLED=0 或 -tags noopus 的构建里只有 DataChannel 可用）。
 //
-// 节点互通（别的 Vox 节点调本机的模型、本机经别的节点调模型），见 docs/dev/：
+// 熟人互通（一个人说话、另一个人看字），见 docs/dev/：
 //
-//	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的凭证就能调 -tenant 租户的 profile
+//	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的 talk 凭证的熟人可以连进来（见下面的 -peer-*）
 //	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
@@ -67,7 +67,6 @@ import (
 	_ "github.com/w23x0/Vox/drivers/dashscope"
 	_ "github.com/w23x0/Vox/drivers/echo"
 	_ "github.com/w23x0/Vox/drivers/gemini" // 仅对照文档 / SDK，未真测
-	_ "github.com/w23x0/Vox/drivers/node"
 	_ "github.com/w23x0/Vox/drivers/openai" // 仅对照文档 / SDK，未真测
 )
 
@@ -109,9 +108,9 @@ func main() {
 	})
 	flag.StringVar(&o.identity, "identity", "", "机器身份文件；缺省 $XDG_CONFIG_HOME/vox/identity")
 	flag.StringVar(&o.revocations, "revocations", "", "撤销名单文件（vox token revoke 写的）；缺省和身份文件同目录的 revoked")
-	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：别的 Vox 节点凭本机签的凭证调 -tenant 租户的 profile")
+	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：熟人凭本机签的 talk 凭证连进来（-peer-* 决定怎么处理）；用 -tenant 租户的模型")
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
-	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等别人点对点连进来；需要 -node")
+	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等熟人点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
 	flag.StringVar(&o.peerLang, "peer-lang", "", "熟人说话给本机看字时译成的语种（target_language）；空 = 模型默认")
 	flag.BoolVar(&o.peerToken, "peer-token", false, "允许说话的人把语音交给本机、用他签的短期令牌替他调（他出钱）")
@@ -129,7 +128,7 @@ func main() {
 func run(log *slog.Logger, o options) error {
 	addr, cfgPath, defTenant, tokenFile, origins, iceURLs := o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs
 	if o.register != "" && !o.node {
-		return errors.New("-register 需要同时开 -node（挂上常开节点是为了让别人调本机）")
+		return errors.New("-register 需要同时开 -node（挂上常开节点是为了让熟人连进本机）")
 	}
 	if tokenFile == "" {
 		p, err := gateway.DefaultTokenPath()
@@ -332,7 +331,7 @@ func usageJSON(u contract.Usage) string {
 
 // SessionEnd 是记账的接入点：每次调用结束（含出错、取消）都恰好一次，带累计用量和费用。
 func (h logHooks) SessionEnd(s engine.SessionInfo, st engine.Stats, err error) {
-	attrs := []any{"tenant", s.Tenant, "session", s.ID, "profile", s.Profile, "via", s.Via, "node", s.Node, "security", s.Security,
+	attrs := []any{"tenant", s.Tenant, "session", s.ID, "profile", s.Profile, "via", s.Via,
 		"caller", s.Caller, "upstream", s.Upstream, "mode", s.Mode,
 		"dur", st.Duration, "in", st.FramesIn, "out", st.FramesOut, "in_dropped", st.InDropped, "err", err}
 	if st.UsageReported {
