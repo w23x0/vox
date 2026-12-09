@@ -68,6 +68,7 @@ func TestGuard(t *testing.T) {
 		{"x-api-key", "POST", "/v1/messages", map[string]string{"X-Api-Key": tok}, http.StatusTeapot},
 		{"wrong x-api-key", "POST", "/v1/messages", map[string]string{"X-Api-Key": "nope"}, http.StatusUnauthorized},
 		{"query token on ws", "GET", "/v1/ws?token=" + tok, nil, http.StatusTeapot},
+		{"query token on plugin", "GET", "/v1/plugin/captions?token=" + tok, nil, http.StatusTeapot},
 		{"query token elsewhere", "GET", "/v1/models?token=" + tok, nil, http.StatusUnauthorized},
 		{"subprotocol token on realtime", "GET", "/v1/realtime", map[string]string{"Sec-WebSocket-Protocol": "realtime, " + RealtimeKeyProtocol + tok}, http.StatusTeapot},
 		{"wrong subprotocol token", "GET", "/v1/realtime", map[string]string{"Sec-WebSocket-Protocol": "realtime, " + RealtimeKeyProtocol + "nope"}, http.StatusUnauthorized},
@@ -104,5 +105,33 @@ func TestGuard(t *testing.T) {
 	w = do("OPTIONS", "/v1/messages", map[string]string{"Origin": "https://evil.example", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": sdk})
 	if w.Code != http.StatusForbidden || w.Header().Get("Access-Control-Allow-Headers") != "" {
 		t.Errorf("foreign SDK preflight: status %d, Allow-Headers %q", w.Code, w.Header().Get("Access-Control-Allow-Headers"))
+	}
+}
+
+// 本机网关自己发的页面（本机字幕页）：Origin = http://<Host>，且 Host 是字面回环地址才放行；令牌照样要。
+func TestGuardLoopbackSameOrigin(t *testing.T) {
+	const tok = "secret-token"
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	h := Guard(ok, GuardConfig{Token: tok, Origins: DefaultOrigins})
+	cases := []struct {
+		host, origin string
+		want         int
+	}{
+		{"127.0.0.1:8080", "http://127.0.0.1:8080", http.StatusTeapot},
+		{"localhost:8080", "http://localhost:8080", http.StatusTeapot},
+		{"[::1]:8080", "http://[::1]:8080", http.StatusTeapot},
+		{"127.0.0.1:8080", "http://127.0.0.1:9999", http.StatusForbidden},       // 别的本机端口上的网页
+		{"evil.example:8080", "http://evil.example:8080", http.StatusForbidden}, // DNS 重绑定
+		{"127.0.0.1:8080", "https://127.0.0.1:8080", http.StatusForbidden},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("GET", "/v1/plugin/captions?token="+tok, nil)
+		r.Host = c.host
+		r.Header.Set("Origin", c.origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want {
+			t.Errorf("host %s origin %s: status %d, want %d", c.host, c.origin, w.Code, c.want)
+		}
 	}
 }

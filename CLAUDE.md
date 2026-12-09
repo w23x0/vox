@@ -19,7 +19,8 @@ Vox v2 是用 Go 写的模型调用内核（本机与中继部署共用同一颗
 | `catalog` | 模型目录与价格快照 |
 | `media` | Opus（cgo 调 libopus）、纯 Go 重采样 |
 | `cmd/vox` | 内核命令行；`cmd/voxprobe` 调试客户端 |
-| `app` | 桌面 App（独立 `go.mod`），`app/frontend/src/caption` 为与 Wails 解耦的字幕显示引擎 |
+| `app` | 桌面 App（独立 `go.mod`），`app/frontend/src/caption` 为与 Wails 解耦的字幕显示引擎；`captionbus`（外壳里唯一一份字幕）、`pluginapi`（本机插件接口）、`pluginhost`（独立插件的安装与启停） |
+| `plugins/*` | 随 App 附带的独立插件（`vrchat`），`plugins/build.sh` 编进 App 旁边的 `plugins/` |
 
 ## 构建与测试
 

@@ -232,8 +232,9 @@ function ZoneView({ z, s, built, now, look, height }: { z: Zone; s: Style; built
   const panel = look.panel;
   const align = (z.h || "center") as "left" | "center" | "right";
   const tColor = (sd: SideRef, u: Utt) => z.tints?.[u.stream] ?? ((sd.role === "source" ? oStyle.color : tStyle.color) as string);
+  // 句首标签：样式里给这一路写了标签就用它；否则有说话人名字时标名字；外壳以外的来源（插件推来的路）标路名。
   const label = (u: Utt) => {
-    const l = z.labels?.[u.stream];
+    const l = z.labels?.[u.stream] ?? (u.speaker ? `${u.speaker}：` : SHELL_STREAMS.includes(u.stream) ? "" : `${u.stream}：`);
     return l ? <span style={{ color: z.tints?.[u.stream] ?? s.accent, fontWeight: 700 }}>{l}</span> : undefined;
   };
 
@@ -376,6 +377,9 @@ function ZoneView({ z, s, built, now, look, height }: { z: Zone; s: Style; built
     </div>
   );
 }
+
+// 外壳自己的两路（流水线「听懂别人」「让别人听懂我」），不默认加来源标签。
+const SHELL_STREAMS = ["listen", "speak"];
 
 export default function CaptionScreen({ style, rec, now, height }: { style: Style; rec: Recording; now: number; height: number }) {
   const zones = style.zones ?? [];

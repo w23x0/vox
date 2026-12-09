@@ -144,7 +144,8 @@ func (s *VoxService) applyOverlay(cfg OverlayConfig) (OverlayConfig, error) {
 		cfg.Enabled = false
 	}
 	s.ov.cfg = cfg
-	s.app.Event.Emit(eventOverlay, cfg) // 样式变化实时推给悬浮窗页面；主窗口的设置页也靠它跟上热键的切换
+	s.app.Event.Emit(eventOverlay, cfg) // 主窗口的设置页靠它跟上热键的切换
+	s.setDisplay(cfg)                   // 样式和「我说的也显示」经字幕总线推给悬浮窗、本机字幕页和插件
 
 	if s.ov.win == nil {
 		if !cfg.Enabled {

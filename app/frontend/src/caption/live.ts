@@ -15,6 +15,7 @@ export type CaptionInput = {
   ref?: string; // 译文所对应原文的 ID
   text: string; // 到目前为止的完整文本
   final: boolean;
+  speaker?: string; // 说话人名字（可选）
 };
 
 const KEEP = 60; // 时间线最多保留最近多少句
@@ -50,7 +51,7 @@ export function useLiveCaptions(style: Style | null) {
     (c: CaptionInput) => {
       const t = performance.now() - t0.current;
       last.current = t;
-      tl.current.push({ t, stream: c.stream, id: c.id, role: c.role, ref: c.ref, text: c.text, final: c.final });
+      tl.current.push({ t, stream: c.stream, id: c.id, role: c.role, ref: c.ref, text: c.text, final: c.final, speaker: c.speaker });
       setRec(tl.current.recording());
       run();
     },

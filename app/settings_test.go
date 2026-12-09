@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/w23x0/Vox/app/captionstyle"
 	"github.com/w23x0/Vox/app/pipeline"
-	"github.com/w23x0/Vox/app/vrchat"
 )
 
 // 测试都把配置目录指到临时目录，不碰 ~/.config/vox。
@@ -40,8 +40,9 @@ func TestMigrateLegacy(t *testing.T) {
 	if !st.Overlay.Enabled || !st.Overlay.IncludeSpeak || !reflect.DeepEqual(st.Overlay.Style, captionstyle.Default()) {
 		t.Errorf("overlay = %+v（没存过样式时应取默认样式）", st.Overlay)
 	}
-	if !st.VRChat.Enabled || st.VRChat.Host != vrchat.DefaultHost || st.VRChat.Port != 9001 || !st.VRChat.Listen {
-		t.Errorf("vrchat = %+v", st.VRChat)
+	// VRChat 拆成插件后，旧的 VRChat 设置搬进插件设置（开关也保留）。
+	if v := st.Plugins["vrchat"]; st.VRChat != nil || !v.Enabled || v.Values["host"] != "127.0.0.1" || v.Values["port"] != float64(9001) || v.Values["listen"] != true || v.Values["speak"] != true {
+		t.Errorf("vrchat = %+v / %+v", st.VRChat, v)
 	}
 	if !st.Hotkeys {
 		t.Error("hotkeys 应迁移过来")
@@ -146,5 +147,32 @@ func TestLoadSettingsMigratesModel(t *testing.T) {
 	}
 	if st.Listen.Model != "openai/gpt-realtime-translate" || st.Speak.Model != "ollama/my-live" {
 		t.Fatalf("listen %q speak %q", st.Listen.Model, st.Speak.Model)
+	}
+}
+
+// VRChat 还在外壳里时 app-settings.json 里存的 vrchat：读的时候搬进插件设置并写回，老字段从文件里消失。
+func TestVRChatSettingsMovedToPlugin(t *testing.T) {
+	path := tempConfig(t)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	os.WriteFile(path, []byte(`{"vrchat":{"enabled":false,"host":"10.0.0.2","port":9002,"speak":true,"listen":false},"hotkeys":true}`), 0o600)
+	st, fresh, err := loadSettingsFile(path)
+	if err != nil || fresh || !st.Hotkeys {
+		t.Fatalf("%+v %v %v", st, fresh, err)
+	}
+	v := st.Plugins["vrchat"]
+	if v.Enabled || v.Values["host"] != "10.0.0.2" || v.Values["port"] != float64(9002) {
+		t.Fatalf("plugin settings %+v", v)
+	}
+	b, _ := os.ReadFile(path)
+	var raw map[string]any
+	json.Unmarshal(b, &raw)
+	if _, ok := raw["vrchat"]; ok {
+		t.Fatalf("legacy vrchat field still in file: %s", b)
+	}
+	// 已经有插件设置时不覆盖。
+	os.WriteFile(path, []byte(`{"vrchat":{"enabled":true},"plugins":{"vrchat":{"enabled":false,"values":{"port":9100}}}}`), 0o600)
+	st, _, _ = loadSettingsFile(path)
+	if v := st.Plugins["vrchat"]; v.Enabled || v.Values["port"] != float64(9100) {
+		t.Fatalf("existing plugin settings overwritten: %+v", v)
 	}
 }

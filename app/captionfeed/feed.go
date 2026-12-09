@@ -1,6 +1,6 @@
 // Package captionfeed 定义字幕快照的标准化格式，并把它带时间戳录成 jsonl。
 //
-// 这是 Vox 各显示出口共用的字幕输入：悬浮窗、OBS 字幕页、VRChat、外部插件读的都是它，
+// 这是 Vox 各显示出口共用的字幕输入：悬浮窗、本机字幕页（OBS 浏览器源）、插件（VRChat 等）读的都是它，
 // 观看平台回放的录制文件也是它。怎么配对原文译文、怎么动画，全由出口自己决定，格式里不带任何显示信息。
 //
 // 一条快照（Snapshot）＝某一路（stream）某一句话（id）的原文或译文（role）到目前为止的完整文本。
@@ -37,6 +37,9 @@ type Snapshot struct {
 	Ref    string `json:"ref,omitempty"` // 仅译文：对应原文句子的 ID；后续快照可能不再带，接收方按 ID 记住
 	Text   string `json:"text"`          // 到目前为止的完整文本
 	Final  bool   `json:"final"`         // 这一侧这句话不会再变
+	// Speaker 是说话人的名字（可选）：插件推来的多人字幕（比如语音频道里谁在说）带上它，显示出口拿来做标签。
+	// v1 里后加的可选字段，不认识的读方忽略即可。
+	Speaker string `json:"speaker,omitempty"`
 }
 
 // Header 是录制文件的第一行。

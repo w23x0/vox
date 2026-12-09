@@ -6,7 +6,8 @@ import type { Pace } from "../../bindings/github.com/w23x0/Vox/app/captionstyle/
 // 计算只用到 t ≤ now 的快照，所以同一份数据实时喂进来和事后回放，画面完全一样。
 // 这里把每一侧文字的每次修订、每个字第一次出现的时刻都预先算好。
 
-export type Snapshot = { t: number; stream: string; id: string; role: string; ref?: string; text: string; final: boolean };
+// speaker：说话人名字（可选，插件推来的多人字幕带它），显示时做句首标签。
+export type Snapshot = { t: number; stream: string; id: string; role: string; ref?: string; text: string; final: boolean; speaker?: string };
 export type AudioTrack = { file: string; stream?: string; kind: string };
 export type Header = {
   vox: string;
@@ -27,7 +28,7 @@ export type Rev = {
   prev?: string; // 发生改写时，上一次的文字
 };
 export type Side = { revs: Rev[]; finalT: number }; // finalT = Infinity 表示录制结束前没定稿
-export type Utt = { key: string; stream: string; src: Side; tgt: Side; first: number };
+export type Utt = { key: string; stream: string; speaker?: string; src: Side; tgt: Side; first: number };
 export type Recording = { header: Header; utts: Utt[]; streams: string[]; end: number; snapshots: number };
 
 const commonPrefix = (a: string, b: string) => {
@@ -69,6 +70,7 @@ export class Timeline {
         for (const [k, v] of this.alias) if (`${old.stream}:${v}` === old.key) this.alias.delete(k);
       }
     }
+    if (s.speaker) u.speaker = s.speaker;
     const side = s.role === "source" ? u.src : u.tgt;
     const prev = side.revs[side.revs.length - 1];
     if (prev?.final) return;

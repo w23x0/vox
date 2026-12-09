@@ -1,5 +1,5 @@
 # wails3 内置了 Task 运行器：`wails3 build` 执行这里的 build，`wails3 task run` 执行 run。
-# 比模板精简得多——只保留 Linux 桌面构建需要的三步：生成绑定 → 构建前端 → 编译 Go。
+# 比模板精简得多——只保留 Linux 桌面构建需要的几步：生成绑定 → 构建前端 → 编译 Go（加上附带的插件）。
 version: '3'
 
 vars:
@@ -20,9 +20,14 @@ tasks:
       - npm install --no-audit --no-fund
       - npm run build
 
+  plugins:
+    desc: 编译随 App 附带的插件到 bin/plugins/（App 在自己旁边的 plugins/ 里找）
+    cmds:
+      - ../plugins/build.sh bin
+
   build:
-    desc: 编译桌面 App 到 bin/vox-app
-    deps: [frontend]
+    desc: 编译桌面 App 到 bin/vox-app（连同附带的插件）
+    deps: [frontend, plugins]
     cmds:
       - go build -tags {{.TAGS}},production -trimpath -ldflags="-w -s" -o bin/vox-app .
 

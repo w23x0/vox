@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Events } from "@wailsio/runtime";
 import { ArrowLeft, RefreshCw, Settings as SettingsIcon, VolumeX } from "lucide-react";
 import { VoxService } from "../bindings/github.com/w23x0/Vox/app";
-import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport } from "../bindings/github.com/w23x0/Vox/app";
+import type { AppSettings, AudioStatus, HotkeyStatus, OverlayConfig, OverlaySupport, PluginLinks } from "../bindings/github.com/w23x0/Vox/app";
 import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
-import type { Caption, Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+import type { Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
+import type { Snapshot } from "../bindings/github.com/w23x0/Vox/app/captionfeed/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
-import type { Config as VRChatConfig } from "../bindings/github.com/w23x0/Vox/app/vrchat/models";
 import * as AppEvents from "../bindings/events";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,10 +15,10 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Choice } from "@/components/choice";
 import OverlaySettings from "./OverlaySettings";
-import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
 import ModelSettings from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
+import PluginSettings from "./PluginSettings";
 import { Switch } from "@/components/ui/switch";
 import { autoPick, canSource, canTarget, makeNames, modelLabel, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
 
@@ -29,7 +29,7 @@ type Board = { order: string[]; rows: Record<string, Row>; alias: Record<string,
 const emptyBoard = (): Board => ({ order: [], rows: {}, alias: {} });
 const MAX_ROWS = 80;
 
-function applyCaption(b: Board, c: Caption): Board {
+function applyCaption(b: Board, c: Snapshot): Board {
   const rowId = c.role === "source" ? c.id : c.ref || b.alias[c.id] || c.id;
   const rows = { ...b.rows };
   let order = b.order;
@@ -88,8 +88,8 @@ export default function App() {
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
   const overlay = useOverlay();
-  const vrchat = useVRChat(settings?.vrchat);
   const hotkeys = useHotkeys();
+  const links = usePluginLinks();
 
   useEffect(() => {
     VoxService.LoadSettings(legacySettings())
@@ -104,9 +104,12 @@ export default function App() {
     const offAudio = Events.On(AppEvents.Audio, (ev) => setAudio(ev.data));
     VoxService.AudioStatus().then(setAudio);
     const offStatus = Events.On(AppEvents.Status, (ev) => setStatus((s) => ({ ...s, [ev.data.kind]: ev.data })));
-    const offCaption = Events.On(AppEvents.Caption, (ev) =>
-      setBoards((b) => ({ ...b, [ev.data.kind]: applyCaption(b[ev.data.kind], ev.data) })),
-    );
+    // 字幕总线上的快照：主窗口只显示两条流水线自己的路（插件推来的字幕在悬浮窗和本机字幕页里显示）。
+    const offCaption = Events.On(AppEvents.Caption, (ev) => {
+      const c = ev.data;
+      if (c.stream !== Kind.Listen && c.stream !== Kind.Speak) return;
+      setBoards((b) => ({ ...b, [c.stream]: applyCaption(b[c.stream], c) }));
+    });
     return () => {
       offAudio();
       offStatus();
@@ -189,7 +192,7 @@ export default function App() {
               <>
                 <Output
                   label="字幕"
-                  hint="译文显示在下面，也送给悬浮字幕"
+                  hint="译文显示在下面，也送给悬浮字幕和接着的插件"
                   checked={listen.captions}
                   disabled={isActive(status[Kind.Listen])}
                   onChange={(captions) => updateListen({ captions })}
@@ -209,6 +212,7 @@ export default function App() {
                   onChange={(v) => overlay.cfg && overlay.change({ ...overlay.cfg, enabled: v })}
                   onSettings={() => setView("overlay")}
                 />
+                <PluginOutputs links={links} kind={Kind.Listen} onSettings={() => setView("plugins")} />
               </>
             }
           />
@@ -237,7 +241,7 @@ export default function App() {
               <>
                 <Output
                   label="字幕"
-                  hint="译文显示在下面，也送给 VRChat 聊天框和悬浮字幕"
+                  hint="译文显示在下面，也送给悬浮字幕和接着的插件"
                   checked={speak.captions}
                   disabled={isActive(status[Kind.Speak])}
                   onChange={(captions) => updateSpeak({ captions })}
@@ -250,18 +254,6 @@ export default function App() {
                   onChange={(audio) => updateSpeak({ audio })}
                 />
                 <Output
-                  label="VRChat 聊天框"
-                  hint={
-                    vrchat.error ||
-                    (vrchat.cfg?.enabled && !vrchat.cfg.speak ? "设置里没勾「我说的话的译文」，不会发" : "译文显示在你头顶的聊天框里")
-                  }
-                  warn={!!vrchat.error}
-                  checked={!!vrchat.cfg?.enabled}
-                  disabled={!vrchat.cfg}
-                  onChange={(v) => vrchat.cfg && vrchat.change({ ...vrchat.cfg, enabled: v })}
-                  onSettings={() => setView("vrchat")}
-                />
-                <Output
                   label="悬浮字幕"
                   hint={overlayOn ? "我说的也显示在悬浮字幕里" : "先在左边打开悬浮字幕"}
                   checked={!!overlay.cfg?.includeSpeak && overlayOn}
@@ -269,6 +261,7 @@ export default function App() {
                   onChange={(v) => overlay.cfg && overlay.change({ ...overlay.cfg, includeSpeak: v })}
                   onSettings={() => setView("overlay")}
                 />
+                <PluginOutputs links={links} kind={Kind.Speak} onSettings={() => setView("plugins")} />
               </>
             }
           />
@@ -280,7 +273,7 @@ export default function App() {
             <TabsTrigger value="models">模型</TabsTrigger>
             <NavGroup>送到哪里</NavGroup>
             <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
-            <TabsTrigger value="vrchat">VRChat 聊天框</TabsTrigger>
+            <TabsTrigger value="plugins">插件</TabsTrigger>
             <NavGroup>其它</NavGroup>
             <TabsTrigger value="hotkeys">热键</TabsTrigger>
             <TabsTrigger value="api">接口</TabsTrigger>
@@ -291,8 +284,8 @@ export default function App() {
           <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
             <OverlaySettings {...overlay} />
           </TabsContent>
-          <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
-            <VRChatSettings {...vrchat} />
+          <TabsContent value="plugins" className="min-h-0 overflow-y-auto">
+            <PluginSettings />
           </TabsContent>
           <TabsContent value="hotkeys" className="min-h-0 overflow-y-auto">
             <HotkeySettings {...hotkeys} />
@@ -307,7 +300,7 @@ export default function App() {
 }
 
 // 设置里的各节。顺序按用的先后：先配模型，再定字送到哪里，热键和接口最后。
-type Section = "models" | "overlay" | "vrchat" | "hotkeys" | "api";
+type Section = "models" | "overlay" | "plugins" | "hotkeys" | "api";
 type View = "main" | Section;
 
 function NavGroup({ children }: { children: ReactNode }) {
@@ -342,6 +335,29 @@ function Output(p: {
         </Button>
       )}
     </div>
+  );
+}
+
+// 接到流水线上的插件：订阅了字幕的插件（经本机接口），跟着 pluginLinks 事件更新。
+function usePluginLinks() {
+  const [links, setLinks] = useState<PluginLinks>({ outputs: [], inputs: [] });
+  useEffect(() => {
+    const off = Events.On(AppEvents.PluginLinks, (ev) => setLinks(ev.data));
+    VoxService.PluginLinks().then(setLinks);
+    return off;
+  }, []);
+  return links;
+}
+
+// PluginOutputs 列出订阅了这一路字幕的插件：插件自己连上来、自己决定收哪几路，这里只显示，开关在插件那边（或「插件」设置里启停）。
+function PluginOutputs({ links, kind, onSettings }: { links: PluginLinks; kind: Kind; onSettings: () => void }) {
+  const mine = (links.outputs ?? []).filter((o) => !o.streams?.length || o.streams.includes(kind));
+  return (
+    <>
+      {mine.map((o) => (
+        <Output key={o.name} label={`插件：${o.name}`} hint="插件已连上，正在收这一路的字幕" onSettings={onSettings} />
+      ))}
+    </>
   );
 }
 
@@ -400,39 +416,6 @@ function useHotkeys() {
     VoxService.ConfigureHotkeys().catch((e) => setError(errMsg(e)));
   };
   return { status, busy, error, enable, disable, configure };
-}
-
-// VRChat 聊天框输出：设置由后端存、启动时后端自己应用。主窗口加载时把保存的设置再应用一次，拿到实际生效的设置
-// 和连不上的原因（同一份设置重复应用没有副作用）；之后每改一项交给后端应用并保存。
-function useVRChat(saved: VRChatConfig | undefined) {
-  const [cfg, setCfg] = useState<VRChatConfig | null>(null);
-  const [error, setError] = useState("");
-
-  const push = useCallback(
-    (next: VRChatConfig) =>
-      VoxService.SetVRChatSettings(next)
-        .then(setCfg)
-        .catch((e) => {
-          setCfg({ ...next, enabled: false });
-          setError(errMsg(e));
-        }),
-    [],
-  );
-
-  const loaded = useRef(false);
-  useEffect(() => {
-    if (saved && !loaded.current) {
-      loaded.current = true;
-      push(saved);
-    }
-  }, [saved]);
-
-  const change = (next: VRChatConfig) => {
-    setError("");
-    setCfg(next);
-    push(next);
-  };
-  return { cfg, error, change };
 }
 
 // 音频服务不可用时的常驻提示。后台一直在重连，连上后提示自动消失、列表自动刷新。

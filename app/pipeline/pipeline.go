@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
@@ -41,7 +42,7 @@ type Config struct {
 	// Model 是用哪个模型（Models 里的 Name），空 = 按语种自动选（见 Pick）。
 	Model string `json:"model"`
 	// 输出开关，每项独立，至少开一项。
-	// Captions：出字幕（主窗口、悬浮字幕、VRChat 等都从这里拿）。
+	// Captions：出字幕（发进外壳的字幕总线，主窗口、悬浮字幕、本机字幕页、插件都从那里拿）。
 	// Audio：出译音。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器。
 	Captions bool `json:"captions"`
 	Audio    bool `json:"audio"`
@@ -117,6 +118,20 @@ type Callbacks struct {
 	Caption func(Caption)
 	// MachineName 把机器身份换成名单里起的名字，用来显示是哪台机器调的模型；可为 nil。
 	MachineName func(id string) string
+	// PluginInput 打开一个插件当声音输入（Config.Program / Mic 以 PluginInputPrefix 开头时用，name 是前缀后面的部分）；
+	// 要 rate Hz 的 16 位单声道 PCM，交给 onData（不能阻塞）。nil = 不支持插件输入。
+	PluginInput func(name string, rate int, onData func([]byte)) (Source, error)
+}
+
+// PluginInputPrefix：输入 ID 以它开头表示声音来自插件（见 app/pluginapi）。
+const PluginInputPrefix = "plugin:"
+
+// Source 是流水线的声音来源：程序 / 麦克风的采集（audio.Capture），或插件输入。
+// Health 返回 nil = 正常；中断时由来源自己恢复，流水线只显示「恢复中」、等太久就放弃。
+type Source interface {
+	Health() error
+	OnHealth(func())
+	Close()
 }
 
 // Pipeline 是一条运行中的流水线。
@@ -127,7 +142,7 @@ type Pipeline struct {
 	model Model
 	route *Route // 当前会话的路线，只在 run 的 goroutine 里读写；每次（重）连后按内核的会话信息更新
 
-	capture *audio.Capture
+	capture Source
 	player  *audio.Player // 关掉译音时为 nil
 	frames  chan []byte   // 采集回调 → 主循环，20ms 左右一片 PCM
 	inRate  int
@@ -193,11 +208,19 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 		default:
 		}
 	}
-	switch cfg.Kind {
-	case Listen:
-		p.capture, err = sys.CaptureProgram(cfg.Program, p.inRate, onData)
-	case Speak:
-		p.capture, err = sys.CaptureDevice(cfg.Mic, p.inRate, onData)
+	input := cfg.Program
+	if cfg.Kind == Speak {
+		input = cfg.Mic
+	}
+	switch name, plugin := strings.CutPrefix(input, PluginInputPrefix); {
+	case plugin && cb.PluginInput == nil:
+		err = errors.New("这里不支持插件输入")
+	case plugin:
+		p.capture, err = cb.PluginInput(name, p.inRate, onData)
+	case cfg.Kind == Listen:
+		p.capture, err = capture(sys.CaptureProgram(cfg.Program, p.inRate, onData))
+	case cfg.Kind == Speak:
+		p.capture, err = capture(sys.CaptureDevice(cfg.Mic, p.inRate, onData))
 	default:
 		err = fmt.Errorf("pipeline: unknown kind %q", cfg.Kind)
 	}
@@ -217,6 +240,14 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 	p.cancel = cancel
 	go p.run(ctx, profile)
 	return p, nil
+}
+
+// capture 把 *audio.Capture 换成 Source；出错时返回 nil 接口（而不是装着 nil 指针的接口）。
+func capture(c *audio.Capture, err error) (Source, error) {
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // specOf 取模型的能力声明：输入总要 PCM16；audio（开着译音）时输出也要 PCM16。
