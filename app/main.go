@@ -30,7 +30,7 @@ func main() {
 	overlay := flag.Bool("overlay", false, "本次运行强制打开悬浮字幕（不改保存的设置）")
 	styleFile := flag.String("caption-style", "", "本次运行使用这份字幕样式 JSON（captionstyle.Style 格式，缺的字段取默认值；不改保存的设置）")
 	record := flag.String("record", "", "开发用：把本次运行的字幕快照带时间戳录到这个 jsonl 文件（格式见 app/captionfeed，观看平台回放用）")
-	replay := flag.String("replay", "", "开发用：启动后按录制里的时间把这个 jsonl 的字幕快照当成流水线输出推出去（悬浮窗、VRChat 都会收到），不需要音频和模型")
+	replay := flag.String("replay", "", "开发用：启动后按录制里的时间把这个 jsonl 的字幕快照当成流水线输出推出去（发进字幕总线：悬浮窗、本机字幕页、插件都会收到），不需要音频和模型")
 	ovStats := flag.Bool("overlay-stats", false, "开发用：悬浮窗每 5 秒把帧率、帧间隔、脚本耗时写进日志")
 	replayLoop := flag.Bool("replay-loop", false, "开发用：-replay 放完后从头再放")
 	flag.Parse()
@@ -112,7 +112,7 @@ func main() {
 		mainWin.Focus() // 没有激活令牌：Wayland 上抢焦点可能被合成器拒绝，窗口照样会出来
 	})
 
-	// 设置由后端存（settings.go）：应用启动后按设置打开悬浮字幕、VRChat 聊天框，重新绑定全局热键，不等主窗口。
+	// 设置由后端存（settings.go）：应用启动后按设置打开悬浮字幕、重新绑定全局热键、拉起启用了的插件，不等主窗口。
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		go svc.applySettings()
 	})

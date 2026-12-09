@@ -1,4 +1,4 @@
-package vrchat
+package chatbox
 
 import (
 	"bufio"
@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/w23x0/Vox/app/captionfeed"
 	"github.com/w23x0/Vox/contract"
 )
 
@@ -377,7 +376,7 @@ func TestReplayRecording(t *testing.T) {
 	if testing.Short() {
 		t.Skip("replays a recording in real time (sped up)")
 	}
-	snaps := loadRecording(t, "../recordings/samples/game-night.jsonl")
+	snaps := loadRecording(t, "../../../app/recordings/samples/game-night.jsonl")
 	cases := []replayCase{
 		{"speak only (default)", []string{"speak"}, 8},
 		// 两路都发 + 加速 16 倍：句子来得比间隔快得多，必须靠合并和排队。
@@ -388,7 +387,18 @@ func TestReplayRecording(t *testing.T) {
 	}
 }
 
-func loadRecording(t *testing.T, path string) []captionfeed.Snapshot {
+// snapshot 是录制文件里的一条字幕快照（captionfeed v1 格式，只取用得到的字段）。
+type snapshot struct {
+	T      int64  `json:"t"`
+	Stream string `json:"stream"`
+	ID     string `json:"id"`
+	Role   string `json:"role"`
+	Ref    string `json:"ref"`
+	Text   string `json:"text"`
+	Final  bool   `json:"final"`
+}
+
+func loadRecording(t *testing.T, path string) []snapshot {
 	f, err := os.Open(path)
 	if err != nil {
 		t.Skipf("recording not available: %v", err)
@@ -397,9 +407,9 @@ func loadRecording(t *testing.T, path string) []captionfeed.Snapshot {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	sc.Scan() // Header
-	var out []captionfeed.Snapshot
+	var out []snapshot
 	for sc.Scan() {
-		var s captionfeed.Snapshot
+		var s snapshot
 		if err := json.Unmarshal(sc.Bytes(), &s); err != nil {
 			t.Fatal(err)
 		}
@@ -408,7 +418,7 @@ func loadRecording(t *testing.T, path string) []captionfeed.Snapshot {
 	return out
 }
 
-func replay(t *testing.T, snaps []captionfeed.Snapshot, c replayCase) {
+func replay(t *testing.T, snaps []snapshot, c replayCase) {
 	r := listen(t)
 	// 节奏按加速比缩小，和真实时间轴下的 DefaultTiming 等价。
 	scale := func(d time.Duration) time.Duration { return time.Duration(float64(d) / c.speedup) }

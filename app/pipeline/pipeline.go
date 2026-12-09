@@ -42,7 +42,7 @@ type Config struct {
 	// Model 是用哪个模型（Models 里的 Name），空 = 按语种自动选（见 Pick）。
 	Model string `json:"model"`
 	// 输出开关，每项独立，至少开一项。
-	// Captions：出字幕（主窗口、悬浮字幕、VRChat 等都从这里拿）。
+	// Captions：出字幕（发进外壳的字幕总线，主窗口、悬浮字幕、本机字幕页、插件都从那里拿）。
 	// Audio：出译音。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器。
 	Captions bool `json:"captions"`
 	Audio    bool `json:"audio"`

@@ -7,16 +7,16 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/w23x0/Vox/app/captionstyle"
 	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
-	"github.com/w23x0/Vox/app/vrchat"
 )
 
 // App 的界面和功能设置由后端存，前端通过绑定读写。存在 $XDG_CONFIG_HOME/vox/app-settings.json（权限 0600），
-// 和接口设置（app-api.json）放在一起。启动时后端自己读出来并应用（悬浮字幕、VRChat 聊天框、全局热键），
+// 和接口设置（app-api.json）放在一起。启动时后端自己读出来并应用（悬浮字幕、全局热键、启用了的插件），
 // 不等主窗口：关掉主窗口后这些照常工作，热键也直接在后端开始 / 停止翻译。
 //
 // 以前设置存在主窗口的 localStorage（键 vox.settings）。没有设置文件时，主窗口第一次加载会把它交给
@@ -28,7 +28,8 @@ type AppSettings struct {
 	Listen  pipeline.Config `json:"listen"`
 	Speak   pipeline.Config `json:"speak"`
 	Overlay OverlayConfig   `json:"overlay"`
-	VRChat  vrchat.Config   `json:"vrchat"`
+	// VRChat 只用来读老设置：VRChat 拆成插件之前存在这里，读到就搬进 Plugins["vrchat"]（见 fix），不再写回。
+	VRChat *LegacyVRChat `json:"vrchat,omitempty"`
 	// Hotkeys：用户启用过全局热键。启动时自动重新绑定（桌面记得按键，一般不再弹框）。
 	Hotkeys bool `json:"hotkeys"`
 	// Plugins 是各个独立插件启用没有、填的设置（按插件 id，见 plugins.go）。
@@ -40,8 +41,32 @@ func defaultSettings() AppSettings {
 		Listen:  pipeline.Config{Kind: pipeline.Listen, Source: "auto", Target: "zh", Captions: true, Audio: true},
 		Speak:   pipeline.Config{Kind: pipeline.Speak, Source: "auto", Target: "en", Captions: true, Audio: true},
 		Overlay: OverlayConfig{Style: captionstyle.Default()},
-		VRChat:  vrchat.DefaultConfig(),
 	}
+}
+
+// LegacyVRChat 是 VRChat 还写在外壳里时的设置。
+type LegacyVRChat struct {
+	Enabled bool   `json:"enabled"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Speak   bool   `json:"speak"`
+	Listen  bool   `json:"listen"`
+}
+
+// vrchatPluginID 是随 App 附带的 VRChat 插件（plugins/vrchat）的 id，设置项见它的 plugin.json。
+const vrchatPluginID = "vrchat"
+
+// plugin 把老设置换成 VRChat 插件的设置（开关原样保留）。
+func (l LegacyVRChat) plugin() PluginSettings {
+	host := strings.TrimSpace(l.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := l.Port
+	if port == 0 {
+		port = 9000
+	}
+	return PluginSettings{Enabled: l.Enabled, Values: map[string]any{"host": host, "port": float64(port), "speak": l.Speak, "listen": l.Listen}}
 }
 
 // fix 补齐 / 校正读进来的设置：流水线的 Kind 固定，样式缺字段时取默认值，
@@ -51,7 +76,12 @@ func (st *AppSettings) fix() {
 	st.Listen.Model, st.Speak.Model = channel.MigrateModel(st.Listen.Model), channel.MigrateModel(st.Speak.Model)
 	st.Listen.Mic, st.Speak.Program = "", ""
 	st.Overlay.Style = st.Overlay.Style.Normalize()
-	st.VRChat = st.VRChat.Normalize()
+	if st.VRChat != nil {
+		if _, ok := st.Plugins[vrchatPluginID]; !ok {
+			st.Plugins = withPlugin(st.Plugins, vrchatPluginID, st.VRChat.plugin())
+		}
+		st.VRChat = nil
+	}
 }
 
 type settingsState struct {
@@ -83,7 +113,15 @@ func loadSettingsFile(path string) (st AppSettings, fresh bool, err error) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return defaultSettings(), false, fmt.Errorf("%s 内容损坏：%w", path, err)
 	}
+	legacy := st.VRChat != nil
 	st.fix()
+	if legacy { // VRChat 的老设置已搬进插件设置：马上写回，老字段从文件里去掉
+		if err := saveSettingsFile(path, st); err != nil {
+			log.Printf("设置：VRChat 设置迁到插件后写回失败：%v", err)
+		} else {
+			log.Printf("设置：VRChat 聊天框的设置已迁到 VRChat 插件")
+		}
+	}
 	return st, false, nil
 }
 
@@ -153,15 +191,12 @@ func (s *VoxService) updateSettings(f func(*AppSettings)) error {
 	return nil
 }
 
-// applySettings 在应用启动后（窗口已能创建时）按设置打开悬浮字幕、VRChat 聊天框，并重新绑定全局热键。
+// applySettings 在应用启动后（窗口已能创建时）按设置打开悬浮字幕、重新绑定全局热键、拉起启用了的插件。
 // 不依赖主窗口：主窗口没打开过、被关掉（隐藏）都一样。
 func (s *VoxService) applySettings() {
 	st := s.settings()
 	if _, err := s.applyOverlay(st.Overlay); err != nil {
 		log.Printf("悬浮字幕：%v", err)
-	}
-	if _, err := s.SetVRChat(st.VRChat); err != nil {
-		log.Printf("VRChat 聊天框：%v", err)
 	}
 	if st.Hotkeys {
 		go s.restoreHotkeys()
@@ -214,8 +249,8 @@ type legacySettings struct {
 		IncludeSpeak bool                `json:"includeSpeak"`
 		Style        *captionstyle.Style `json:"style"`
 	} `json:"overlay"`
-	VRChat  *vrchat.Config `json:"vrchat"`
-	Hotkeys bool           `json:"hotkeys"`
+	VRChat  *LegacyVRChat `json:"vrchat"`
+	Hotkeys bool          `json:"hotkeys"`
 	// 字幕 / 译音开关只在旧版最后一个版本里有，缺省 = 开。
 	ListenCaptions *bool `json:"listenCaptions"`
 	ListenAudio    *bool `json:"listenAudio"`
@@ -256,9 +291,7 @@ func migrateLegacy(raw string) (AppSettings, error) {
 			st.Overlay.Style = *o.Style
 		}
 	}
-	if l.VRChat != nil {
-		st.VRChat = *l.VRChat
-	}
+	st.VRChat = l.VRChat // fix 里搬进插件设置
 	st.Hotkeys = l.Hotkeys
 	st.fix()
 	return st, nil
@@ -278,14 +311,4 @@ func (s *VoxService) SetPipelineSettings(cfg pipeline.Config) error {
 			st.Speak = cfg
 		}
 	})
-}
-
-// SetVRChatSettings 应用并保存 VRChat 聊天框设置（应用见 SetVRChat）。保存的是用户要的设置：
-// 连不上时这次输出保持关闭、返回错误，但下次启动还会按「开」再试。
-func (s *VoxService) SetVRChatSettings(cfg vrchat.Config) (vrchat.Config, error) {
-	out, err := s.SetVRChat(cfg)
-	if serr := s.updateSettings(func(st *AppSettings) { st.VRChat = cfg }); err == nil {
-		err = serr
-	}
-	return out, err
 }

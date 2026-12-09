@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/w23x0/Vox/app/pluginhost"
 )
 
 // 服务层：插件的启用状态和设置存进 app-settings.json，启用时按设置拉起插件进程，改设置重启它。
@@ -63,5 +65,27 @@ func TestPluginSettingsWiring(t *testing.T) {
 	}
 	if _, ok := s.settings().Plugins["echo"]; ok {
 		t.Fatal("settings kept after remove")
+	}
+}
+
+// 附带的 VRChat 插件的清单要能被外壳读出来，且迁移过去的老设置正好对得上它的设置项。
+func TestBundledVRChatManifest(t *testing.T) {
+	dir := t.TempDir()
+	b, err := os.ReadFile("../plugins/vrchat/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0o644)
+	os.WriteFile(filepath.Join(dir, "vox-vrchat"), []byte("#!/bin/sh\n"), 0o755) // 真的可执行文件由 plugins/build.sh 编
+	m, err := pluginhost.ReadManifest(dir)
+	if err != nil || m.ID != vrchatPluginID {
+		t.Fatalf("%+v %v", m, err)
+	}
+	migrated := LegacyVRChat{Enabled: true, Port: 9001, Speak: true}.plugin()
+	if err := m.CheckValues(migrated.Values); err != nil {
+		t.Fatal(err)
+	}
+	if v := m.Values(nil); v["host"] != "127.0.0.1" || v["port"] != float64(9000) || v["speak"] != true || v["listen"] != false {
+		t.Fatalf("defaults %v", v)
 	}
 }

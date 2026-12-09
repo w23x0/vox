@@ -1,4 +1,4 @@
-// Package vrchat 把字幕送进 VRChat 的聊天框（chatbox），走 VRChat 官方公开的 OSC 协议（UDP）。
+// Package chatbox 把字幕送进 VRChat 的聊天框（chatbox），走 VRChat 官方公开的 OSC 协议（UDP）。
 //
 // 官方文档（以它为准）：
 //   - https://docs.vrchat.com/docs/osc-overview ：VRChat 默认在 9000 端口收 OSC。
@@ -15,7 +15,7 @@
 //
 // 发什么由调用方按路（stream）选：App 默认只发「说出去」的定稿译文——把我说的话的译文显示在我头顶，让别人看懂；
 // 「听进来」是别人说的话，发到我头顶一般没有意义，默认不发。
-package vrchat
+package chatbox
 
 import (
 	"errors"
@@ -35,16 +35,15 @@ const (
 	DefaultPort = 9000
 )
 
-// Config 是 VRChat 聊天框输出的用户设置（持久化在前端，和其他界面设置放在一起）。
+// Config 是 VRChat 聊天框输出的用户设置（插件设置，由外壳按插件清单存）。
 type Config struct {
-	Enabled bool   `json:"enabled"`
-	Host    string `json:"host"`
-	Port    int    `json:"port"`
-	Speak   bool   `json:"speak"`  // 发「说出去」的定稿译文（默认开）
-	Listen  bool   `json:"listen"` // 发「听进来」的定稿译文（默认关）
+	Host   string `json:"host"`
+	Port   int    `json:"port"`
+	Speak  bool   `json:"speak"`  // 发「说出去」的定稿译文（默认开）
+	Listen bool   `json:"listen"` // 发「听进来」的定稿译文（默认关）
 }
 
-// DefaultConfig 是第一次使用时的设置：关闭；打开后发往本机 9000，只发「说出去」。
+// DefaultConfig 是第一次使用时的设置：发往本机 9000，只发「说出去」。
 func DefaultConfig() Config {
 	return Config{Host: DefaultHost, Port: DefaultPort, Speak: true}
 }

@@ -55,7 +55,6 @@ type VoxService struct {
 
 	ov   overlayState // 悬浮字幕窗（overlay.go）
 	hk   hotkeyState  // 全局热键（hotkeys.go）
-	vrc  vrchatState  // VRChat 聊天框输出（vrchat.go）
 	cap  captionState // 字幕总线和插件输入（captions.go）
 	plug pluginState  // 独立运行的插件（plugins.go）
 
@@ -99,7 +98,6 @@ func (s *VoxService) ServiceStartup(ctx context.Context, _ application.ServiceOp
 // 停流水线、关内核、卸载虚拟麦克风。
 func (s *VoxService) ServiceShutdown() error {
 	defer s.closePlugins()
-	defer s.closeVRChat() // 关掉亮着的 typing 指示
 	defer s.closeHotkeys()
 	defer s.closeAPI()
 	if s.rec != nil {
@@ -241,7 +239,6 @@ func (s *VoxService) Start(cfg pipeline.Config) error {
 			if s.rec != nil {
 				s.rec.Record(string(c.Kind), c.Caption)
 			}
-			s.feedVRChat(c)
 			s.publishCaption(c.Kind, c.Caption)
 		},
 		MachineName: s.machineName,

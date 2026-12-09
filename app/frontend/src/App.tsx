@@ -7,7 +7,6 @@ import { Kind } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Config as PipelineConfig, Language, Model, Status } from "../bindings/github.com/w23x0/Vox/app/pipeline/models";
 import type { Snapshot } from "../bindings/github.com/w23x0/Vox/app/captionfeed/models";
 import type { Device, Program } from "../bindings/github.com/w23x0/Vox/app/audio/models";
-import type { Config as VRChatConfig } from "../bindings/github.com/w23x0/Vox/app/vrchat/models";
 import * as AppEvents from "../bindings/events";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,7 +15,6 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Choice } from "@/components/choice";
 import OverlaySettings from "./OverlaySettings";
-import VRChatSettings from "./VRChatSettings";
 import HotkeySettings from "./HotkeySettings";
 import ModelSettings from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
@@ -90,7 +88,6 @@ export default function App() {
   const [status, setStatus] = useState<Partial<Record<Kind, Status>>>({});
   const [boards, setBoards] = useState<Record<string, Board>>({ listen: emptyBoard(), speak: emptyBoard() });
   const overlay = useOverlay();
-  const vrchat = useVRChat(settings?.vrchat);
   const hotkeys = useHotkeys();
   const links = usePluginLinks();
 
@@ -195,7 +192,7 @@ export default function App() {
               <>
                 <Output
                   label="字幕"
-                  hint="译文显示在下面，也送给悬浮字幕"
+                  hint="译文显示在下面，也送给悬浮字幕和接着的插件"
                   checked={listen.captions}
                   disabled={isActive(status[Kind.Listen])}
                   onChange={(captions) => updateListen({ captions })}
@@ -244,7 +241,7 @@ export default function App() {
               <>
                 <Output
                   label="字幕"
-                  hint="译文显示在下面，也送给 VRChat 聊天框和悬浮字幕"
+                  hint="译文显示在下面，也送给悬浮字幕和接着的插件"
                   checked={speak.captions}
                   disabled={isActive(status[Kind.Speak])}
                   onChange={(captions) => updateSpeak({ captions })}
@@ -255,18 +252,6 @@ export default function App() {
                   checked={speak.audio}
                   disabled={isActive(status[Kind.Speak])}
                   onChange={(audio) => updateSpeak({ audio })}
-                />
-                <Output
-                  label="VRChat 聊天框"
-                  hint={
-                    vrchat.error ||
-                    (vrchat.cfg?.enabled && !vrchat.cfg.speak ? "设置里没勾「我说的话的译文」，不会发" : "译文显示在你头顶的聊天框里")
-                  }
-                  warn={!!vrchat.error}
-                  checked={!!vrchat.cfg?.enabled}
-                  disabled={!vrchat.cfg}
-                  onChange={(v) => vrchat.cfg && vrchat.change({ ...vrchat.cfg, enabled: v })}
-                  onSettings={() => setView("vrchat")}
                 />
                 <Output
                   label="悬浮字幕"
@@ -288,7 +273,6 @@ export default function App() {
             <TabsTrigger value="models">模型</TabsTrigger>
             <NavGroup>送到哪里</NavGroup>
             <TabsTrigger value="overlay">悬浮字幕</TabsTrigger>
-            <TabsTrigger value="vrchat">VRChat 聊天框</TabsTrigger>
             <TabsTrigger value="plugins">插件</TabsTrigger>
             <NavGroup>其它</NavGroup>
             <TabsTrigger value="hotkeys">热键</TabsTrigger>
@@ -299,9 +283,6 @@ export default function App() {
           </TabsContent>
           <TabsContent value="overlay" className="min-h-0 overflow-y-auto">
             <OverlaySettings {...overlay} />
-          </TabsContent>
-          <TabsContent value="vrchat" className="min-h-0 overflow-y-auto">
-            <VRChatSettings {...vrchat} />
           </TabsContent>
           <TabsContent value="plugins" className="min-h-0 overflow-y-auto">
             <PluginSettings />
@@ -319,7 +300,7 @@ export default function App() {
 }
 
 // 设置里的各节。顺序按用的先后：先配模型，再定字送到哪里，热键和接口最后。
-type Section = "models" | "overlay" | "vrchat" | "plugins" | "hotkeys" | "api";
+type Section = "models" | "overlay" | "plugins" | "hotkeys" | "api";
 type View = "main" | Section;
 
 function NavGroup({ children }: { children: ReactNode }) {
@@ -435,39 +416,6 @@ function useHotkeys() {
     VoxService.ConfigureHotkeys().catch((e) => setError(errMsg(e)));
   };
   return { status, busy, error, enable, disable, configure };
-}
-
-// VRChat 聊天框输出：设置由后端存、启动时后端自己应用。主窗口加载时把保存的设置再应用一次，拿到实际生效的设置
-// 和连不上的原因（同一份设置重复应用没有副作用）；之后每改一项交给后端应用并保存。
-function useVRChat(saved: VRChatConfig | undefined) {
-  const [cfg, setCfg] = useState<VRChatConfig | null>(null);
-  const [error, setError] = useState("");
-
-  const push = useCallback(
-    (next: VRChatConfig) =>
-      VoxService.SetVRChatSettings(next)
-        .then(setCfg)
-        .catch((e) => {
-          setCfg({ ...next, enabled: false });
-          setError(errMsg(e));
-        }),
-    [],
-  );
-
-  const loaded = useRef(false);
-  useEffect(() => {
-    if (saved && !loaded.current) {
-      loaded.current = true;
-      push(saved);
-    }
-  }, [saved]);
-
-  const change = (next: VRChatConfig) => {
-    setError("");
-    setCfg(next);
-    push(next);
-  };
-  return { cfg, error, change };
 }
 
 // 音频服务不可用时的常驻提示。后台一直在重连，连上后提示自动消失、列表自动刷新。

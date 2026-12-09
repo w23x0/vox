@@ -47,11 +47,12 @@ jobs:
           wails3 generate bindings -ts -i -f '-tags gtk3'
           (cd frontend && npm ci --no-audit --no-fund && npm run build)
           go build -tags gtk3,production -trimpath -ldflags="-s -w" -o ../out/vox-app .
+          ../plugins/build.sh ../out
       - name: 打包
         run: |
           d="vox-${{ steps.ver.outputs.v }}-linux-amd64"
           mkdir -p "$d"
-          cp out/vox out/vox-app README.md "$d"/
+          cp -r out/vox out/vox-app out/plugins README.md "$d"/
           tar czf "$d.tar.gz" "$d"
           sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
       - uses: actions/upload-artifact@v4

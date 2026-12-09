@@ -35,7 +35,6 @@ func (s *VoxService) replay(snaps []captionfeed.Snapshot, loop bool) {
 				Kind:    pipeline.Kind(sn.Stream),
 				Caption: contract.Caption{Role: sn.Role, ID: id, Ref: ref, Text: sn.Text, Final: sn.Final},
 			}
-			s.feedVRChat(c)
 			s.publishCaption(c.Kind, c.Caption)
 		}
 		log.Printf("-replay：第 %d 遍放完（%d 条快照）", round, len(snaps))
