@@ -256,6 +256,7 @@ func (r *relayModel) Run(ctx context.Context, c contract.Call) error {
 func (t *viewerTalk) openLocal(d Decision, spec contract.Spec, src <-chan contract.Frame) (*relayModel, *engine.Session, error) {
 	spec.Modes = []contract.Mode{contract.Duplex}
 	spec.Upstream = "" // 它不直连厂商：不能让它进按上游的延迟统计
+	spec.AudioIn = nil // 它不收输入（语音由对方经连接送给真正调模型的会话）
 	r := &relayModel{spec: spec, src: src}
 	s, err := t.ten.OpenModel(t.ctx, engine.AdHocModel{Name: "peer/" + t.caller, Driver: "peer-relay", Model: r},
 		engine.OpenOptions{Mode: contract.Duplex, Caller: t.caller})
@@ -393,6 +394,8 @@ func (t *viewerTalk) callForPeer(d Decision) error {
 				p.ended = true
 				if p.cur != nil {
 					p.cur.CloseInput()
+				} else {
+					result = errInputDone // 正在重连时说完了：不必再连
 				}
 			case m.Frame != nil:
 				if p.cur != nil {
