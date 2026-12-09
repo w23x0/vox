@@ -206,7 +206,7 @@ func (t *viewerTalk) probe(c msg) (time.Duration, error) {
 	case c.Key == KeyOwn && t.offer.Own:
 		return probe(t.ctx, t.ten, t.ownUp, func(ctx context.Context) (*engine.Session, error) {
 			return t.ten.Open(ctx, engine.OpenOptions{Profile: t.pol.Own, Mode: contract.Duplex,
-				Params: callParams(t.offer.Target, t.h.Source), Caller: t.caller, Lent: true})
+				Params: callParams(t.offer.Target, t.h.Source), Caller: t.caller})
 		})
 	}
 	return 0, fmt.Errorf("%w：本机不允许用 %q 替对方调", node.ErrDenied, c.Key)
@@ -293,7 +293,7 @@ func (t *viewerTalk) reader(errp *error) <-chan node.TalkMsg {
 // relay：对方自己调，本机只把对方发来的字幕交给订阅方。
 func (t *viewerTalk) relay(d Decision) error {
 	src := make(chan contract.Frame, 256)
-	r, local, err := t.openLocal(d, contract.Spec{Node: t.caller}, src)
+	r, local, err := t.openLocal(d, contract.Spec{}, src)
 	if err != nil {
 		t.end(err, nil)
 		return err
@@ -366,7 +366,6 @@ func (t *viewerTalk) callForPeer(d Decision) error {
 		return err
 	}
 	spec, _ := inner.Spec()
-	spec.Node = ""
 	r, local, err := t.openLocal(d, spec, p.src)
 	if err != nil {
 		inner.Cancel()
@@ -570,7 +569,7 @@ func (p *peerCall) open(m contract.Model) (*engine.Session, error) {
 	if m != nil {
 		return p.ten.OpenModel(p.ctx, engine.AdHocModel{Name: "peer/" + p.caller + "/" + KeyToken, Driver: p.h.Driver, Model: m}, o)
 	}
-	o.Profile, o.Lent = p.pol.Own, true
+	o.Profile = p.pol.Own
 	return p.ten.Open(p.ctx, o)
 }
 

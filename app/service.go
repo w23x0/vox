@@ -131,7 +131,7 @@ const tenantID = "local"
 func (s *VoxService) rebuild() error {
 	profiles, entries := channel.Build(s.channels, s.keys)
 	if s.tenant != nil {
-		if err := s.tenant.Replace(profiles, nil); err != nil {
+		if err := s.tenant.Replace(profiles); err != nil {
 			return err
 		}
 	} else {

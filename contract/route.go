@@ -1,13 +1,10 @@
 package contract
 
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-)
+import "fmt"
 
 // Security 是一条调用路线的安全等级：除了模型厂商（它必然看到明文），还有谁能看到明文。
-// 数值越大越安全，可以直接比较（min 即「整条路线里最弱的一段」）。
+// 旧的「经别的电脑调模型」删除后，路线只剩本机直连（SecurityDirect）；这个类型暂时留着，
+// 因为 app/pipeline 的路线显示还在用它，等那边清理后一并删。
 type Security uint8
 
 const (
@@ -51,38 +48,4 @@ func ParseSecurity(s string) (Security, bool) {
 		}
 	}
 	return SecurityUnknown, false
-}
-
-// Route 是一次调用实际走的路线。
-type Route struct {
-	// Node 是实际调模型的那台机器的身份（stream.Identity.ID()）；空 = 本机。
-	// 经过多跳时是最后一跳，也就是真正连厂商的那台。
-	Node string `json:"node,omitempty"`
-	// Security 是整条路线的安全等级。
-	Security Security `json:"security"`
-}
-
-// PrepareOptions 是 Prepare 的参数：除了输入输出，Call 里会话打开前就要知道的那部分。
-type PrepareOptions struct {
-	Mode   Mode
-	Params json.RawMessage
-	Thread string
-}
-
-// Preparer 是 Model 的可选接口：在读调用方的任何输入之前，先把上游准备好（连上远端节点、
-// 握手、远端开好会话）。准备失败时内核可以换一条路线，调用方毫无察觉；一旦开始 Run，
-// 输入已经被读走，就没法换了。
-//
-// 只有「连接本身可能失败、而且失败得快」的模型才值得实现它（目前是 node driver）。
-// 直连厂商的 driver 不实现：它们的失败多半在握手阶段由 Run 直接报出来。
-type Preparer interface {
-	Prepare(ctx context.Context, o PrepareOptions) (Prepared, error)
-}
-
-// Prepared 是准备好的一次调用。Run 最多调用一次，用的是准备好的连接（Call 里的 Mode/Params/Thread 被忽略）；
-// 准备好之后决定不用了，必须调用 Close 释放连接。Run 返回后再调 Close 也是安全的。
-type Prepared interface {
-	Model
-	Route() Route
-	Close() error
 }

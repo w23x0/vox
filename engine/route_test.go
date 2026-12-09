@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,26 +11,18 @@ import (
 	"github.com/w23x0/Vox/queue"
 )
 
-// hop 是测试专用 driver：假装是「经某台机器」的一条路。node 非空时声明 Spec.Node；
-// prepare 可以失败、可以报远端那一段的安全等级；delay 是首帧延迟。不模拟任何厂商。
+// hop 是测试专用 driver：delay 是每帧延迟，run_error 让它一开跑就出错。不模拟任何厂商。
 type hop struct{}
 
 type hopModel struct {
 	cfg struct {
-		Node     string            `json:"node"`
-		Fail     bool              `json:"fail"`
-		Remote   contract.Security `json:"remote"`
-		DelayMS  int               `json:"delay_ms"`
-		RunError bool              `json:"run_error"`
+		DelayMS  int  `json:"delay_ms"`
+		RunError bool `json:"run_error"`
 	}
-	prepared *atomic.Int32
-	closed   *atomic.Int32
 }
 
-var hopPrepared, hopClosed atomic.Int32
-
 func (hop) Open(raw json.RawMessage) (contract.Model, error) {
-	m := &hopModel{prepared: &hopPrepared, closed: &hopClosed}
+	m := &hopModel{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &m.cfg); err != nil {
 			return nil, err
@@ -41,7 +32,7 @@ func (hop) Open(raw json.RawMessage) (contract.Model, error) {
 }
 
 func (m *hopModel) Spec() contract.Spec {
-	return contract.Spec{Modes: []contract.Mode{contract.Unary, contract.Duplex}, Node: m.cfg.Node}
+	return contract.Spec{Modes: []contract.Mode{contract.Unary, contract.Duplex}}
 }
 
 func (m *hopModel) Run(ctx context.Context, c contract.Call) error {
@@ -56,21 +47,6 @@ func (m *hopModel) Run(ctx context.Context, c contract.Call) error {
 	}
 	return nil
 }
-
-func (m *hopModel) Prepare(ctx context.Context, _ contract.PrepareOptions) (contract.Prepared, error) {
-	if m.cfg.Fail {
-		return nil, errors.New("hop: unreachable")
-	}
-	m.prepared.Add(1)
-	return hopPrep{m}, nil
-}
-
-type hopPrep struct{ *hopModel }
-
-func (p hopPrep) Route() contract.Route {
-	return contract.Route{Security: p.cfg.Remote}
-}
-func (p hopPrep) Close() error { p.closed.Add(1); return nil }
 
 func init() { contract.Register("engine-test-hop", hop{}) }
 
@@ -94,58 +70,33 @@ func runOnce(t *testing.T, ten *Tenant, profile string) (SessionInfo, error) {
 	return s.Info(), s.Err()
 }
 
-func TestRouteSecurityAndFallback(t *testing.T) {
+// 路线是普通 profile 之外多出来的一个名字：会话信息里记着实际走的候选，列表里带候选和它们的表现。
+func TestRouteVia(t *testing.T) {
 	e := New(nil)
 	ten, err := e.AddTenant(TenantConfig{
-		ID:         "t",
-		MyMachines: []string{"home"},
+		ID: "t",
 		Profiles: map[string]Profile{
-			"direct":   hopProfile(`{}`),
-			"via-home": hopProfile(`{"node":"home","remote":"direct"}`),
-			"via-bob":  hopProfile(`{"node":"bob"}`),
-			"dead":     hopProfile(`{"node":"home","fail":true}`),
-			"relayed":  hopProfile(`{"node":"home","remote":"other"}`), // 自己的机器又经别人转了一手
-			"own-only": {Route: &RouteConfig{Candidates: []string{"via-bob", "dead", "via-home"}, MinSecurity: contract.SecurityOwn}},
-			"strict":   {Route: &RouteConfig{Candidates: []string{"via-bob", "relayed"}, MinSecurity: contract.SecurityOwn}},
-			"any":      {Route: &RouteConfig{Candidates: []string{"via-bob"}}},
+			"a": hopProfile(`{}`),
+			"b": hopProfile(`{}`),
+			"r": {Route: &RouteConfig{Candidates: []string{"a", "b"}}},
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// via-bob 低于 own 被过滤；dead 准备失败；落到 via-home。
-	info, err := runOnce(t, ten, "own-only")
-	if err != nil {
-		t.Fatal(err)
+	info, err := runOnce(t, ten, "r")
+	if err != nil || info.Profile != "r" || info.Via != "a" || info.Caller != "tester" || info.Security != contract.SecurityDirect || info.Node != "" {
+		t.Fatalf("route: %+v %v", info, err)
 	}
-	if info.Profile != "own-only" || info.Via != "via-home" || info.Node != "home" || info.Security != contract.SecurityOwn || info.Caller != "tester" {
-		t.Fatalf("info = %+v", info)
+	info, err = runOnce(t, ten, "a")
+	if err != nil || info.Via != "" {
+		t.Fatalf("plain profile: %+v %v", info, err)
 	}
-
-	// relayed 第一跳是自己的机器，但远端报的那一段是 other：整条路线 other，不够 own。
-	if _, err := runOnce(t, ten, "strict"); !errors.Is(err, ErrNoRoute) {
-		t.Fatalf("strict: err = %v, want ErrNoRoute", err)
-	}
-	if hopPrepared.Load() != hopClosed.Load() {
-		t.Fatalf("prepared %d, closed %d: a prepared model leaked", hopPrepared.Load(), hopClosed.Load())
-	}
-
-	info, err = runOnce(t, ten, "any")
-	if err != nil || info.Security != contract.SecurityOther || info.Node != "bob" {
-		t.Fatalf("any: %+v %v", info, err)
-	}
-	info, err = runOnce(t, ten, "direct")
-	if err != nil || info.Security != contract.SecurityDirect || info.Node != "" || info.Via != "" {
-		t.Fatalf("direct: %+v %v", info, err)
-	}
-
-	// 路线也出现在 profile 列表里，带上候选的安全等级。
 	var found bool
 	for _, p := range ten.Profiles() {
-		if p.Name == "own-only" {
+		if p.Name == "r" {
 			found = true
-			if p.Route == nil || len(p.Route.Candidates) != 3 || p.Route.Candidates[0].Security != contract.SecurityOther {
+			if p.Route == nil || len(p.Route.Candidates) != 2 || p.Route.Candidates[0].Profile != "a" || p.Route.Candidates[0].Samples == 0 {
 				t.Fatalf("route info = %+v", p.Route)
 			}
 		}
@@ -177,10 +128,10 @@ func TestRouteConfigErrors(t *testing.T) {
 func TestLatencySelectorSwitches(t *testing.T) {
 	e := New(nil)
 	ten, err := e.AddTenant(TenantConfig{
-		ID: "t", MyMachines: []string{"b"},
+		ID: "t",
 		Profiles: map[string]Profile{
 			"direct": hopProfile(`{"delay_ms":40}`),
-			"via-b":  hopProfile(`{"node":"b","delay_ms":1}`),
+			"via-b":  hopProfile(`{"delay_ms":1}`),
 			"r":      {Route: &RouteConfig{Candidates: []string{"direct", "via-b"}}},
 		},
 	})
@@ -241,7 +192,7 @@ func TestRunFailureCounts(t *testing.T) {
 	}
 }
 
-// 换掉选法：安全等级的过滤仍在前面。
+// 换掉选法：Selector 决定谁先；它塞进路线以外的候选会被忽略，一个都不留则开会话失败。
 type reverse struct{ seen []Candidate }
 
 func (r *reverse) Order(_ string, c []Candidate) []Candidate {
@@ -253,32 +204,46 @@ func (r *reverse) Order(_ string, c []Candidate) []Candidate {
 	return out
 }
 
+type fixed []Candidate
+
+func (f fixed) Order(string, []Candidate) []Candidate { return f }
+
 func TestCustomSelector(t *testing.T) {
 	sel := &reverse{}
 	e := New(nil, WithSelector(sel))
 	ten, _ := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
-		"a": hopProfile(`{}`), "b": hopProfile(`{}`), "c": hopProfile(`{"node":"stranger"}`),
-		"r": {Route: &RouteConfig{Candidates: []string{"a", "b", "c"}, MinSecurity: contract.SecurityOwn}},
+		"a": hopProfile(`{}`), "b": hopProfile(`{}`), "c": hopProfile(`{}`),
+		"r": {Route: &RouteConfig{Candidates: []string{"a", "b", "c"}}},
 	}})
 	info, err := runOnce(t, ten, "r")
-	if err != nil || info.Via != "b" || len(sel.seen) != 2 {
+	if err != nil || info.Via != "c" || len(sel.seen) != 3 {
 		t.Fatalf("via %q, seen %d, err %v", info.Via, len(sel.seen), err)
+	}
+
+	for name, sel := range map[string]Selector{
+		"drops all":       fixed(nil),
+		"outside profile": fixed{{Profile: "elsewhere"}},
+	} {
+		e := New(nil, WithSelector(sel))
+		ten, _ := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
+			"a": hopProfile(`{}`), "elsewhere": hopProfile(`{}`),
+			"r": {Route: &RouteConfig{Candidates: []string{"a"}}},
+		}})
+		if _, err := runOnce(t, ten, "r"); !errors.Is(err, ErrNoRoute) {
+			t.Errorf("%s: err = %v, want ErrNoRoute", name, err)
+		}
 	}
 }
 
-// 候选可以藏起来：列表里只有路线。别的机器来调时只用本机自己的模型，不再经任何机器转。
-func TestHiddenCandidatesAndCaller(t *testing.T) {
+// 候选可以藏起来：列表里只有路线和普通 profile；藏起来的仍能按名字直接调，路线本身不能藏。
+func TestHiddenCandidates(t *testing.T) {
 	e := New(nil)
 	hidden := func(cfg string) Profile { p := hopProfile(cfg); p.Hidden = true; return p }
 	ten, err := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
-		"m@local": hidden(`{}`),
-		"m@peer":  hidden(`{"node":"peer"}`),
-		"m":       {Route: &RouteConfig{Candidates: []string{"m@peer", "m@local"}}},
-		"only":    hidden(`{"node":"peer"}`),
-		"o":       {Route: &RouteConfig{Candidates: []string{"only"}}},
-		"plain":   hopProfile(`{"node":"peer"}`),
-		"m@other": hidden(`{"node":"other"}`),
-		"x":       {Route: &RouteConfig{Candidates: []string{"m@other", "m@local"}}},
+		"m@a":   hidden(`{}`),
+		"m@b":   hidden(`{}`),
+		"m":     {Route: &RouteConfig{Candidates: []string{"m@a", "m@b"}}},
+		"plain": hopProfile(`{}`),
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -287,47 +252,14 @@ func TestHiddenCandidatesAndCaller(t *testing.T) {
 	for _, p := range ten.Profiles() {
 		names = append(names, p.Name)
 	}
-	if len(names) != 4 || names[0] != "m" || names[1] != "o" || names[2] != "plain" || names[3] != "x" {
+	if len(names) != 2 || names[0] != "m" || names[1] != "plain" {
 		t.Fatalf("列表 = %v，应只有路线和普通 profile", names)
 	}
-	names = nil
-	for _, p := range ten.Lendable() {
-		names = append(names, p.Name)
-		if p.Route != nil && (len(p.Route.Candidates) != 1 || p.Route.Candidates[0].Node != "") {
-			t.Fatalf("借出的 %s 只该报本机候选：%+v", p.Name, p.Route.Candidates)
-		}
+	if info, err := runOnce(t, ten, "m@b"); err != nil || info.Profile != "m@b" {
+		t.Fatalf("按名字调藏起来的：%+v %v", info, err)
 	}
-	if len(names) != 2 || names[0] != "m" || names[1] != "x" {
-		t.Fatalf("借出列表 = %v，应只有 m、x（o、plain 只能经别的机器）", names)
-	}
-
-	// 本机调：路线按配置顺序先试经 peer 的。
-	open := func(profile, caller string) (SessionInfo, error) {
-		s, err := ten.Open(context.Background(), OpenOptions{Profile: profile, Mode: contract.Unary, Caller: caller, Lent: caller != ""})
-		if err != nil {
-			return SessionInfo{}, err
-		}
-		s.Cancel()
-		<-s.Done()
-		return s.Info(), nil
-	}
-	if info, err := open("m", ""); err != nil || info.Node != "peer" {
-		t.Fatalf("本机调 m：%+v %v", info, err)
-	}
-	// 别的机器来调：只用本机候选，经谁转都不行（不只是经调用方自己）。
-	for _, p := range []string{"m", "x"} {
-		if info, err := open(p, "peer"); err != nil || info.Node != "" || info.Via != "m@local" {
-			t.Fatalf("peer 调 %s：%+v %v", p, info, err)
-		}
-	}
-	for _, p := range []string{"o", "plain"} {
-		if _, err := open(p, "peer"); !errors.Is(err, ErrNoRoute) {
-			t.Fatalf("peer 调 %s 应是 ErrNoRoute：%v", p, err)
-		}
-	}
-	// 藏起来的仍能按名字直接调。
-	if _, err := open("m@local", ""); err != nil {
-		t.Fatal(err)
+	if _, ok := ten.Profile("m@a"); !ok {
+		t.Fatal("藏起来的 profile 仍应能按名字查到")
 	}
 	if _, err := e.AddTenant(TenantConfig{ID: "bad", Profiles: map[string]Profile{
 		"x": hopProfile(`{}`), "r": {Route: &RouteConfig{Candidates: []string{"x"}}, Hidden: true},
