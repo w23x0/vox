@@ -30,6 +30,8 @@
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
 //	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
+//	vox -node -peer-lang zh [-peer-token] [-peer-own P]
+//	                                               # 熟人说话、本机看字（talk，凭 -rights talk 凭证）；说话的一方用 vox speak，见 speakcmd.go
 //
 // /v1/node 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
 package main
@@ -55,8 +57,10 @@ import (
 	"github.com/w23x0/Vox/gateway"
 	"github.com/w23x0/Vox/gateway/entry"
 	"github.com/w23x0/Vox/gateway/nodegw"
+	"github.com/w23x0/Vox/gateway/peergw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
 	"github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/queue"
 	"github.com/w23x0/Vox/stream/streamrtc"
 
 	// 编进哪些 driver，就在这里空白 import——它们在 init() 里自行注册。
@@ -75,6 +79,9 @@ type options struct {
 	identity, revocations string
 	node, signal          bool
 	register, registerTok string
+
+	peerLang, peerOwn string
+	peerToken         bool
 }
 
 func main() {
@@ -106,6 +113,9 @@ func main() {
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
 	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等别人点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
+	flag.StringVar(&o.peerLang, "peer-lang", "", "熟人说话给本机看字时译成的语种（target_language）；空 = 模型默认")
+	flag.BoolVar(&o.peerToken, "peer-token", false, "允许说话的人把语音交给本机、用他签的短期令牌替他调（他出钱）")
+	flag.StringVar(&o.peerOwn, "peer-own", "", "允许用本机这个 profile 替说话的人调（本机出钱，只在他给不了令牌时用）；空 = 不允许")
 	flag.Parse()
 	o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs = *addr, *cfgPath, *defTenant, *tokenFile, origins, iceURLs
 
@@ -179,6 +189,26 @@ func run(log *slog.Logger, o options) error {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
 			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
+			if o.peerOwn != "" {
+				if _, ok := t.Profile(o.peerOwn); !ok {
+					return fmt.Errorf("-peer-own：租户 %q 没有 profile %q", defTenant, o.peerOwn)
+				}
+			}
+			viewer := &peergw.Viewer{
+				Target: o.peerLang, Log: log,
+				Policy: func(node.Caller) peergw.Policy { return peergw.Policy{Token: o.peerToken, Own: o.peerOwn} },
+				OnTalk: func(tk *peergw.Talk) {
+					sub := tk.Session.Subscribe(queue.Reliable, 512, contract.KindText)
+					go func() {
+						for f := range sub.C() {
+							if line, ok := captionLine(f); ok {
+								log.Info("peer caption", "from", tk.Caller, "text", line)
+							}
+						}
+					}()
+				},
+			}
+			nodeSrv.Talk = viewer.Serve
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
 		if o.signal {

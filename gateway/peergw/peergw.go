@@ -127,8 +127,11 @@ func (d Decision) String() string {
 }
 
 func ms(d time.Duration) string {
-	if d <= 0 {
+	switch {
+	case d <= 0:
 		return "未知"
+	case d < time.Millisecond:
+		return d.Round(time.Microsecond).String()
 	}
 	return d.Round(time.Millisecond).String()
 }
