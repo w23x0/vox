@@ -140,7 +140,7 @@ func (s *VoxService) startAPI() {
 	}
 }
 
-// currentTenant 给节点入口用：每次调用现取，换密钥重建租户后用新的。
+// currentTenant 给节点入口用：每次调用现取。换密钥只原地换租户的 profile（engine.Tenant.Replace），新会话自然用新的。
 func (s *VoxService) currentTenant() (*engine.Tenant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -222,7 +222,7 @@ func (a *apiState) closeLocked() {
 }
 
 // apiHandler 组装本机接口：和 cmd/vox 同一套（gateway/entry）。
-// 所有请求都落在 App 的租户 "local" 上：换密钥会重建这个租户，按 ID 每次现查，所以总是用最新的。
+// 所有请求都落在 App 的租户 "local" 上：按 ID 每次现查；换密钥只原地换它的 profile，进行中的会话不受影响，新会话用新配置。
 func apiHandler(s *VoxService, token string) (http.Handler, error) {
 	return entry.New(entry.Config{Engine: s.eng, DefaultTenant: tenantID, Token: token})
 }
