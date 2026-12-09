@@ -79,3 +79,40 @@ func TestStartNeedsAnOutput(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNoOutput", err)
 	}
 }
+
+// 只开字幕时：能只出文字的模型带 modality=text、按只出文字的语种表选；不能的照旧（模型出译音，流水线丢掉）。
+func TestTextOnly(t *testing.T) {
+	text := &contract.LiveTranslate{Targets: []string{"zh"}, AutoSource: true, TextOnly: true, TextTargets: []string{"zh", "el"}}
+	plain := &contract.LiveTranslate{Targets: []string{"zh", "el"}, AutoSource: true}
+	a := Model{Name: "a", Translate: text, AudioOut: true}
+	b := Model{Name: "b", Translate: plain, AudioOut: true}
+
+	// 希腊语只有 a 在只出文字时能翻：开着译音时自动选到 b，只开字幕时选排在前面的 a。
+	if m, err := Pick([]Model{a, b}, "", "", "el", true, LanguageName); err != nil || m.Name != "b" {
+		t.Fatalf("开着译音应选 b，实际 %s %v", m.Name, err)
+	}
+	if m, err := Pick([]Model{a, b}, "", "", "el", false, LanguageName); err != nil || m.Name != "a" {
+		t.Fatalf("只开字幕应选 a，实际 %s %v", m.Name, err)
+	}
+	// 指定 a 又开着译音：说明要关掉译音才行。
+	if _, err := Pick([]Model{a}, "a", "", "el", true, LanguageName); err == nil || !strings.Contains(err.Error(), "只开字幕时才能") {
+		t.Fatalf("应说明只开字幕时才能译成希腊语，实际 %v", err)
+	}
+
+	params := func(m Model, audio bool) map[string]string {
+		var p map[string]string
+		if err := json.Unmarshal(sessionParams(Config{Target: "el", Audio: audio, Captions: true}, m), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := params(a, false); p["modality"] != "text" || p["target_language"] != "el" {
+		t.Errorf("只开字幕、模型能只出文字：%v", p)
+	}
+	if p := params(a, true); p["modality"] != "" {
+		t.Errorf("开着译音不该带 modality：%v", p)
+	}
+	if p := params(b, false); p["modality"] != "" {
+		t.Errorf("模型不能只出文字时不该带 modality（driver 会报错）：%v", p)
+	}
+}

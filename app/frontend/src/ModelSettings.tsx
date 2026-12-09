@@ -496,7 +496,13 @@ function describe(m: Model, names: Names): string {
   const dst = t.targets?.length
     ? `可译成 ${t.targets.length} 种语言（${t.targets.slice(0, 6).map(names).join("、")}${t.targets.length > 6 ? "…" : ""}）`
     : "没有公布支持的目标语种列表，常用语种都可以试";
-  return `${src}；${dst}`;
+  const extra = (t.text_targets?.length ?? 0) - (t.targets?.length ?? 0);
+  const text = t.text_only
+    ? `；只开字幕时只出文字、不生成译音${extra > 0 ? `，还能多译 ${extra} 种` : ""}`
+    : m.audioOut
+      ? "；只开字幕时也会生成译音"
+      : "";
+  return `${src}；${dst}${text}`;
 }
 
 function ModelRow({ model, names }: { model: Model; names: Names }) {

@@ -84,6 +84,10 @@ func Models(t *engine.Tenant, entries []channel.Entry) []Model {
 
 func pcm(a *contract.AudioFormat) bool { return a != nil && a.Codec == contract.CodecPCM16 }
 
+// TextOnly 报告这条流水线能不能让模型只出文字：只开字幕（audio = false），且模型声明了能只出文字。
+// 能的话会话参数带 modality=text，模型不生成译音；不能的话模型照样生成译音，流水线丢掉（可能照样按语音计费）。
+func TextOnly(m Model, audio bool) bool { return !audio && m.Translate != nil && m.Translate.TextOnly }
+
 // errNoAudioOut 是模型不出译音、而流水线开着译音输出。
 const errNoAudioOut = "不出译音，只能关掉译音、只开字幕"
 
@@ -91,7 +95,8 @@ const errNoAudioOut = "不出译音，只能关掉译音、只开字幕"
 var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里给渠道填写密钥、添加能做实时翻译的模型，或添加能借用的别的电脑")
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
-// source 空或 "auto" 表示自动识别。audio 表示流水线开着译音输出，这时模型还得出 PCM16 译音。
+// source 空或 "auto" 表示自动识别。audio 表示流水线开着译音输出，这时模型还得出 PCM16 译音；
+// 关着译音时，能只出文字的模型按只出文字的语种表判断（见 TextOnly）。
 func Pick(models []Model, name, source, target string, audio bool, names func(string) string) (Model, error) {
 	if name != "" {
 		for _, m := range models {
@@ -101,7 +106,7 @@ func Pick(models []Model, name, source, target string, audio bool, names func(st
 			if m.Unavailable != "" {
 				return Model{}, fmt.Errorf("%s 现在用不了：%s", m.Label(), m.Unavailable)
 			}
-			if why := Why(m.Translate, source, target, names); why != "" {
+			if why := Why(m.Translate, source, target, !audio, names); why != "" {
 				return Model{}, fmt.Errorf("%s %s", m.Label(), why)
 			}
 			if audio && !m.AudioOut {
@@ -117,7 +122,7 @@ func Pick(models []Model, name, source, target string, audio bool, names func(st
 			continue
 		}
 		any = true
-		if Why(m.Translate, source, target, names) != "" {
+		if Why(m.Translate, source, target, !audio, names) != "" {
 			continue
 		}
 		pairOK = true
@@ -138,8 +143,9 @@ func Pick(models []Model, name, source, target string, audio bool, names func(st
 	return Model{}, fmt.Errorf("可用的模型里，没有能把%s译成%s的", src, names(target))
 }
 
-// Why 说明模型为什么做不到这对语种；做得到返回空。names 把语种代码换成显示名。
-func Why(t *contract.LiveTranslate, source, target string, names func(string) string) string {
+// Why 说明模型为什么做不到这对语种；做得到返回空。captionsOnly = 流水线只开字幕（能只出文字的模型换用对应的语种表）。
+// names 把语种代码换成显示名。
+func Why(t *contract.LiveTranslate, source, target string, captionsOnly bool, names func(string) string) string {
 	if t == nil {
 		return "没有声明实时翻译能力"
 	}
@@ -152,7 +158,10 @@ func Why(t *contract.LiveTranslate, source, target string, names func(string) st
 		}
 		return "不支持源语种" + names(source)
 	}
-	if !t.CanTarget(target) {
+	if !t.CanTarget(target, captionsOnly) {
+		if !captionsOnly && t.TextOnly && t.CanTarget(target, true) {
+			return "只有关掉译音、只开字幕时才能译成" + names(target)
+		}
 		return "不支持译成" + names(target)
 	}
 	return ""

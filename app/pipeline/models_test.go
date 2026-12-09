@@ -70,6 +70,13 @@ func TestModelsAndPick(t *testing.T) {
 	if _, err := Pick(ms, "openai/gpt-realtime-translate", "", "zh", true, LanguageName); err == nil || !strings.Contains(err.Error(), "用不了") {
 		t.Fatalf("没密钥的模型应报用不了，实际 %v", err)
 	}
+	// 希腊语百炼只能只出文本：开着译音谁都做不到，只开字幕时选得到。
+	if _, err := Pick(ms, "", "", "el", true, LanguageName); err == nil {
+		t.Fatal("开着译音不该能译成希腊语")
+	}
+	if m, err := Pick(ms, "", "", "el", false, LanguageName); err != nil || m.Name != live38 || !TextOnly(m, false) {
+		t.Fatalf("只开字幕应选 3.8 并只出文字，实际 %s %v", m.Name, err)
+	}
 	if _, err := Pick(ms, "", "", "xx", true, LanguageName); err == nil || !strings.Contains(err.Error(), "xx") {
 		t.Fatalf("谁都做不到时应说明是哪对语种，实际 %v", err)
 	}
