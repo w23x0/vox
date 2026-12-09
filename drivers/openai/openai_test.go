@@ -571,7 +571,8 @@ func TestUpstreamPriced(t *testing.T) {
 
 // 自定义地址（本机 Ollama / vLLM / 自建兼容服务）：可以不填密钥，这时不发 Authorization 头；Upstream 留空，不冒充 OpenAI。
 func TestCustomEndpointWithoutKey(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
+	// 缺省的 OPENAI_API_KEY 设了也不能发给自定义地址。
+	t.Setenv("OPENAI_API_KEY", "sk-should-not-leak")
 	var gotAuth []string
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

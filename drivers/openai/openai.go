@@ -20,8 +20,8 @@
 // api_key 只供进程内嵌入（桌面 App 从钥匙串取出后传入），配置文件里别写明文。
 //
 // endpoint 不是官方地址（主机不是 api.openai.com，例如本机 Ollama / vLLM / 自建兼容服务）时：
-//   - 密钥可以不填（没给 api_key、缺省的 OPENAI_API_KEY 也没设），这时不发 Authorization 头；
-//     显式写了 api_key_env 却没设，仍然报错（说明配置写错了）。
+//   - 不读缺省的 OPENAI_API_KEY（免得把 OpenAI 的密钥发给第三方）；要密钥就显式写 api_key_env 或 api_key，
+//     都没写就不发 Authorization 头。显式写了 api_key_env 却没设，仍然报错（说明配置写错了）。
 //   - Spec.Upstream 留空：背后不一定是 OpenAI 的模型，不拿 openai/ 的价格去算钱。
 package openai
 
@@ -105,14 +105,17 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	c.Endpoint = strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/")
 
 	key := c.APIKey
-	if key == "" {
+	official := isOfficial(c.Endpoint)
+	if key == "" && (official || c.APIKeyEnv != "") {
+		// 缺省的 OPENAI_API_KEY 只用于官方地址：自定义地址背后可能是第三方中转，
+		// 不能把 OpenAI 的密钥悄悄发过去。自定义地址要密钥就显式写 api_key_env 或 api_key。
 		env := c.APIKeyEnv
 		if env == "" {
 			env = defaultKeyEnv
 		}
 		key = os.Getenv(env)
-		// 官方地址必须有密钥；自定义地址（本机 Ollama 等）可以没有，但显式指定的环境变量没设算配置错误。
-		if key == "" && (isOfficial(c.Endpoint) || c.APIKeyEnv != "") {
+		// 官方地址必须有密钥；自定义地址显式指定的环境变量没设算配置错误。
+		if key == "" {
 			return nil, fmt.Errorf("openai: env %s is not set", env)
 		}
 		c.APIKeyEnv = env
