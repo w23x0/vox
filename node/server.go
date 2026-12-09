@@ -103,6 +103,8 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		if h.Profile != "" {
 			return nil, fmt.Errorf("%w：list 不带 profile", ErrBadRequest)
 		}
+	case OpTalk:
+		need = stream.RightPublish
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
