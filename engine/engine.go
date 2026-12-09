@@ -137,9 +137,10 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	t := &Tenant{
 		id: cfg.ID, e: e, ctx: ctx, cancel: cancel,
-		max:      cfg.MaxSessions,
-		stats:    &routeStats{m: map[string]*CandidateStats{}},
-		sessions: map[string]*Session{},
+		max:       cfg.MaxSessions,
+		stats:     &routeStats{m: map[string]*CandidateStats{}},
+		upstreams: &routeStats{m: map[string]*CandidateStats{}},
+		sessions:  map[string]*Session{},
 	}
 	t.set.Store(ps)
 	e.tenants[cfg.ID] = t
@@ -250,6 +251,8 @@ type Tenant struct {
 	set    atomic.Pointer[profileSet] // 当前的 profile，Replace 整体替换
 	max    int
 	stats  *routeStats
+	// upstreams 按上游模型（Spec.Upstream）记本机直连厂商的延迟，见 UpstreamLatency。
+	upstreams *routeStats
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -320,6 +323,69 @@ func (t *Tenant) Lendable() []ProfileInfo {
 		out = append(out, pi)
 	}
 	return out
+}
+
+// Profile 按名字查一个 profile 的摘要（隐藏的也查得到）。
+func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
+	ps := t.profiles()
+	if m, ok := ps.models[name]; ok {
+		return ProfileInfo{Name: name, Driver: m.driver, Spec: specOf(m.model)}, true
+	}
+	if rc, ok := ps.routes[name]; ok {
+		pi := ProfileInfo{Name: name, Route: t.routeInfo(ps, rc)}
+		for _, c := range rc.Candidates {
+			if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
+				break
+			}
+		}
+		return pi, true
+	}
+	return ProfileInfo{}, false
+}
+
+// UpstreamLatency 返回本机直连某个上游模型（模型目录里的 "provider/id"，即 Spec.Upstream）最近的延迟统计。
+// 所有本机直连、声明了这个上游的会话都会顺手记一份（口径同选路统计：第一帧输入到第一帧输出，
+// 没有输入时是开会话到第一帧输出——实时模型的第一帧是上游就绪），Samples 为 0 表示还没测过。
+func (t *Tenant) UpstreamLatency(upstream string) CandidateStats { return t.upstreams.get(upstream) }
+
+// IssueToken 用 profile 的长期密钥签一张短期令牌（见 contract.TokenIssuer），交给替本机调模型的机器。
+// 只认直连厂商的 driver profile：路线要先选路才知道是哪个模型，经别的机器调的模型密钥不在本机。
+func (t *Tenant) IssueToken(ctx context.Context, profile string, o contract.TokenOptions) (contract.ShortToken, error) {
+	ti, driver, err := t.tokenIssuer(profile)
+	if err != nil {
+		return contract.ShortToken{}, err
+	}
+	tok, err := ti.IssueToken(ctx, o)
+	if err != nil {
+		return contract.ShortToken{}, err
+	}
+	tok.Driver = driver
+	return tok, nil
+}
+
+// CanIssueToken 报告 profile 能不能签短期令牌（不真的去签）。
+func (t *Tenant) CanIssueToken(profile string) bool {
+	_, _, err := t.tokenIssuer(profile)
+	return err == nil
+}
+
+func (t *Tenant) tokenIssuer(profile string) (contract.TokenIssuer, string, error) {
+	ps := t.profiles()
+	bm, ok := ps.models[profile]
+	if !ok {
+		if _, isRoute := ps.routes[profile]; isRoute {
+			return nil, "", fmt.Errorf("%w: %q is a route; tokens are issued by a single driver profile", contract.ErrNoToken, profile)
+		}
+		return nil, "", fmt.Errorf("%w: %q", ErrUnknownProfile, profile)
+	}
+	if s := specOf(bm.model); s != nil && s.Node != "" {
+		return nil, "", fmt.Errorf("%w: %q is called on machine %s, its key is not here", contract.ErrNoToken, profile, s.Node)
+	}
+	ti, ok := bm.model.(contract.TokenIssuer)
+	if !ok {
+		return nil, "", fmt.Errorf("%w: %q (driver %s)", contract.ErrNoToken, profile, bm.driver)
+	}
+	return ti, bm.driver, nil
 }
 
 // Session 按 ID 查会话。

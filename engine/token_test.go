@@ -1,0 +1,104 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/queue"
+)
+
+func tokenTenant(t *testing.T) *Tenant {
+	t.Helper()
+	e := New(nil)
+	t.Cleanup(func() { e.Shutdown(context.Background()) })
+	ten, err := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
+		"live":  {Driver: "echo", Config: json.RawMessage(`{"upstream":"p/live","ready":true,"delay_ms":30}`)},
+		"other": {Driver: "engine-test-hop", Config: json.RawMessage(`{"node":"friend"}`)},
+		"route": {Route: &RouteConfig{Candidates: []string{"live"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ten
+}
+
+func TestIssueToken(t *testing.T) {
+	ten := tokenTenant(t)
+	tok, err := ten.IssueToken(context.Background(), "live", contract.TokenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok.Driver != "echo" || len(tok.Config) == 0 || time.Until(tok.ExpiresAt) <= 0 {
+		t.Fatalf("token %+v", tok)
+	}
+	if !ten.CanIssueToken("live") || ten.CanIssueToken("route") || ten.CanIssueToken("other") || ten.CanIssueToken("nope") {
+		t.Fatal("CanIssueToken")
+	}
+	if _, err := ten.IssueToken(context.Background(), "route", contract.TokenOptions{}); !errors.Is(err, contract.ErrNoToken) {
+		t.Fatalf("route: %v", err)
+	}
+	if _, err := ten.IssueToken(context.Background(), "other", contract.TokenOptions{}); !errors.Is(err, contract.ErrNoToken) {
+		t.Fatalf("hop model on another machine: %v", err)
+	}
+	m, err := contract.OpenToken(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := m.(contract.Describer).Spec(); s.Upstream != "p/live" {
+		t.Fatalf("opened spec %+v", s)
+	}
+}
+
+// 临时模型开会话：照样走钩子和延迟统计；本机直连的按上游模型记一份，不进按 profile 名的选路统计。
+func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
+	ten := tokenTenant(t)
+	tok, _ := ten.IssueToken(context.Background(), "live", contract.TokenOptions{})
+	m, err := contract.OpenToken(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ten.UpstreamLatency("p/live").Samples != 0 {
+		t.Fatal("no samples yet")
+	}
+	s, err := ten.OpenModel(context.Background(), AdHocModel{Name: "peer/x", Driver: "echo", Model: m}, OpenOptions{Mode: contract.Duplex, Caller: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := s.Info()
+	if info.Profile != "peer/x" || info.Driver != "echo" || info.Upstream != "p/live" || info.Node != "" || info.Security != contract.SecurityDirect || info.Caller != "x" {
+		t.Fatalf("info %+v", info)
+	}
+	sub := s.Subscribe(queue.Reliable, 8)
+	s.Start()
+	if f := <-sub.C(); !f.IsControl(contract.CtlReady) {
+		t.Fatalf("first frame %v", f)
+	}
+	s.Cancel()
+	<-s.Done()
+	if st := ten.UpstreamLatency("p/live"); st.Samples != 1 || st.Latency <= 0 {
+		t.Fatalf("upstream stats %+v", st)
+	}
+	if st := ten.stats.get("peer/x"); st.Samples != 0 {
+		t.Fatalf("ad-hoc session went into route stats: %+v", st)
+	}
+	// profile 会话同样记进按上游的统计（顺手更新）。
+	s2, err := ten.Open(context.Background(), OpenOptions{Profile: "live", Mode: contract.Duplex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub2 := s2.Subscribe(queue.Reliable, 8)
+	s2.Start()
+	<-sub2.C()
+	s2.Cancel()
+	<-s2.Done()
+	if st := ten.UpstreamLatency("p/live"); st.Samples != 2 {
+		t.Fatalf("profile session should also feed the upstream stats: %+v", st)
+	}
+	if st := ten.stats.get("live"); st.Samples != 1 {
+		t.Fatalf("profile stats %+v", st)
+	}
+}
