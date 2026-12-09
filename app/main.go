@@ -105,7 +105,7 @@ func main() {
 	if *listen != "" {
 		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 			go func() {
-				err := svc.Start(pipeline.Config{Kind: pipeline.Listen, Program: *listen, Output: *out, Source: *from, Target: *to})
+				err := svc.Start(pipeline.Config{Kind: pipeline.Listen, Program: *listen, Output: *out, Source: *from, Target: *to, Captions: true, Audio: true})
 				if err != nil {
 					log.Printf("-listen %s: %v", *listen, err)
 				}

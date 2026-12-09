@@ -191,13 +191,13 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	var log statusLog
 	cb := Callbacks{Status: log.add}
 	// 听进来：抓子进程的声音 → 回环 → 播到 sandbox_out2
-	listen, err := Start(sys, ten, Config{Kind: Listen, Program: os.Args[0], Target: "zh", Output: "sandbox_out2"}, cb)
+	listen, err := Start(sys, ten, Config{Kind: Listen, Program: os.Args[0], Target: "zh", Output: "sandbox_out2", Captions: true, Audio: true}, cb)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listen.Stop()
 	// 说出去：把 sandbox_speaker 的 monitor 当麦克风 → 回环 → 虚拟麦克风
-	speak, err := Start(sys, ten, Config{Kind: Speak, Mic: "sandbox_speaker.monitor", Target: "zh"}, cb)
+	speak, err := Start(sys, ten, Config{Kind: Speak, Mic: "sandbox_speaker.monitor", Target: "zh", Captions: true, Audio: true}, cb)
 	if err != nil {
 		t.Fatal(err)
 	}

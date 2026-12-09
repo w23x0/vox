@@ -37,9 +37,17 @@ export function why(t: LiveTranslate | null | undefined, src: string, dst: strin
 
 export const usable = (models: Model[]) => models.filter((m) => !m.unavailable);
 
-// autoPick 和 Go 的 Pick（不指定模型时）一样：按顺序取第一个做得到的。
-export function autoPick(models: Model[], src: string, dst: string, name: Names): Model | undefined {
-  return usable(models).find((m) => !why(m.translate, src, dst, name));
+// noAudioOut 和 Go 的 errNoAudioOut 一致：开着译音输出时，模型还得出译音。
+export const noAudioOut = "不出译音，只能关掉译音、只开字幕";
+
+// whyModel 说明模型在这条流水线上为什么用不了（语种、译音），用得了返回空串。
+export function whyModel(m: Model, src: string, dst: string, audio: boolean, name: Names): string {
+  return why(m.translate, src, dst, name) || (audio && !m.audioOut ? noAudioOut : "");
+}
+
+// autoPick 和 Go 的 Pick（不指定模型时）一样：按顺序取第一个做得到的。audio = 流水线开着译音输出。
+export function autoPick(models: Model[], src: string, dst: string, audio: boolean, name: Names): Model | undefined {
+  return usable(models).find((m) => !whyModel(m, src, dst, audio, name));
 }
 
 // codes 把一组语种代码按显示名表的顺序排好，表里没有的放最后。

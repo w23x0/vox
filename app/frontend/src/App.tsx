@@ -21,7 +21,7 @@ import HotkeySettings from "./HotkeySettings";
 import ModelSettings, { keysSummary } from "./ModelSettings";
 import ApiSettings from "./ApiSettings";
 import { Switch } from "@/components/ui/switch";
-import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, type Names } from "./lang";
+import { autoPick, canSource, canTarget, makeNames, sourceUniverse, targetUniverse, usable, why, whyModel, type Names } from "./lang";
 
 // —— 主窗口字幕记录 ——
 // 后端推来的是"同一句话的完整快照"，按 ID 覆盖即可；译文用 ref 挂到对应原文那一行。
@@ -62,6 +62,11 @@ type Settings = {
   mic: string;
   listenModel?: string; // 用哪个模型（profile 名），空 = 按语种自动选
   speakModel?: string;
+  // 每条流水线的输出开关（各自独立）：字幕、译音（听懂别人 = 耳机，让别人听懂我 = 虚拟麦克风）。
+  listenCaptions: boolean;
+  listenAudio: boolean;
+  speakCaptions: boolean;
+  speakAudio: boolean;
   overlay: SavedOverlay; // Go 侧不存设置，每次启动由这里推过去
   vrchat?: VRChatConfig; // 同上；从没存过时取 Go 的默认设置
   hotkeys?: boolean; // 用户启用过全局热键：启动时自动重新绑定（桌面记得按键，一般不再弹框）
@@ -73,6 +78,10 @@ const defaults: Settings = {
   speakDst: "en",
   program: "",
   mic: "",
+  listenCaptions: true,
+  listenAudio: true,
+  speakCaptions: true,
+  speakAudio: true,
   overlay: { enabled: false, includeSpeak: false },
 };
 function loadSettings(): Settings {
@@ -201,9 +210,24 @@ export default function App() {
             onClear={() => setBoards((b) => ({ ...b, listen: emptyBoard() }))}
             keyReady={ready}
             audioOK={audio.ok}
+            captions={settings.listenCaptions}
+            audio={settings.listenAudio}
             outputs={
               <>
-                <Output label="耳机" hint="译音播到系统默认的输出设备" />
+                <Output
+                  label="字幕"
+                  hint="译文显示在下面，也送给悬浮字幕"
+                  checked={settings.listenCaptions}
+                  disabled={isActive(status[Kind.Listen])}
+                  onChange={(listenCaptions) => update({ listenCaptions })}
+                />
+                <Output
+                  label="耳机"
+                  hint="译音播到系统默认的输出设备"
+                  checked={settings.listenAudio}
+                  disabled={isActive(status[Kind.Listen])}
+                  onChange={(listenAudio) => update({ listenAudio })}
+                />
                 <Output
                   label="悬浮字幕"
                   hint={overlayOff ? overlay.support?.reason || "当前桌面不支持" : "叠在所有窗口上面，包括全屏游戏和视频"}
@@ -234,9 +258,24 @@ export default function App() {
             onClear={() => setBoards((b) => ({ ...b, speak: emptyBoard() }))}
             keyReady={ready}
             audioOK={audio.ok}
+            captions={settings.speakCaptions}
+            audio={settings.speakAudio}
             outputs={
               <>
-                <Output label="Vox 虚拟麦克风" hint="在 Discord、游戏里把它选为输入设备，对方听到译后的声音" />
+                <Output
+                  label="字幕"
+                  hint="译文显示在下面，也送给 VRChat 聊天框和悬浮字幕"
+                  checked={settings.speakCaptions}
+                  disabled={isActive(status[Kind.Speak])}
+                  onChange={(speakCaptions) => update({ speakCaptions })}
+                />
+                <Output
+                  label="Vox 虚拟麦克风"
+                  hint="在 Discord、游戏里把它选为输入设备，对方听到译后的声音"
+                  checked={settings.speakAudio}
+                  disabled={isActive(status[Kind.Speak])}
+                  onChange={(speakAudio) => update({ speakAudio })}
+                />
                 <Output
                   label="VRChat 聊天框"
                   hint={
@@ -302,8 +341,8 @@ function NavGroup({ children }: { children: ReactNode }) {
   return <div className="px-1.5 pt-3 pb-1 text-xs text-muted-foreground first:pt-0">{children}</div>;
 }
 
-// Output 是面板里「送到」的一行：这一路的结果去哪儿。没有开关的是一直送的（耳机、虚拟麦克风）。
-// 常用的开关放在这里，细节（样式、地址、名单）点「设置」进对应一节。
+// Output 是面板里「送到」的一行：这一路的结果去哪儿，每行一个开关。
+// 字幕、译音（耳机 / 虚拟麦克风）在开始时生效，翻译中不能改；细节（样式、地址、名单）点「设置」进对应一节。
 function Output(p: {
   label: string;
   hint: string;
@@ -490,6 +529,8 @@ type PanelProps = {
   onClear: () => void;
   keyReady: boolean;
   audioOK: boolean;
+  captions: boolean; // 输出开关：字幕
+  audio: boolean; // 输出开关：译音（耳机 / 虚拟麦克风）
   outputs: ReactNode; // 「送到」：这一路的结果去哪儿
 };
 
@@ -539,6 +580,8 @@ function Panel(p: PanelProps) {
       source: p.src,
       target: p.dst,
       model: p.model,
+      captions: p.captions,
+      audio: p.audio,
     }).catch((e) => setError(errMsg(e)));
   };
 
@@ -575,7 +618,7 @@ function Panel(p: PanelProps) {
   // 模型和语种的选项：内核报了什么能力就列什么，做不到的置灰并写明原因（判断见 lang.ts）。
   const chosen = p.models.find((m) => m.name === p.model);
   const candidates = chosen ? [chosen] : usable(p.models);
-  const picked = chosen ?? autoPick(p.models, p.src, p.dst, p.names);
+  const picked = chosen ?? autoPick(p.models, p.src, p.dst, p.audio, p.names);
   const noModel = usable(p.models).length === 0 ? "未填写密钥" : "";
   const srcOptions = sourceUniverse(p.models, p.langs).map((c) => {
     const ok = candidates.some((m) => canSource(m.translate, c));
@@ -591,18 +634,20 @@ function Panel(p: PanelProps) {
   const modelOptions = [
     { value: AUTO_MODEL, label: "自动选择", note: picked && !chosen ? `（将用${picked.title}）` : "" },
     ...p.models.map((m) => {
-      const reason = m.unavailable || why(m.translate, p.src, p.dst, p.names);
+      const reason = m.unavailable || whyModel(m, p.src, p.dst, p.audio, p.names);
       return { value: m.name, label: m.title, disabled: !!reason, note: reason ? `（${reason}）` : "" };
     }),
   ];
   // 指定的模型或自动选中的模型做不到这对语种时，在按钮旁边说明。
-  const pairProblem = noModel
-    ? ""
-    : chosen
-      ? chosen.unavailable || why(chosen.translate, p.src, p.dst, p.names)
-      : picked
-        ? ""
-        : `已填密钥的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
+  const pairProblem = !p.captions && !p.audio
+    ? "字幕和译音至少要开一个"
+    : noModel
+      ? ""
+      : chosen
+        ? chosen.unavailable || whyModel(chosen, p.src, p.dst, p.audio, p.names)
+        : picked
+          ? ""
+          : `已填密钥的模型里，没有能把${p.names(p.src)}译成${p.names(p.dst)}的`;
   const noList = picked && picked.translate && !picked.translate.targets?.length;
 
   return (

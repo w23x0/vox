@@ -83,7 +83,7 @@ func run(list bool, listen string, speak bool, mic, out, from, to, profile strin
 		return nil
 	}
 
-	cfg := pipeline.Config{Source: from, Target: to, Model: profile}
+	cfg := pipeline.Config{Source: from, Target: to, Model: profile, Captions: true, Audio: true}
 	switch {
 	case listen != "" && !speak:
 		cfg.Kind, cfg.Program, cfg.Output = pipeline.Listen, listen, out

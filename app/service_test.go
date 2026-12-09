@@ -32,8 +32,8 @@ func TestStartWithoutAudioServer(t *testing.T) {
 		t.Fatalf("AudioStatus 应为不可用且带原因，实际 %+v", st)
 	}
 	for _, cfg := range []pipeline.Config{
-		{Kind: pipeline.Listen, Program: "firefox", Target: "zh"},
-		{Kind: pipeline.Speak, Target: "en"},
+		{Kind: pipeline.Listen, Program: "firefox", Target: "zh", Captions: true, Audio: true},
+		{Kind: pipeline.Speak, Target: "en", Captions: true, Audio: true},
 	} {
 		t0 := time.Now()
 		err := s.Start(cfg)
