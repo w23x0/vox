@@ -30,8 +30,8 @@ func TestMigrateLegacy(t *testing.T) {
 	}
 	l, s := st.Listen, st.Speak
 	if l.Kind != pipeline.Listen || l.Source != "ja" || l.Target != "zh" || l.Program != "firefox" || l.Mic != "" ||
-		l.Model != "dashscope/livetranslate-src" || !l.Captions || !l.Audio {
-		t.Errorf("listen = %+v", l)
+		l.Model != "dashscope/qwen3.5-livetranslate-flash-realtime" || !l.Captions || !l.Audio {
+		t.Errorf("listen = %+v（旧版预设名应换成对应的内置渠道模型）", l)
 	}
 	if s.Kind != pipeline.Speak || s.Source != "auto" || s.Target != "ja" || s.Mic != "alsa_input.usb" || s.Program != "" ||
 		s.Model != "" || !s.Captions || !s.Audio {
@@ -128,5 +128,23 @@ func TestLoadSettingsFillsDefaults(t *testing.T) {
 	}
 	if st.Listen.Kind != pipeline.Listen || st.Listen.Target != "ko" || st.Speak != defaultSettings().Speak || !reflect.DeepEqual(st.Overlay.Style, captionstyle.Default()) {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// 设置文件里存的是旧版预设的模型名：读出来换成对应的内置渠道模型，别的名字不动。
+func TestLoadSettingsMigratesModel(t *testing.T) {
+	path := tempConfig(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"listen":{"model":"openai/translate"},"speak":{"model":"ollama/my-live"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, _, err := loadSettingsFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Listen.Model != "openai/gpt-realtime-translate" || st.Speak.Model != "ollama/my-live" {
+		t.Fatalf("listen %q speak %q", st.Listen.Model, st.Speak.Model)
 	}
 }

@@ -3,6 +3,7 @@ package dashscope
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/w23x0/Vox/contract"
 )
@@ -31,3 +32,13 @@ func (Driver) ChannelConfig(m contract.ChannelModel) (json.RawMessage, error) {
 	}
 	return json.Marshal(config{Model: m.Model, Endpoint: ep, APIKey: m.APIKey})
 }
+
+// liveTargets 是实时翻译能出「译文 + 译音」的语种（百炼实时翻译文档「支持的语种」表，2026-11）。
+// 只出文本的另外 31 种不列：调用方声明的是译音能力，Spec 里也只有一种输出形态。
+var liveTargets = []string{
+	"zh", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar", "th", "vi", "id", "ms", "fil",
+	"tr", "hi", "ur", "fa", "he", "nl", "pl", "cs", "sv", "da", "nb", "fi", "is",
+}
+
+// liveSources 是 3.5 能指定的源语种：上面那些加粤语（同一张表）。
+var liveSources = slices.Concat(liveTargets, []string{"yue"})

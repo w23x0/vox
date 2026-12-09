@@ -78,14 +78,14 @@ type Route struct {
 	// Security 是整条路线的安全等级（direct / own / other / unknown），Path 是它给人看的说法。
 	Security contract.Security `json:"security"`
 	Path     string            `json:"path"`
-	Vendor   string            `json:"vendor"` // 厂商显示名
-	Model    string            `json:"model"`  // 模型显示名
+	Channel  string            `json:"channel"` // 渠道名
+	Model    string            `json:"model"`   // 模型显示名
 }
 
-// routeOf 把内核的会话信息翻成给人看的路线。m 是选中的模型，提供厂商和模型的显示名。
+// routeOf 把内核的会话信息翻成给人看的路线。m 是选中的模型，提供渠道和模型的显示名。
 // name 把机器身份换成用户在名单里起的名字（可为 nil；返回空 = 没起过名字，界面显示身份的前几位）。
 func routeOf(info engine.SessionInfo, m Model, name func(string) string) *Route {
-	r := &Route{Machine: "本机", Node: info.Node, Security: info.Security, Vendor: m.VendorName, Model: m.Title}
+	r := &Route{Machine: "本机", Node: info.Node, Security: info.Security, Channel: m.Channel, Model: m.Title}
 	if info.Node != "" {
 		r.Machine = ""
 		if name != nil {
@@ -145,7 +145,8 @@ type Pipeline struct {
 var audioGiveUp = 30 * time.Second
 
 // Start 打开采集（和开着译音时的播放）、启动会话循环。采集或播放打不开（比如程序没在出声）会直接返回错误。
-func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipeline, error) {
+// models 是可选的模型（Models 的结果），按 cfg.Model 和语种从里面挑（见 Pick）。
+func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb Callbacks) (*Pipeline, error) {
 	if cfg.Target == "" {
 		return nil, errors.New("pipeline: target language is required")
 	}
@@ -158,7 +159,7 @@ func Start(sys *audio.System, t *engine.Tenant, cfg Config, cb Callbacks) (*Pipe
 	if cfg.Source == "auto" {
 		cfg.Source = ""
 	}
-	m, err := Pick(Models(t), cfg.Model, cfg.Source, cfg.Target, cfg.Audio, LanguageName)
+	m, err := Pick(models, cfg.Model, cfg.Source, cfg.Target, cfg.Audio, LanguageName)
 	if err != nil {
 		return nil, err
 	}

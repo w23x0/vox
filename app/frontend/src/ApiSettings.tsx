@@ -108,7 +108,7 @@ export default function ApiSettings() {
             {st?.tokenFile && <span className="text-xs text-muted-foreground">也存在 {st.tokenFile}</span>}
           </Row>
           <div className="text-xs text-muted-foreground">
-            调用时带上请求头 <code>Authorization: Bearer &lt;令牌&gt;</code>。模型名用「模型」页里的名字，例如 dashscope/livetranslate。
+            调用时带上请求头 <code>Authorization: Bearer &lt;令牌&gt;</code>。模型名用「模型」页里每个模型后面的灰色名字（渠道 ID/模型名），例如 dashscope/qwen-flash；本机接口只列能做文本的模型。
           </div>
           {error && <div className="text-destructive">{error}</div>}
         </CardContent>
