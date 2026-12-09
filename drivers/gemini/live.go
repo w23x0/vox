@@ -117,7 +117,7 @@ type liveParams struct {
 	Source       string `json:"source_language"`      // 原文转写的语种提示（languageCodes）；auto / 空 = 自动
 	Voice        string `json:"voice"`                // 预置音色名；翻译模型不给时上游模仿说话人音色
 	Instructions string `json:"instructions"`         // 系统提示（也可以用 system 消息帧）
-	Modality     string `json:"modality"`             // audio（默认）/ text
+	Modality     string `json:"modality"`             // audio（默认）/ text；翻译模型只收 audio
 }
 
 func (m *liveModel) wsURL() string {
@@ -149,6 +149,11 @@ func (m *liveModel) setup(p liveParams, instructions string) (map[string]any, er
 	gen := map[string]any{"responseModalities": []string{modality}}
 	if p.Voice != "" {
 		gen["speechConfig"] = map[string]any{"voiceConfig": map[string]any{"prebuiltVoiceConfig": map[string]any{"voiceName": p.Voice}}}
+	}
+	if m.translate && modality != "AUDIO" {
+		// 翻译文档（live-translate.md）和模型页只给了 responseModalities ["AUDIO"]，输出写的是「译音 + 转写」，
+		// 没说能只出文字；不确定上游接不接，宁可报错也不让调用方以为省掉了译音。
+		return nil, fmt.Errorf("%w: gemini: %s 只能输出译音（文档没有只出文字的用法），不收 modality=%q", contract.ErrBadInput, m.cfg.Model, p.Modality)
 	}
 	if m.translate {
 		target := p.Target

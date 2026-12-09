@@ -291,6 +291,12 @@ func TestBadInput(t *testing.T) {
 	if !errors.Is(err, contract.ErrBadInput) {
 		t.Errorf("target_language on chat model: err = %v", err)
 	}
+	// 翻译模型不能只出文字（文档只给了 AUDIO），在建连之前就报错。
+	tm, _ := Driver{}.Open(json.RawMessage(`{"model":"gemini-4-live-translate","api_key":"k","endpoint":"http://127.0.0.1:1"}`))
+	err = tm.Run(context.Background(), contract.Call{Mode: contract.Duplex, Params: json.RawMessage(`{"modality":"text"}`), Report: func(contract.Usage) {}})
+	if !errors.Is(err, contract.ErrBadInput) {
+		t.Errorf("modality=text on translate model: err = %v", err)
+	}
 	// 翻译模型不收文本。
 	srv := wsfake.New(t, nil, reply(nil), nil)
 	s := start(t, cfg(srv, "gemini-4-live-translate", "k"), `{}`)

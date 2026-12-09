@@ -33,12 +33,24 @@ func (Driver) ChannelConfig(m contract.ChannelModel) (json.RawMessage, error) {
 	return json.Marshal(config{Model: m.Model, Endpoint: ep, APIKey: m.APIKey})
 }
 
-// liveTargets 是实时翻译能出「译文 + 译音」的语种（百炼实时翻译文档「支持的语种」表，2026-11）。
-// 只出文本的另外 31 种不列：调用方声明的是译音能力，Spec 里也只有一种输出形态。
+// 语种表：百炼实时翻译文档「支持的语种」（https://platform.qianwenai.com/docs/developer-guides/speech/realtime-translation.md，
+// 英文版 docs.qwencloud.com 同一张表，2026-12-10 取）。表里的代码「可用于指定源语种与目标语种」，
+// 输出模态一栏标「音频+文本」的 29 种能出译音，标「文本」的 31 种只能只出文本。
+
+// liveTargets 是能出「译文 + 译音」的目标语种。
 var liveTargets = []string{
 	"zh", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar", "th", "vi", "id", "ms", "fil",
 	"tr", "hi", "ur", "fa", "he", "nl", "pl", "cs", "sv", "da", "nb", "fi", "is",
 }
 
-// liveSources 是 3.5 能指定的源语种：上面那些加粤语（同一张表）。
-var liveSources = slices.Concat(liveTargets, []string{"yue"})
+// liveTextOnly 是只能只出文本的 31 种。
+var liveTextOnly = []string{
+	"yue", "el", "af", "ast", "be", "bg", "bn", "bs", "ca", "ceb", "et", "gl", "gu", "hr", "hu", "jv",
+	"kk", "kn", "ky", "lv", "mk", "ml", "mr", "pa", "ro", "sk", "sl", "sw", "tg", "az", "uk",
+}
+
+// liveTextTargets 是只出文本（modality=text）时能翻成的全部目标语种。
+var liveTextTargets = slices.Concat(liveTargets, liveTextOnly)
+
+// liveSources 是 3.5 能指定的源语种：整张表。
+var liveSources = liveTextTargets
