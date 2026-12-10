@@ -68,7 +68,7 @@ func WithCatalog(c *catalog.Catalog) Option {
 	return func(e *Engine) { e.cat = func() *catalog.Catalog { return c } }
 }
 
-// WithSelector 换掉默认的选路方法（LatencySelector）。安全等级的过滤在 Selector 之前，换不掉。
+// WithSelector 换掉默认的选路方法（LatencySelector）。
 func WithSelector(s Selector) Option {
 	return func(e *Engine) { e.selector = s }
 }
