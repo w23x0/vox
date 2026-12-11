@@ -82,6 +82,8 @@ func open(c config) (contract.Model, error) {
 		}
 		return asrModel{model: m, spec: contract.Spec{
 			Modes: []contract.Mode{contract.Unary, contract.Duplex}, AudioIn: &in, Upstream: c.Upstream,
+			// 声明成识别模型，好让按能力挑模型的地方（/v1/models 等）认得它；语种它不管，什么代码都收
+			Transcribe: &contract.Transcribe{AnyLanguage: true, AutoLanguage: true},
 		}}, nil
 	}
 	if c.Audio == nil && c.Upstream == "" {

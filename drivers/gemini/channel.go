@@ -12,7 +12,11 @@ import (
 func (Driver) Channel() contract.ChannelInfo {
 	return contract.ChannelInfo{
 		Name: "Google Gemini", Endpoint: defaultEndpoint, KeyEnv: "GEMINI_API_KEY",
-		Models: []contract.KnownModel{{ID: "gemini-4-live-translate", Title: "Gemini 实时翻译"}},
+		Models: []contract.KnownModel{
+			{ID: "gemini-4-live-translate", Title: "Gemini 实时翻译"},
+			{ID: "gemini-transcribe-live-1", Title: "Gemini Transcribe Live 1 实时语音识别"},
+			{ID: "gemini-transcribe-1", Title: "Gemini Transcribe 1 语音识别（整段）"},
+		},
 	}
 }
 

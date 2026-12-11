@@ -47,6 +47,7 @@ type tokenConfig struct {
 	Endpoint   string `json:"endpoint"`
 	APIVersion string `json:"api_version"`
 	Translate  bool   `json:"translate"`
+	Transcribe bool   `json:"transcribe,omitempty"`
 	Token      string `json:"token"`
 }
 
@@ -78,7 +79,7 @@ func (m *liveModel) IssueToken(ctx context.Context, o contract.TokenOptions) (co
 	if err := json.Unmarshal(resp, &r); err != nil || !strings.HasPrefix(r.Name, tokenPrefix) {
 		return contract.ShortToken{}, fmt.Errorf("gemini: auth token: unexpected response %.200q", resp)
 	}
-	b, err := json.Marshal(tokenConfig{Model: m.cfg.Model, Endpoint: m.cfg.Endpoint, APIVersion: m.cfg.APIVersion, Translate: m.translate, Token: r.Name})
+	b, err := json.Marshal(tokenConfig{Model: m.cfg.Model, Endpoint: m.cfg.Endpoint, APIVersion: m.cfg.APIVersion, Translate: m.translate, Transcribe: m.transcribe, Token: r.Name})
 	if err != nil {
 		return contract.ShortToken{}, err
 	}
@@ -102,5 +103,8 @@ func (Driver) OpenToken(raw json.RawMessage) (contract.Model, error) {
 		tc.APIVersion = defaultAPIVersion
 	}
 	c := config{Model: tc.Model, Endpoint: strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/"), APIVersion: tc.APIVersion}
-	return &liveModel{cfg: c, translate: tc.Translate, token: tc.Token}, nil
+	if tc.Translate && tc.Transcribe {
+		return nil, fmt.Errorf("gemini: token config cannot be both translate and transcribe")
+	}
+	return &liveModel{cfg: c, translate: tc.Translate, transcribe: tc.Transcribe, token: tc.Token}, nil
 }

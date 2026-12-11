@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/w23x0/Vox/contract"
+	_ "github.com/w23x0/Vox/drivers/gemini"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
 )
@@ -208,6 +209,59 @@ func TestTranscriptionFailed(t *testing.T) {
 	cl.send(`{"type":"input_audio_buffer.commit"}`)
 	if ev := cl.next(); ev["type"] != "input_audio_buffer.committed" {
 		t.Fatalf("after failure: %v", ev)
+	}
+}
+
+// TestModelsListTranscribe：/v1/models 列出声明了识别能力的 profile（哪怕只能 Duplex），带上能力和调用方式；
+// 别的只能 Duplex 的（实时翻译）照旧不列。dashscope / gemini 只 Open 不联网。
+func TestModelsListTranscribe(t *testing.T) {
+	eng := engine.New(nil)
+	if _, err := eng.AddTenant(engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{
+		"echo-asr":  {Driver: "echo", Config: json.RawMessage(`{"asr":true}`)},
+		"ds-asr":    {Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen-audio-3.1-asr-flash","api_key":"k"}`)},
+		"gem-live":  {Driver: "gemini", Config: json.RawMessage(`{"model":"gemini-transcribe-live-1","api_key":"k"}`)},
+		"translate": {Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen3.8-livetranslate-flash-realtime","api_key":"k"}`)},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(gateway.Guard(New(gateway.HeaderResolver(eng, "local"), nil), gateway.GuardConfig{Token: rtTok, Deny: Deny}))
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+rtTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Data []struct {
+			ID         string               `json:"id"`
+			Upstream   string               `json:"upstream"`
+			Pricing    any                  `json:"pricing"`
+			Transcribe *contract.Transcribe `json:"transcribe"`
+			Modes      []string             `json:"modes"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range v.Data {
+		if m.Transcribe == nil {
+			t.Errorf("%s: no transcribe ability", m.ID)
+			continue
+		}
+		got[m.ID] = strings.Join(m.Modes, ",")
+		if m.ID == "ds-asr" && (!m.Transcribe.Diarize || m.Pricing == nil || m.Upstream != "alibaba-cn/qwen-audio-3.1-asr-flash") {
+			t.Errorf("ds-asr: %+v %+v", m, m.Transcribe)
+		}
+		if m.ID == "gem-live" && (m.Transcribe.Vocabulary != 1000 || m.Pricing == nil) {
+			t.Errorf("gem-live: %+v %+v", m, m.Transcribe)
+		}
+	}
+	want := map[string]string{"echo-asr": "unary,duplex", "ds-asr": "unary", "gem-live": "duplex"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("listed %v, want %v", got, want)
 	}
 }
 

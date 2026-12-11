@@ -1,6 +1,6 @@
 package catalog
 
-// 阿里云实时模型补充表（人工维护，合并时优先级最高）。
+// 阿里云实时模型补充表（人工维护，合并时优先级最高）。末尾另有几条上游还没收录的新模型（Google 转写）。
 //
 // 收这些是因为 models.dev 和 LiteLLM 基本不收阿里云的实时类模型（实时翻译、实时 ASR/TTS、Omni-Realtime），
 // 而它们恰好是 Vox 的主力。
@@ -134,6 +134,32 @@ func buildSupplement() []Model {
 	},
 		aliCN(map[Meter]float64{Input: 6, Output: 4.5}, aliFreeCN+"100 万 token。"),
 		aliIntl(map[Meter]float64{Input: 0.93, Output: 0.70}, aliFreeIntl+"1M tokens.")))
+
+	// ---- 整段语音识别（非实时）----
+	// qwen-audio-3.1-asr-flash：按输入、输出 token 计费（2026-12-11 在两张计价页和模型页
+	// https://help.aliyun.com/zh/model-studio/qwen-audio-3-1-asr-flash、
+	// https://www.alibabacloud.com/help/en/model-studio/qwen-audio-3-1-asr-flash 核对）。
+	// 计价页写「仅北京有免费额度」。
+	ws := Model{ID: "qwen-audio-3.1-asr-flash", Name: "Qwen-Audio 3.1 ASR Flash", Kind: KindASR,
+		Input: []string{Audio}, Output: []string{Text}, Note: "整段识别（同步接口）。按输入、输出 token 计费，响应里另给音频秒数。"}
+	cn := aliCN(map[Meter]float64{Input: 0.8, Output: 2.7}, aliFreeCN+"100 万 token（90 天）。")
+	cn.Checked = "2026-12-11"
+	intl := aliIntl(map[Meter]float64{Input: 0.15, Output: 0.47}, "No free quota (pricing page: free quota is Beijing only).")
+	intl.Checked, intl.Ref = "2026-12-11", "https://www.alibabacloud.com/help/en/model-studio/qwen-audio-3-1-asr-flash" // 美元价在英文模型页上读到
+	add(aliBoth(ws, cn, intl))
+
+	// ---- Google Gemini 转写（2026-12-10 发布，models.dev / LiteLLM 还没有）----
+	// 模型页的付费价，每百万 token（美元）；输入只有音频，所以 input 和 input_audio 同价，driver 报不报音频细分都算得对。
+	// 免费层不收费。https://ai.google.dev/gemini-api/docs/models/gemini-transcribe-live-1、…/gemini-transcribe-1（2026-12-11 取）
+	gt := func(id, name string, rt bool, in, out float64, ctx, maxOut int64, note string) Model {
+		return Model{Provider: "google", ID: id, Name: name, Kind: KindASR, Realtime: rt, Input: []string{Audio}, Output: []string{Text},
+			MaxInput: ctx, MaxOutput: maxOut, Released: "2026-12-10", Note: note,
+			Price: &Price{Currency: "USD", Rates: map[Meter]float64{Input: in, InputAudio: in, Output: out}, Source: "vox",
+				Ref: "https://ai.google.dev/gemini-api/docs/models/" + id, Checked: "2026-12-11", Note: "Free tier: free of charge."}}
+	}
+	s = append(s,
+		gt("gemini-transcribe-live-1", "Gemini Transcribe Live 1", true, 2.5, 15, 32768, 8192, "Live API 流式转写，单次会话最长 10 分钟。"),
+		gt("gemini-transcribe-1", "Gemini Transcribe 1", false, 1.25, 7.5, 1048576, 262144, "整段转写（Interactions API），最长 8 小时；分说话人时最长 15 分钟。"))
 
 	// ---- 实时语音合成：按输入字符计费（每万字符 x 元 → 每 100 万字符 100x 元），输出不计费 ----
 	tts := func(id, name, note string, cnPer10k, intlPer10k float64, cnNote, intlNote string) []Model {

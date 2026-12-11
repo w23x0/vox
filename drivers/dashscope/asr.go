@@ -1,12 +1,19 @@
 package dashscope
 
-// 语音识别（ASR）。仅对照文档 / SDK，未真测：本仓库没有百炼密钥，下面五种请求形状都只和官方 SDK、
-// 官方文档样例、以及 w23x0/dictate 的 src/asr/（当查漏清单）对过，没有连过真服务。
+// 语音识别（ASR）。
+//
+// **真测过的只有 qwen-audio-3.1-asr-flash**（dashscope 接口、Unary，2026-12-11，北京站密钥；
+// 经 /v1/realtime?intent=transcription 手动提交一段 2.2 秒真人声，识别正确，用量按 token 回来；
+// 再试过 source_language → language_hints、vocabulary → 即时热词、diarize → 说话人分离，见 gateway/compatgw/live_dashscope_test.go）。
+// 其余接口（openai / ws / realtime / filetrans）和别的模型仍然只和官方 SDK、官方文档样例、
+// 以及 w23x0/dictate 的 src/asr/（当查漏清单）对过，没有连过真服务（qwen3-asr 系账号欠费，打不通）。
 //
 // 出处：
 //
 //	SDK   dashscope-sdk-python v2.1.5，commit 6ecd574b90d3e02a2de3710032616d956fe14733（2026-12-04）
 //	文档  百炼「Qwen-ASR API 参考」「Qwen-ASR-Realtime 客户端事件 / 服务端事件」（2026-12 抓取）
+//	      千问平台「Qwen-Audio-ASR HTTP API」「Qwen-Audio-ASR-Streaming 客户端事件」「提升识别准确率」
+//	      （https://platform.qianwenai.com/docs/api-reference/speech-recognition/qwen-audio-asr/http-api.md 等，2026-12-11 取）
 //
 // 五种接口，按模型名分（配置里 asr_api 可以强制指定）：
 //
@@ -14,7 +21,8 @@ package dashscope
 //	openai     qwen3-asr-flash                         {endpoint}/compatible-mode/v1/chat/completions，input_audio 数据 URL + asr_options（文档）
 //	dashscope  qwen-audio-3.x-asr-flash                /api/v1/services/aigc/multimodal-generation/generation，X-DashScope-SSE: disable。
 //	                                                   qwen3-asr 系：content [{"audio": 数据 URL}] + parameters.asr_options（文档）；
-//	                                                   qwen-audio-3.x：input_audio + parameters.format/sample_rate（SDK examples/…/asr_http_stream.py）
+//	                                                   qwen-audio-3.x：input_audio + parameters.format/sample_rate、language_hints、
+//	                                                   vocabulary、speaker_diarization_enabled（Qwen-Audio-ASR HTTP API 文档；3.1 真测）
 //	ws         …-streaming、…-message、paraformer-realtime-*、fun-asr…-realtime
 //	                                                   wss://{host}/api-ws/v1/inference，run-task / finish-task（SDK transport/ws.py、resources/audio/asr.py）
 //	realtime   qwen3-asr-flash-realtime                wss://{host}/api-ws/v1/realtime?model=…，session.update / input_audio_buffer.append /
@@ -26,8 +34,9 @@ package dashscope
 // 输入：16 kHz 单声道 PCM16 音频帧（Spec.AudioIn 声明，网关负责重采样）。整段类接口（openai / dashscope / filetrans）
 // 把收到的音频包成 WAV 一次送出，只支持 Unary；流式接口（ws / realtime）支持 Duplex（边说边出字幕）和 Unary（送完出全文）。
 // 输出：Unary 是一个纯文本帧（全文）+ turn_end；Duplex 是原文字幕快照（contract.Caption，role=source，同一句同一 ID，句末 final）。
-// 调用参数：{"language":"zh","enable_itn":true}，都可省；source_language 是 language 的别名（/v1/realtime 开原文识别时网关给的名字）。
-// 不认识的参数报错。
+// 调用参数：{"language":"zh","enable_itn":true,"vocabulary":["…"],"diarize":true}，都可省；source_language 是 language 的别名
+// （contract.Transcribe 的统一名字，/v1/realtime 开原文识别时网关也给这个）。vocabulary / diarize 只给声明了对应能力的模型
+// （见 asrAbility），enable_itn 只给 openai / dashscope 接口的 qwen3-asr 和 filetrans。不认识、不适用的参数报错。
 
 import (
 	"bytes"
@@ -44,6 +53,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,15 +137,54 @@ func (m *asrModel) Spec() contract.Spec {
 		modes = append(modes, contract.Duplex)
 	}
 	return contract.Spec{
-		Modes:    modes,
-		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: asrRate, Channels: 1},
-		Upstream: m.cfg.upstream(),
+		Modes:      modes,
+		Transcribe: m.ability(),
+		AudioIn:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: asrRate, Channels: 1},
+		Upstream:   m.cfg.upstream(),
 	}
 }
 
+// 语种表：千问平台「Qwen-Audio-ASR HTTP API」「Qwen-Audio-ASR-Streaming 客户端事件」的「支持的语言代码」（2026-12-11 取）。
+// 两边的基础表相同（30 种）；qwen-audio-3.1-asr-flash（非流式）另外多 29 种。
+var qwenAudioLangs = []string{
+	"zh", "en", "ja", "ko", "vi", "th", "id", "ms", "tl", "hi", "ar", "fr", "de", "es", "pt",
+	"ru", "it", "nl", "sv", "da", "fi", "no", "el", "pl", "cs", "hu", "ro", "bg", "hr", "sk",
+}
+
+var qwenAudio31Langs = append(slices.Clip(qwenAudioLangs),
+	"tr", "fa", "mr", "ml", "ne", "ky", "az", "ka", "hy", "sl", "sq", "et", "lv", "lt", "ca",
+	"eu", "gl", "or", "dv", "as", "kmr", "tig", "fy", "ba", "be", "tt", "ia", "mhr", "tok")
+
+// qwenAudioVocab：即时热词和预编译热词合并后最多 2000 个（超过时服务端随机选 2000 个，所以这里超过就报错，不让它悄悄丢词）。
+const qwenAudioVocab = 2000
+
+// vocabWeight 是 vocabulary 里每个词的权重：文档「调整热词权重」建议从 4 起调（范围 1～5，50 是超级热词）。
+const vocabWeight = 4
+
+// ability 是这个模型声明的识别能力。只有文档写清楚的模型才列语种表、热词、说话人分离；
+// 别的识别模型（qwen3-asr、paraformer、fun-asr……）只声明「能识别、可以给语种提示（任意代码）、不给就自动」。
+func (m *asrModel) ability() *contract.Transcribe {
+	name := strings.ToLower(m.cfg.Model)
+	switch {
+	case m.style == asrDashScope && strings.HasPrefix(name, "qwen-audio-3.1-"):
+		return &contract.Transcribe{Languages: qwenAudio31Langs, AutoLanguage: true, Diarize: true, Vocabulary: qwenAudioVocab}
+	case m.style == asrDashScope && strings.HasPrefix(name, "qwen-audio-3.0-"),
+		m.style == asrWS && strings.HasPrefix(name, "qwen-audio-3.") && strings.HasSuffix(name, "-streaming"):
+		return &contract.Transcribe{Languages: qwenAudioLangs, AutoLanguage: true, Vocabulary: qwenAudioVocab}
+	}
+	return &contract.Transcribe{AnyLanguage: true, AutoLanguage: true}
+}
+
+// qwenAudio：qwen-audio-3.x 系（参数形状按千问平台的 Qwen-Audio-ASR 文档，不是 qwen3-asr 的 asr_options）。
+func (m *asrModel) qwenAudio() bool {
+	return strings.HasPrefix(strings.ToLower(m.cfg.Model), "qwen-audio-3")
+}
+
 type asrParams struct {
-	Language  string `json:"language"`
-	EnableITN *bool  `json:"enable_itn"`
+	Language   string   `json:"language"`
+	EnableITN  *bool    `json:"enable_itn"`
+	Vocabulary []string `json:"vocabulary"`
+	Diarize    bool     `json:"diarize"`
 }
 
 func parseASRParams(raw json.RawMessage) (asrParams, error) {
@@ -147,7 +196,7 @@ func parseASRParams(raw json.RawMessage) (asrParams, error) {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&p); err != nil {
-			return asrParams{}, fmt.Errorf("%w: dashscope: bad params (known: language, enable_itn): %v", contract.ErrBadInput, err)
+			return asrParams{}, fmt.Errorf("%w: dashscope: bad params (known: source_language/language, vocabulary, diarize, enable_itn): %v", contract.ErrBadInput, err)
 		}
 	}
 	if p.Source == "auto" {
@@ -176,8 +225,8 @@ func (m *asrModel) Run(ctx context.Context, c contract.Call) error {
 	if err != nil {
 		return err
 	}
-	if p.EnableITN != nil && (m.style == asrWS || m.style == asrRealtime) {
-		return fmt.Errorf("%w: dashscope: enable_itn is not supported by %s (%s API)", contract.ErrBadInput, m.cfg.Model, m.style)
+	if err := m.checkParams(p); err != nil {
+		return err
 	}
 	switch m.style {
 	case asrWS:
@@ -206,6 +255,40 @@ func (m *asrModel) Run(ctx context.Context, c contract.Call) error {
 		return err
 	}
 	return c.Out.Put(ctx, contract.EndTurn(contract.TurnStop))
+}
+
+// checkParams 拒绝这个模型 / 接口不支持的参数（不能悄悄丢）。
+func (m *asrModel) checkParams(p asrParams) error {
+	ab := m.ability()
+	switch {
+	case p.EnableITN != nil && (m.style == asrWS || m.style == asrRealtime || m.style == asrDashScope && m.qwenAudio()):
+		// qwen-audio-3.x 的同步接口文档里没有 enable_itn（它自己做文本规范化）
+		return fmt.Errorf("%w: dashscope: enable_itn is not supported by %s (%s API)", contract.ErrBadInput, m.cfg.Model, m.style)
+	case len(p.Vocabulary) > 0 && ab.Vocabulary == 0:
+		return fmt.Errorf("%w: dashscope: %s does not take a vocabulary", contract.ErrBadInput, m.cfg.Model)
+	case len(p.Vocabulary) > ab.Vocabulary:
+		return fmt.Errorf("%w: dashscope: vocabulary has %d terms, %s takes at most %d", contract.ErrBadInput, len(p.Vocabulary), m.cfg.Model, ab.Vocabulary)
+	case p.Diarize && !ab.Diarize:
+		return fmt.Errorf("%w: dashscope: %s cannot tell speakers apart (diarize)", contract.ErrBadInput, m.cfg.Model)
+	case p.Diarize && p.Language != "":
+		// 文档：开启说话人分离后 language_hints 不生效，与其悄悄不按语种识别，不如报错
+		return fmt.Errorf("%w: dashscope: %s ignores the language when diarize is on; drop source_language or diarize", contract.ErrBadInput, m.cfg.Model)
+	}
+	for _, w := range p.Vocabulary {
+		if strings.TrimSpace(w) == "" {
+			return fmt.Errorf("%w: dashscope: empty vocabulary term", contract.ErrBadInput)
+		}
+	}
+	return nil
+}
+
+// vocabMap 把词表换成即时热词对象（词 → 权重）。
+func vocabMap(words []string) map[string]int {
+	v := make(map[string]int, len(words))
+	for _, w := range words {
+		v[w] = vocabWeight
+	}
+	return v
 }
 
 // ---------- 输入 ----------
@@ -399,10 +482,16 @@ func (m *asrModel) multimodalBody(wav []byte, p asrParams) map[string]any {
 		}
 	} else {
 		content = []any{map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": dataURL(wav)}}}
-		// SDK 样例里 sample_rate 是字符串
+		// SDK 样例和 HTTP API 文档里 sample_rate 都是字符串（真测 3.1 接受）
 		params["format"], params["sample_rate"] = "wav", strconv.Itoa(asrRate)
-		if o := asrOptions(p); len(o) > 0 {
-			params["asr_options"] = o // 文档没写 qwen-audio-3.x 认不认，给了才发（未真测）
+		if p.Language != "" {
+			params["language_hints"] = []string{p.Language} // 文档：最多 4 个，我们只给一个
+		}
+		if len(p.Vocabulary) > 0 {
+			params["vocabulary"] = vocabMap(p.Vocabulary)
+		}
+		if p.Diarize {
+			params["speaker_diarization_enabled"] = true // 文档：只有 qwen-audio-3.1-asr-flash 支持
 		}
 	}
 	return map[string]any{
@@ -450,12 +539,18 @@ func (m *asrModel) multimodal(ctx context.Context, c contract.Call, wav []byte, 
 	}
 	var resp struct {
 		Output struct {
-			Text    *string `json:"text"` // qwen-audio-3.x（SDK 样例读 output.text）
+			Text    *string `json:"text"` // qwen-audio-3.x（SDK 样例、HTTP API 文档读 output.text；真测 3.1 如此）
 			Choices []struct {
 				Message struct {
 					Content json.RawMessage `json:"content"` // qwen3-asr：[{"text":…}]
 				} `json:"message"`
 			} `json:"choices"`
+			// Sentences：qwen-audio-3.1 开了说话人分离时才有，每句带 speaker_id（HTTP API 文档）
+			Sentences []struct {
+				ID        *int64 `json:"sentence_id"`
+				Text      string `json:"text"`
+				SpeakerID *int64 `json:"speaker_id"`
+			} `json:"sentences"`
 		} `json:"output"`
 		Usage *nativeUsage `json:"usage"`
 	}
@@ -463,6 +558,26 @@ func (m *asrModel) multimodal(ctx context.Context, c contract.Call, wav []byte, 
 		return "", fmt.Errorf("dashscope: decode: %w", err)
 	}
 	resp.Usage.report(c)
+	if p.Diarize {
+		if len(resp.Output.Sentences) == 0 && resp.Output.Text != nil && strings.TrimSpace(*resp.Output.Text) != "" {
+			return "", errors.New("dashscope: diarize was on but the response has no sentences")
+		}
+		// 每句一条定稿字幕带说话人（contract.Transcribe：diarize 的结果），全文照旧由 Run 发
+		for i, s := range resp.Output.Sentences {
+			id := "s" + strconv.Itoa(i+1)
+			if s.ID != nil {
+				id = "s" + strconv.FormatInt(*s.ID, 10)
+			}
+			cp := contract.Caption{Role: contract.CaptionSource, ID: id, Text: s.Text, Final: true}
+			if s.SpeakerID != nil {
+				cp.Speaker = strconv.FormatInt(*s.SpeakerID, 10)
+			}
+			b, _ := json.Marshal(cp)
+			if err := c.Out.Put(ctx, contract.Frame{Kind: contract.KindText, Codec: contract.CodecCaption, Data: b}); err != nil {
+				return "", err
+			}
+		}
+	}
 	if len(resp.Output.Choices) > 0 {
 		if t, ok := contentText(resp.Output.Choices[0].Message.Content); ok {
 			return t, nil
@@ -780,7 +895,10 @@ func (m *asrModel) runTaskFrame(task, action string, p asrParams) map[string]any
 	}
 	params := map[string]any{"format": "pcm", "sample_rate": asrRate}
 	if p.Language != "" {
-		params["language_hints"] = []string{p.Language} // dictate 清单；SDK 的 parameters 原样透传
+		params["language_hints"] = []string{p.Language} // dictate 清单；SDK 的 parameters 原样透传；Qwen-Audio-ASR-Streaming 文档同名
+	}
+	if len(p.Vocabulary) > 0 {
+		params["vocabulary"] = vocabMap(p.Vocabulary) // Qwen-Audio-ASR-Streaming 客户端事件文档（未真测）；只有声明了热词的模型走到这里
 	}
 	return map[string]any{"header": header, "payload": map[string]any{
 		"task_group": "audio", "task": "asr", "function": "recognition",

@@ -18,6 +18,9 @@ func (Driver) Channel() contract.ChannelInfo {
 			{ID: "qwen3.8-livetranslate-flash-realtime", Title: "通义千问 3.8 实时翻译"},
 			{ID: "qwen3.5-livetranslate-flash-realtime", Title: "通义千问 3.5 实时翻译（可指定源语种）"},
 			{ID: defaultModel, Title: "通义千问 Flash"}, // 文本对话，仅对照文档，未真测
+			// 语音识别（contract.Transcribe）。整段版真测过（Unary，手动提交一段识别一段）；流式版仅对照文档，未真测。
+			{ID: "qwen-audio-3.1-asr-flash", Title: "Qwen-Audio 3.1 语音识别（整段）"},
+			{ID: "qwen-audio-3.1-asr-flash-streaming", Title: "Qwen-Audio 3.1 实时语音识别"},
 		},
 	}
 }

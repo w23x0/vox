@@ -1,15 +1,18 @@
 package dashscope
 
 // 识别的测试：driver 连本地假服务器，检查它发出的请求和官方 SDK / 文档的形状一致，再用文档里的响应样例回放。
-// 这不是真测：没有百炼密钥，没连过真服务（见 asr.go 文件头）。假服务器只回放文档样例，不模拟上游行为。
+// 这些单测本身不是真测：假服务器只回放文档样例，不模拟上游行为。真测过的只有 qwen-audio-3.1-asr-flash
+// （gateway/compatgw/live_dashscope_test.go，默认跳过），其余见 asr.go 文件头。
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -198,8 +201,20 @@ func TestASRMultimodal(t *testing.T) {
 		}
 		// SDK examples/01_atomic_capabilities/audio/asr_http_stream.py：input_audio + format/sample_rate（字符串）
 		checkWAV(t, dig(b, "input", "messages", 0, "content", 0, "input_audio", "data"), 200)
-		if dig(b, "parameters", "format") != "wav" || dig(b, "parameters", "sample_rate") != "16000" {
+		if dig(b, "parameters", "format") != "wav" || dig(b, "parameters", "sample_rate") != "16000" || dig(b, "parameters", "asr_options") != nil {
 			t.Errorf("qwen-audio body %v", b)
+		}
+		// Qwen-Audio-ASR HTTP API 文档：language_hints、vocabulary（词 → 权重）、speaker_diarization_enabled
+		if dig(b, "parameters", "speaker_diarization_enabled") == true {
+			if dig(b, "parameters", "vocabulary", "洛柯") != 4.0 || dig(b, "parameters", "language_hints") != nil {
+				t.Errorf("diarize body %v", b)
+			}
+			// 文档「说话人分离」响应样例（节选，去掉 words）
+			io.WriteString(w, `{"output":{"sentence":{"sentence_id":2,"text":"好。","speaker_id":1,"sentence_end":true},"text":"你好。好。","sentences":[{"sentence_id":1,"text":"你好。","speaker_id":0,"sentence_end":true},{"sentence_id":2,"text":"好。","speaker_id":1,"sentence_end":true}]},"usage":{"duration":6,"input_tokens":78,"output_tokens":31,"total_tokens":109},"request_id":"r"}`)
+			return
+		}
+		if dig(b, "parameters", "language_hints", 0) != "zh" {
+			t.Errorf("language_hints %v", b)
 		}
 		io.WriteString(w, `{"output":{"text":"你好"},"usage":{"seconds":0.2},"request_id":"r"}`)
 	}))
@@ -217,12 +232,58 @@ func TestASRMultimodal(t *testing.T) {
 	}
 
 	model = "qwen-audio-3.1-asr-flash"
-	c, sink, used = pcmCall(contract.Unary, "", 200)
+	c, sink, used = pcmCall(contract.Unary, `{"source_language":"zh"}`, 200)
 	if err := asrFor(t, model, srv.URL).Run(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 	if got := onlyText(t, sink); got != "你好" || (*used)[0].InputAudioSeconds != 0.2 {
 		t.Fatalf("text %q usage %+v", got, *used)
+	}
+
+	// 说话人分离：每句一条带 Speaker 的定稿字幕，全文照旧一个文本帧。
+	c, sink, used = pcmCall(contract.Unary, `{"diarize":true,"vocabulary":["洛柯"]}`, 200)
+	if err := asrFor(t, model, srv.URL).Run(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyText(t, sink); got != "你好。好。" || (*used)[0].InputTokens != 78 || (*used)[0].InputAudioSeconds != 6 {
+		t.Fatalf("text %q usage %+v", got, *used)
+	}
+	var speakers []string
+	for _, f := range sink.All() {
+		if f.Codec == contract.CodecCaption {
+			var cp contract.Caption
+			json.Unmarshal(f.Data, &cp)
+			if !cp.Final || cp.Role != contract.CaptionSource {
+				t.Errorf("caption %+v", cp)
+			}
+			speakers = append(speakers, cp.ID+":"+cp.Speaker+":"+cp.Text)
+		}
+	}
+	if strings.Join(speakers, "|") != "s1:0:你好。|s2:1:好。" {
+		t.Fatalf("diarized captions %v", speakers)
+	}
+}
+
+// 不支持的识别参数一律报错：词表超限、模型不会分说话人、分说话人时还给语种、qwen-audio 不收 enable_itn。
+func TestASRParamsByAbility(t *testing.T) {
+	long := make([]string, qwenAudioVocab+1)
+	for i := range long {
+		long[i] = "w" + strconv.Itoa(i)
+	}
+	tooMany, _ := json.Marshal(map[string]any{"vocabulary": long})
+	for _, c := range []struct{ model, params, want string }{
+		{"qwen-audio-3.1-asr-flash", string(tooMany), "at most 2000"},
+		{"qwen-audio-3.1-asr-flash", `{"vocabulary":[" "]}`, "empty vocabulary"},
+		{"qwen-audio-3.1-asr-flash", `{"diarize":true,"source_language":"zh"}`, "ignores the language"},
+		{"qwen-audio-3.1-asr-flash", `{"enable_itn":true}`, "enable_itn"},
+		{"qwen-audio-3.1-asr-flash-streaming", `{"diarize":true}`, "cannot tell speakers apart"},
+		{"qwen3-asr-flash", `{"vocabulary":["x"]}`, "does not take a vocabulary"},
+	} {
+		call, _, _ := pcmCall(contract.Unary, c.params, 100)
+		err := asrFor(t, c.model, "http://127.0.0.1:1").Run(context.Background(), call)
+		if err == nil || !errors.Is(err, contract.ErrBadInput) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s %s: %v", c.model, c.params, err)
+		}
 	}
 }
 

@@ -32,8 +32,14 @@ import (
 //	pricing             标准价：币种 + 各计价项单价及单位 + 长上下文分档
 //
 // created 用目录里的发布日期，查不到为 0。OpenAI 客户端只读基本四项，多出的字段会被忽略。
-// 只列能做文本调用的 profile：声明了 Unary 或 ServerStream 的，以及没声明能力的（echo 这类，
-// 按约定能用就列出来，让客户端自己试）。只支持 Duplex 的（实时语音翻译）列出来只会让人选错。
+// 列这些 profile：能做文本调用的（声明了 Unary 或 ServerStream 的，以及没声明能力的 echo 这类，
+// 按约定能用就列出来，让客户端自己试），和声明了语音识别的（contract.Transcribe，哪怕只能 Duplex：
+// 插件要靠这个列表找能经 /v1/realtime?intent=transcription 用的模型）。识别模型另带：
+//
+//	transcribe          driver 声明的识别能力（contract.Transcribe 原样：languages / any_language / auto_language / diarize / vocabulary）
+//	modes               能用的调用方式（unary = 手动提交一段识别一段，duplex = 服务端断句边说边出）
+//
+// 其余只支持 Duplex 的（实时语音翻译、实时对话）列出来只会让人选错，不列。
 
 type wireModel struct {
 	ID      string `json:"id"`
@@ -50,6 +56,9 @@ type wireModel struct {
 	OutputModalities []string     `json:"output_modalities,omitempty"`
 	Status           string       `json:"status,omitempty"`
 	Pricing          *wirePricing `json:"pricing,omitempty"`
+
+	Transcribe *contract.Transcribe `json:"transcribe,omitempty"`
+	Modes      []contract.Mode      `json:"modes,omitempty"`
 }
 
 type wirePricing struct {
@@ -74,7 +83,7 @@ type wireTier struct {
 // isAnthropic：Anthropic SDK 每个请求都带 anthropic-version，OpenAI 客户端不带。
 func isAnthropic(r *http.Request) bool { return r.Header.Get("anthropic-version") != "" }
 
-// listModels 返回能做文本调用的 profile（按名字排序），带目录信息的填上。
+// listModels 返回能做文本调用或语音识别的 profile（按名字排序），带目录信息的填上。
 func (s *server) listModels(r *http.Request) ([]wireModel, error) {
 	t, err := s.resolve(r)
 	if err != nil {
@@ -83,10 +92,13 @@ func (s *server) listModels(r *http.Request) ([]wireModel, error) {
 	cat := catalog.Default()
 	data := []wireModel{}
 	for _, p := range t.Profiles() {
-		if p.Spec != nil && !hasTextMode(p.Spec.Modes) {
+		if p.Spec != nil && !hasTextMode(p.Spec.Modes) && p.Spec.Transcribe == nil {
 			continue
 		}
 		m := wireModel{ID: p.Name, Object: "model", OwnedBy: "vox"}
+		if p.Spec != nil && p.Spec.Transcribe != nil {
+			m.Transcribe, m.Modes = p.Spec.Transcribe, p.Spec.Modes
+		}
 		if p.Spec != nil && p.Spec.Upstream != "" {
 			m.Upstream = p.Spec.Upstream
 			if prov, id, ok := strings.Cut(p.Spec.Upstream, "/"); ok {

@@ -45,7 +45,8 @@ package gemini
 //     按逐轮增量处理（Gemini Live 每轮都按整个上下文重新计 prompt token，promptTokenCount 本身就是这一轮的量）。
 //     如果真测发现是累计值，要改成和 dashscope livetranslate 一样记上次值、报差额。
 //   - inputTranscription / outputTranscription 的 text 是增量片段还是快照：文档没写明，官方例子都是逐条打印，
-//     SDK 也不拼接；按增量处理（和社区实现一致），真测时核对。interimInputTranscription 语义不明，不用。
+//     SDK 也不拼接；按增量处理（和社区实现一致），真测时核对。对话 / 翻译模型不用 interimInputTranscription；
+//     转写模型（transcribe.go）按 live-transcribe 文档另一套语义处理：临时识别 + 每段定稿。
 //   - 输出音频 24 kHz、输入 16 kHz 是文档写的；Spec 按此声明。
 //   - 客户端消息的键：我们按官方 WebSocket 文档写 lowerCamelCase（realtimeInput、speechConfig.voiceConfig…）；
 //     google-genai 实际发的是混写（顶层 realtime_input / client_content、speechConfig 里 voice_config…）。
@@ -92,11 +93,21 @@ type liveModel struct {
 	cfg       config
 	key       string
 	translate bool
+	// transcribe：实时转写模型（transcribe.go），只出原文字幕。和 translate 互斥。
+	transcribe bool
 	// token 非空：用别的机器给的短期令牌连（token.go），key 为空。
 	token string
 }
 
 func (m *liveModel) Spec() contract.Spec {
+	if m.transcribe {
+		return contract.Spec{
+			Modes:      []contract.Mode{contract.Duplex},
+			Transcribe: transcribeAbility(m.cfg.Model),
+			AudioIn:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
+			Upstream:   m.cfg.upstream(),
+		}
+	}
 	sp := contract.Spec{
 		Modes:    []contract.Mode{contract.Duplex},
 		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
@@ -117,7 +128,10 @@ type liveParams struct {
 	Source       string `json:"source_language"`      // 原文转写的语种提示（languageCodes）；auto / 空 = 自动
 	Voice        string `json:"voice"`                // 预置音色名；翻译模型不给时上游模仿说话人音色
 	Instructions string `json:"instructions"`         // 系统提示（也可以用 system 消息帧）
-	Modality     string `json:"modality"`             // audio（默认）/ text；翻译模型只收 audio
+	Modality     string `json:"modality"`             // audio（默认）/ text；翻译模型只收 audio，转写模型只收 text
+	// 只给转写模型（contract.Transcribe 的统一参数，见 transcribe.go）
+	Vocabulary []string `json:"vocabulary"`
+	Diarize    bool     `json:"diarize"`
 }
 
 func (m *liveModel) wsURL() string {
@@ -138,6 +152,12 @@ func (m *liveModel) authHeader() http.Header {
 
 // setup 构造第一条消息。形状对照 testdata/sdk_*.json 里 google-genai 发出的 setup（键统一成 lowerCamelCase）。
 func (m *liveModel) setup(p liveParams, instructions string) (map[string]any, error) {
+	if m.transcribe {
+		return m.transcribeSetup(p, instructions)
+	}
+	if len(p.Vocabulary) > 0 || p.Diarize {
+		return nil, fmt.Errorf("%w: gemini: %s 不是转写模型，不收 vocabulary / diarize", contract.ErrBadInput, m.cfg.Model)
+	}
 	modality := strings.ToUpper(p.Modality)
 	switch modality {
 	case "":
@@ -224,6 +244,7 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	r := newReceiver(c, wsx.Pump(ctx, conn), m.translate)
+	r.transcribe = m.transcribe
 	if err := writeJSON(ctx, conn, setup); err != nil {
 		return err
 	}
@@ -233,7 +254,7 @@ func (m *liveModel) Run(ctx context.Context, c contract.Call) error {
 	if err := c.Out.Put(ctx, contract.Control(contract.CtlReady, nil)); err != nil {
 		return err
 	}
-	s := &sender{conn: conn, translate: m.translate, inputDone: make(chan struct{})}
+	s := &sender{conn: conn, translate: m.translate, transcribe: m.transcribe, inputDone: make(chan struct{})}
 	go func() {
 		if err := s.run(ctx, pending, inClosed, c.In); err != nil {
 			cancel(err)
@@ -282,10 +303,11 @@ func writeJSON(ctx context.Context, conn *websocket.Conn, v any) error {
 // —— 发送 ——
 
 type sender struct {
-	conn      *websocket.Conn
-	translate bool
-	audio     []byte
-	inputDone chan struct{} // 输入结束（audioStreamEnd 已发）时关闭
+	conn       *websocket.Conn
+	translate  bool
+	transcribe bool
+	audio      []byte
+	inputDone  chan struct{} // 输入结束（audioStreamEnd 已发）时关闭
 }
 
 func (s *sender) run(ctx context.Context, pending []contract.Frame, inClosed bool, in <-chan contract.Frame) error {
@@ -356,6 +378,9 @@ func (s *sender) frame(ctx context.Context, f contract.Frame) error {
 }
 
 func (s *sender) text(ctx context.Context, role, text string) error {
+	if s.transcribe {
+		return fmt.Errorf("%w: gemini: transcription models accept audio only (live-transcribe docs: raw PCM audio input)", contract.ErrBadInput)
+	}
 	if err := s.flushAudio(ctx); err != nil { // 先把攒着的音频发掉，保持先后
 		return err
 	}
@@ -415,6 +440,8 @@ type serverMsg struct {
 		Interrupted         bool           `json:"interrupted"`
 		InputTranscription  *transcription `json:"inputTranscription"`
 		OutputTranscription *transcription `json:"outputTranscription"`
+		// InterimInputTranscription：说话时不断更新的临时识别（只有转写模型用，见 transcribe.go）
+		InterimInputTranscription *transcription `json:"interimInputTranscription"`
 	} `json:"serverContent"`
 	UsageMetadata *usageMetadata `json:"usageMetadata"`
 	GoAway        *struct {
@@ -486,6 +513,9 @@ type receiver struct {
 	lastSrc   string // 对话模型：最近一条原文字幕的 ID，给译文当 Ref
 	inTurn    bool   // 模型这一轮已经开始输出
 	goAway    string
+
+	transcribe bool      // 转写模型：字幕按临时 / 定稿识别出（transcribe.go），不走 src / tgt 分句
+	tx         txCaption // 转写模型当前这一句
 
 	// 这一轮（上一个 turnComplete 之后）见过的东西，决定 turnComplete 时发不发 turn_end、报什么原因。
 	turnOutput      bool // 有模型输出（modelTurn / outputTranscription）
@@ -599,6 +629,9 @@ func (r *receiver) loop(ctx context.Context, inputDone <-chan struct{}) error {
 
 // finish 在正常结束前把没收尾的字幕定稿。
 func (r *receiver) finish(ctx context.Context) error {
+	if r.transcribe {
+		return r.emit(ctx, r.tx.close())
+	}
 	return r.emit(ctx, append(r.src.Break(), r.tgt.Break()...))
 }
 
@@ -613,6 +646,9 @@ func (r *receiver) handle(ctx context.Context, sm serverMsg) (turnDone, captione
 	sc := sm.ServerContent
 	if sc == nil {
 		return false, false, nil
+	}
+	if r.transcribe {
+		return r.handleTranscribe(ctx, sc.InterimInputTranscription, sc.InputTranscription, sc.TurnComplete)
 	}
 	var caps []contract.Caption
 	if t := sc.InputTranscription; t != nil {
