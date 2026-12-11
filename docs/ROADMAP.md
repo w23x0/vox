@@ -37,7 +37,7 @@
 ## 现状（和上面边界的差距）
 
 **Core**
-- 契约、引擎、兼容接口、三家 driver 已有。阿里云 livetranslate 真测过；OpenAI / Gemini driver、阿里云语音识别、兼容接口成功路径和计费只对照文档 / SDK 或用 `echo` 验证过（阿里云账号目前欠费）。
+- 契约、引擎、兼容接口、三家 driver 已有。阿里云 livetranslate 真测过；OpenAI / Gemini driver、阿里云语音识别、兼容接口成功路径和计费只对照文档 / SDK 或用 `echo` 验证过。阿里云账号只用免费额度（2026-12-11 实测）：`qwen3.8-livetranslate` 和 `qwen-audio-3.1-asr-flash` 能用；`qwen3.5-livetranslate` 免费额度用完；`qwen3-asr-flash`（含 `-realtime`）报 `Arrearage`。
 - 驱动支持自定义地址（本地服务可不填密钥、反代路径前缀保留、第三方兼容地址不按 OpenAI 计价，缺省的 `OPENAI_API_KEY` 只发给官方地址）；改配置用 `Tenant.Replace` 整体替换，不打断进行中的会话。只用本地假服务和单测验证过。
 
 **Linux 桌面外壳（原型；下面各项都只有编译、vet、单测和本机回环验证，界面没在真桌面上看过）**
