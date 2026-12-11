@@ -23,6 +23,10 @@
 // 追加「到目前为止这句的时长」（"0.2s 0.4s …"，只追加，和真识别模型的快照一样能算出增量），每满 1 秒定稿一句，
 // 输入关闭时把没满 1 秒的尾巴也定稿。
 //
+// 验证合成语音、生成图片两个兼容入口用：{"tts":true}、{"image":true}，见 media.go。
+//
+// 声明了能力的几种模式都在 Spec.Description 里写一句自己是什么（echo 没有已知模型表，描述写死在这里）。
+//
 // 轮次结束（contract.CtlTurnEnd）：
 //
 //   - Unary / ServerStream：输入里的文本（纯文本帧、消息帧里的文字）按顺序回成纯文本增量——这样兼容接口
@@ -54,8 +58,18 @@ type config struct {
 	Usage    *contract.Usage       `json:"usage,omitempty"`
 	DelayMS  int                   `json:"delay_ms,omitempty"`
 	ASR      bool                  `json:"asr,omitempty"`
+	TTS      bool                  `json:"tts,omitempty"`
+	Image    bool                  `json:"image,omitempty"`
 	Ready    bool                  `json:"ready,omitempty"`
 }
+
+// 各模式的描述（Spec.Description）。
+const (
+	descEcho  = "回环测试模型：输入什么原样回出什么，不连任何厂商，不需要密钥。"
+	descASR   = "回环测试用的假识别模型：只收音频，「识别结果」是收到的音频时长，不需要密钥。"
+	descTTS   = "回环测试用的假合成语音模型：收文字，每个字出 20 ms 的 440 Hz 提示音，不需要密钥。"
+	descImage = "回环测试用的假生图模型：收文字提示，出纯色图片（颜色由提示词决定），不需要密钥。"
+)
 
 func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	var c config
@@ -72,6 +86,32 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 
 func open(c config) (contract.Model, error) {
 	m := model{usage: c.Usage, delay: time.Duration(c.DelayMS) * time.Millisecond, ready: c.Ready, cfg: c}
+	if n := btoi(c.ASR) + btoi(c.TTS) + btoi(c.Image); n > 1 {
+		return nil, fmt.Errorf("echo: asr, tts and image are exclusive")
+	}
+	switch {
+	case c.TTS:
+		out := contract.AudioFormat{Codec: contract.CodecPCM16, Rate: 24000, Channels: 1}
+		if c.Audio != nil {
+			out = *c.Audio
+		}
+		if out.Codec != contract.CodecPCM16 || out.Rate <= 0 || out.Channels != 1 {
+			return nil, fmt.Errorf("echo: tts needs mono pcm16 audio with a rate")
+		}
+		return ttsModel{model: m, spec: contract.Spec{
+			Modes: []contract.Mode{contract.Unary, contract.ServerStream}, Description: descTTS,
+			Input: []contract.Kind{contract.KindText}, Output: []contract.Kind{contract.KindAudio},
+			AudioOut: &out, Upstream: c.Upstream,
+		}}, nil
+	case c.Image:
+		if c.Audio != nil {
+			return nil, fmt.Errorf("echo: image does not take an audio format")
+		}
+		return imageModel{model: m, spec: contract.Spec{
+			Modes: []contract.Mode{contract.Unary}, Description: descImage,
+			Input: []contract.Kind{contract.KindText}, Output: []contract.Kind{contract.KindImage}, Upstream: c.Upstream,
+		}}, nil
+	}
 	if c.ASR {
 		in := contract.AudioFormat{Codec: contract.CodecPCM16, Rate: 16000, Channels: 1}
 		if c.Audio != nil {
@@ -81,7 +121,8 @@ func open(c config) (contract.Model, error) {
 			return nil, fmt.Errorf("echo: asr needs mono pcm16 audio with a rate")
 		}
 		return asrModel{model: m, spec: contract.Spec{
-			Modes: []contract.Mode{contract.Unary, contract.Duplex}, AudioIn: &in, Upstream: c.Upstream,
+			Modes: []contract.Mode{contract.Unary, contract.Duplex}, AudioIn: &in, Upstream: c.Upstream, Description: descASR,
+			Input: []contract.Kind{contract.KindAudio}, Output: []contract.Kind{contract.KindText},
 			// 声明成识别模型，好让按能力挑模型的地方（/v1/models 等）认得它；语种它不管，什么代码都收
 			Transcribe: &contract.Transcribe{AnyLanguage: true, AutoLanguage: true},
 		}}, nil
@@ -90,14 +131,26 @@ func open(c config) (contract.Model, error) {
 		return m, nil
 	}
 	spec := contract.Spec{
-		Modes:    []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex},
-		Upstream: c.Upstream,
+		Modes:       []contract.Mode{contract.Unary, contract.ServerStream, contract.Duplex},
+		Description: descEcho,
+		Input:       []contract.Kind{contract.KindText},
+		Output:      []contract.Kind{contract.KindText},
+		Upstream:    c.Upstream,
 	}
 	if c.Audio != nil {
 		a := *c.Audio
 		spec.AudioIn, spec.AudioOut = &a, &a
+		spec.Input = []contract.Kind{contract.KindAudio, contract.KindText}
+		spec.Output = []contract.Kind{contract.KindAudio, contract.KindText}
 	}
 	return described{model: m, spec: spec}, nil
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 type model struct {
