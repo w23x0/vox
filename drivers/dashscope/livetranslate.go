@@ -71,9 +71,6 @@ func (m *liveModel) Spec() contract.Spec {
 	}
 	return contract.Spec{
 		Modes:         []contract.Mode{contract.Duplex},
-		Description:   contract.DescribeKnown(knownModels, m.cfg.Model),
-		Input:         []contract.Kind{contract.KindAudio},
-		Output:        []contract.Kind{contract.KindAudio, contract.KindText},
 		LiveTranslate: lt,
 		AudioIn:       &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveInRate, Channels: 1},
 		AudioOut:      &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: liveOutRate, Channels: 1},

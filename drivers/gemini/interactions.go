@@ -62,13 +62,10 @@ func newBatchModel(c config, key string) *batchModel {
 
 func (m *batchModel) Spec() contract.Spec {
 	return contract.Spec{
-		Modes:       []contract.Mode{contract.Unary},
-		Description: contract.DescribeKnown(knownModels, m.cfg.Model),
-		Input:       []contract.Kind{contract.KindAudio},
-		Output:      []contract.Kind{contract.KindText},
-		Transcribe:  transcribeAbility(m.cfg.Model),
-		AudioIn:     &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
-		Upstream:    m.cfg.upstream(),
+		Modes:      []contract.Mode{contract.Unary},
+		Transcribe: transcribeAbility(m.cfg.Model),
+		AudioIn:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
+		Upstream:   m.cfg.upstream(),
 	}
 }
 

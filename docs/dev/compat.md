@@ -10,19 +10,14 @@
 | `GET /v1/models`、`GET /v1/models/{id}` | OpenAI 或 Anthropic 模型列表（按请求头分） | `models.go` |
 | `GET /v1/realtime` | OpenAI Realtime（GA，WebSocket） | `realtime.go` |
 | `GET /v1/realtime/translations` | OpenAI Realtime Translation（WebSocket） | `translations.go` |
-| `POST /v1/audio/transcriptions` | OpenAI 整段转写（上传 WAV） | `audio.go` |
-| `POST /v1/audio/speech` | OpenAI 合成语音（回 wav / pcm） | `audio.go` |
-| `POST /v1/images/generations` | OpenAI 生图（回 `b64_json`） | `images.go` |
-
-`/v1/audio/*`、`/v1/images/generations` 是 2026-12-11 新加的，照 openai-python 3.66 的类型写、用官方 SDK 打 echo 验过；算不算进「承诺稳定」还要用户确认。
 
 共同规则：
 
 - **`model` 填 Vox 的 profile 名**（`GET /v1/models` 或 `/v1/profiles` 能看到）。
 - **SDK 设置**：OpenAI SDK `base_url = http://127.0.0.1:8080/v1`；Anthropic SDK `base_url = http://127.0.0.1:8080`（它自己拼 `/v1/messages`）。API Key 都填本机令牌，见 [auth.md](auth.md)。
 - **不支持就报错**：会改变语义而 Vox 做不到的参数（工具调用、多候选、logprobs、图片、thinking……）回 400，不悄悄忽略。只是提示性质、不影响输出的字段直接丢掉。
-- **对话接口只传文本**：Chat / Responses / Messages 里的图片、文件、音频内容片段一律 400。音频、图片走下面的 [音频与图片](#音频与图片) 几个接口。
-- HTTP 请求体上限 8 MiB（上传录音 25 MB），单次调用超时 5 分钟。
+- **只传文本**：图片、文件、音频内容片段一律 400。
+- HTTP 请求体上限 8 MiB，单次调用超时 5 分钟。
 
 下面的例子都假设已经按 [README.md](README.md) 起了内核，并 `export VOX_TOKEN=$(cat ~/.config/vox/token)`。Python 例子需要 `pip install "openai[realtime]" anthropic`。
 
@@ -148,7 +143,7 @@ print()
 
 OpenAI 列表格式，`id` 是 profile 名，`owned_by` 是 `vox`。**列出全部 profile**（文本、识别、实时翻译、实时对话……），插件和外部工具按能力挑。
 
-声明了能力的 profile 多给几项，插件据此挑模型、填参数：`description`（这个模型能做什么的中文说明：输入输出、调用方式、语种、功能和限制，来自 driver 的已知模型表；自定义地址上手填的模型名没有）；`modes`（能用的调用方式：`unary` / `stream` / `duplex`）；`input_kinds` / `output_kinds`（收、出哪几类帧：`text` / `audio` / `image`；出 `image` 的经 `/v1/images/generations` 调，出 `audio` 又能 `unary` / `stream` 的是合成语音，经 `/v1/audio/speech` 调）；`live_translate`（`contract.LiveTranslate` 原样，经 `/v1/realtime/translations` 或 `/v1/realtime` 调）；`transcribe`（`contract.Transcribe` 原样：`languages`、`any_language`、`auto_language`、`diarize`、`vocabulary`，经 [转写会话](#realtime-转写会话v1realtimeintenttranscription) 调，`unary` = 手动提交一段识别一段，`duplex` = 服务端断句；`unary` 的也能经 `/v1/audio/transcriptions` 整段转写）。统一参数 `source_language`、`vocabulary`（字符串数组）、`diarize` 经 `?params=` 传，模型不支持的会报错。
+声明了能力的 profile 多给几项，插件据此挑模型、填参数：`modes`（能用的调用方式：`unary` / `server_stream` / `duplex`）；`live_translate`（`contract.LiveTranslate` 原样，经 `/v1/realtime/translations` 或 `/v1/realtime` 调）；`transcribe`（`contract.Transcribe` 原样：`languages`、`any_language`、`auto_language`、`diarize`、`vocabulary`，经 [转写会话](#realtime-转写会话v1realtimeintenttranscription) 调，`unary` = 手动提交一段识别一段，`duplex` = 服务端断句）。统一参数 `source_language`、`vocabulary`（字符串数组）、`diarize` 经 `?params=` 传，模型不支持的会报错。
 
 profile 声明了上游模型（`Spec.Upstream`）且模型目录里查得到时，多给：`upstream`、`name`、`context_length`、`max_input_tokens`、`max_output_tokens`、`input_modalities`、`output_modalities`、`status`、`pricing`（`currency` + 各计价项 `{price, per}` + 长上下文分档 `tiers`）；`created` 是发布日期。官方客户端只读基本四项，多出的字段会被忽略。注意 `input_modalities` 是上游模型的能力，兼容接口目前只传文本。
 
@@ -160,7 +155,7 @@ curl -s localhost:8080/v1/models -H "Authorization: Bearer $VOX_TOKEN"
 
 ### Anthropic 格式
 
-请求带 `anthropic-version` 头（Anthropic SDK 每个请求都带）时，`/v1/models` 和 `/v1/models/{id}` 回 Anthropic 格式，错误也是 Anthropic 格式。只列能经 `/v1/messages` 做文本对话的 profile（声明了 Unary / ServerStream、收发文字、又不是识别 / 翻译这类收语音的模型，以及没声明能力的，如 echo；合成语音、生图模型不列），按名字排序；其余回 404。
+请求带 `anthropic-version` 头（Anthropic SDK 每个请求都带）时，`/v1/models` 和 `/v1/models/{id}` 回 Anthropic 格式，错误也是 Anthropic 格式。只列能经 `/v1/messages` 做文本对话的 profile（声明了 Unary / ServerStream、又不是识别 / 翻译这类收语音的模型，以及没声明能力的，如 echo），按名字排序；其余回 404。
 
 每项：`type: "model"`、`id`（profile 名）、`display_name`（目录里的展示名，查不到用 profile 名）、`created_at`（发布日期，查不到是 `1970-01-01T00:00:00Z`）、`lifecycle`（目录标了 deprecated 的是 `deprecated`，其余 `active`），目录里查得到时还有 `max_input_tokens`（上下文窗口）、`max_tokens`（单次最大输出）。`capabilities` 不给（那是 Anthropic 自家功能的清单）；`deprecated_at`、`retires_at`、`line` 是 null。价格等 Vox 附加字段只在 OpenAI 格式里有。
 
@@ -278,63 +273,3 @@ async def main():
 
 asyncio.run(main())
 ```
-
-## 音频与图片
-
-三个 HTTP 接口，形状对照 openai-python 3.66 的 `types/audio`、`image_generate_params.py` / `images_response.py`。调用形状（模型收什么帧、出什么帧、统一参数名）见 [drivers.md](drivers.md#合成语音与生成图片的约定)。三个接口都另收 `?params=<URL 编码的 JSON 对象>`：直接交给 driver 的参数（同 `/v1/realtime`），放 OpenAI 格式里没有的统一参数或厂商参数（分说话人 `diarize`、TTS 的 `language`、生图的 `negative_prompt`……）；和请求里映射出来的参数重名时回 400。用量照常由内核计费；转写和生图的响应另带 OpenAI 格式的 `usage`（driver 报了才有）。
-
-脚本：`gateway/compatgw/testdata/media_sdk.py`（官方 Python SDK 打 echo 的 `asr` / `tts` / `image` 模式，2026-12-11 用 openai 3.66.0 跑过）。三家厂商的 driver 目前都还没有合成语音、生图模型；识别模型经这个接口**只用 echo 验过**。
-
-### `/v1/audio/transcriptions`
-
-multipart 表单，整段转写。profile 必须声明了 `transcribe`、能做 `unary`（只能 `duplex` 的识别模型请用转写会话）；没声明能力的（echo）按 24 kHz 单声道试。
-
-| 字段 | 处理 |
-|---|---|
-| `model`、`file` | 必填。`file` **只收 WAV**（整数 PCM 8 / 16 / 24 / 32 位、浮点 32 / 64 位，多声道平均成单声道），重采样到模型的 `audio_in`。mp3、ogg、flac、m4a 等 Vox 没有纯 Go 解码器，回 400，提示先转：`ffmpeg -i in.mp3 -ac 1 -ar 16000 out.wav`。上限 25 MB |
-| `language` | → `source_language`；模型声明了语种表时按表检查 |
-| `keywords[]` | → `vocabulary`；模型不收词表或超过上限回 400 |
-| `response_format` | `json`（默认，`{"text", "usage"}`，`usage` 是 `{type: tokens}` 或 `{type: duration}`，同转写会话）或 `text`（纯文本） |
-| `stream` | 只能 `false` |
-| 回 400 | `prompt`（Vox 的识别模型没有对应参数，人名术语请用 `keywords[]`）、`verbose_json` / `srt` / `vtt` / `diarized_json`（要时间戳或分段，整段识别只给全文）、`temperature`、`include[]`、`timestamp_granularities[]`、`chunking_strategy`、`languages[]`、`known_speaker_*`，以及其他没认领的字段 |
-
-分说话人（`?params={"diarize":true}`）的逐段标签在 driver 的原文字幕里，这个接口只回全文。
-
-### `/v1/audio/speech`
-
-JSON，回音频字节。profile 必须声明 `audio_out`（pcm16 单声道）、能做 `unary` 或 `stream`；合成完整段才回响应。
-
-| 字段 | 处理 |
-|---|---|
-| `model`、`input` | 必填 |
-| `voice` | 字符串或 `{"id": …}` → `voice` |
-| `instructions` | → `instructions`；`speed` → `speed`（`1` 不传）。模型不支持时由 driver 回 400 |
-| `response_format` | **必填**，`wav`（模型输出的采样率）或 `pcm`（和 OpenAI 一样 24 kHz 16 位单声道小端裸数据）。OpenAI 不填时是 mp3，Vox 没有 mp3 编码器，不悄悄换格式，所以要明说；`mp3` / `opus` / `aac` / `flac` 回 400 |
-| `stream_format` | 只能 `audio`（`sse` 回 400） |
-| 其他字段 | 400 |
-
-### `/v1/images/generations`
-
-JSON，回 `{"created", "data": [{"b64_json", "revised_prompt"?}], "output_format"?, "usage"?}`。profile 必须在 `output_kinds` 里声明 `image`、能做 `unary`。
-
-| 字段 | 处理 |
-|---|---|
-| `model`、`prompt` | 必填 |
-| `n` → `n`、`size` → `size`（`宽x高`；`auto` 不传）、`output_format` → `format` | 交给 driver，不支持的由 driver 回 400 |
-| `quality`、`background`、`moderation`（`auto` 不传）、`style`、`output_compression` | 原样交给 driver |
-| `response_format` | 只能 `b64_json`（`url` 回 400：Vox 不托管图片） |
-| `stream`、`partial_images` | 只能 `false` / `0` |
-| `user`、`safety_identifier` | 丢掉 |
-| 其他字段 | 400 |
-
-```python
-import os
-from openai import OpenAI
-
-client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key=os.environ["VOX_TOKEN"])
-print(client.audio.transcriptions.create(model="asr", file=open("clip.wav", "rb")).text)
-client.audio.speech.create(model="tts", input="你好", voice="alloy", response_format="wav").write_to_file("out.wav")
-img = client.images.generate(model="img", prompt="a cat", size="512x512")
-```
-
-（`asr` / `tts` / `img` 是 echo 的 `{"asr":true}` / `{"tts":true}` / `{"image":true}` profile，配置见 `media_sdk.py` 文件头。）

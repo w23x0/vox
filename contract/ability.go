@@ -5,12 +5,8 @@ import "slices"
 // 「能做什么」的声明。Spec 里的 Modes / AudioIn / AudioOut 只说明怎么收发帧，说不清一个模型能不能做实时翻译、
 // 能不能指定源语种；应用想按能力挑模型（而不是在代码里写死某家厂商的模型名），就得由 driver 在这里声明。
 //
-// 实时翻译、语音识别各有一个结构体、一个 Spec 字段，只放调用方挑模型、填参数时真要用到的东西（流水线、参数校验在用）。
-// 不做成通用的键值表：键值表谁都能往里塞，调用方就没法依赖。
-//
-// 别的模型（合成语音、生成图片……）不再加能力结构体：各家差异大，结构体写不全，每个模型能做什么写在
-// Spec.Description（来自 KnownModel.Description）里给人看；程序靠 Modes、Input / Output、AudioIn / AudioOut 认出它们，
-// 调用形状按本文件末尾的约定。
+// 每种能力一个结构体、一个 Spec 字段，只放调用方挑模型、填参数时真要用到的东西。
+// 以后有别的能力（合成……）照样加字段，不做成通用的键值表：键值表谁都能往里塞，调用方就没法依赖。
 
 // LiveTranslate：实时语音翻译。Duplex，输入一路语音，输出译文语音 + 原文 / 译文字幕（contract.Caption）。
 //
@@ -101,38 +97,3 @@ func (t *Transcribe) CanLanguage(lang string) bool {
 	}
 	return t.AnyLanguage || slices.Contains(t.Languages, lang)
 }
-
-// ---------- 没有能力结构体的模型：调用约定 ----------
-//
-// 合成语音（TTS）：输入一段文字，输出语音。
-//
-//	Spec    Modes 含 Unary 和 / 或 ServerStream（Unary = 合成完一次给出，ServerStream = 边合成边出）；
-//	        Input = [text]，Output = [audio]；AudioOut 声明缺省输出格式（尽量 pcm16 单声道，网关好转换）；AudioIn = nil。
-//	输入    纯文本帧（CodecText），多帧按顺序拼成一段；消息帧取其中的文字。没有文字、或收到音频 / 图片帧，报 ErrBadInput。
-//	输出    若干 KindAudio 帧（按顺序拼起来就是整段语音），最后一个 turn_end。帧的 Codec 是实际编码：
-//	        pcm16 时采样率 / 声道按 AudioOut（或调用参数 sample_rate）；压缩格式（如 mp3）时 Data 是编码后文件的连续片段。
-//	参数    统一名字，driver 翻译成各家字段，不支持的报 ErrBadInput：
-//	          voice        音色名（各家自己的音色 ID，原样传）
-//	          language     文字的语种代码（有的模型要、有的自动判断）
-//	          format       输出编码（Vox 的 codec 名：pcm16、mp3、opus……）；空 = AudioOut 声明的
-//	          sample_rate  输出采样率；空 = AudioOut 声明的
-//	          instructions 语气 / 风格提示（只有支持的模型收）
-//	          speed        语速倍数（只有支持的模型收）
-//	        其余厂商特有的参数照厂商的名字透传，driver 在包注释里写清收哪些。
-//	用量    按字符计费的报 InputChars，按 token 的报 token，按时长的报 OutputAudioSeconds，只报上游真实返回的数。
-//
-// 生成图片：输入文字提示（可选再给图片，做编辑 / 参考图），输出图片。
-//
-//	Spec    Modes = [Unary]；Input = [text]（能收参考图的再加 image），Output = [image]；AudioIn / AudioOut = nil。
-//	输入    纯文本帧（或消息帧里的文字）拼成提示词；KindImage 帧（CodecPNG / CodecJPEG / CodecWebP，一帧一张完整文件）
-//	        是要编辑的原图或参考图，不支持的模型收到要报 ErrBadInput。提示词为空报 ErrBadInput。
-//	输出    每张图一个 KindImage 帧（Codec 是 png / jpeg / webp，Data 是完整文件），最后一个 turn_end。
-//	        厂商改写过提示词时，可以在对应图片帧之前发一个纯文本帧（改写后的提示词），没有就不发。
-//	参数    统一名字，不支持的报 ErrBadInput：
-//	          size     "宽x高"（像素，如 "1024x1024"），driver 换成各家的写法；空 = 厂商默认
-//	          n        张数；空 = 1
-//	          format   输出编码 png / jpeg / webp；空 = 厂商默认
-//	        其余（quality、style、seed、negative_prompt……）照厂商的名字透传，driver 在包注释里写清收哪些。
-//	用量    按张计费的报 Images，按 token 的报 token（图片 token 填 InputImageTokens 等细分）。
-//
-// 兼容接口（gateway/compatgw）的 /v1/audio/speech、/v1/images/generations 按这两条约定调模型。

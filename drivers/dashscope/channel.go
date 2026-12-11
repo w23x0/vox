@@ -13,29 +13,16 @@ import (
 func (Driver) Channel() contract.ChannelInfo {
 	return contract.ChannelInfo{
 		Name: "阿里云百炼", Endpoint: defaultEndpoint, KeyEnv: defaultKeyEnv,
-		Models: knownModels,
+		Models: []contract.KnownModel{
+			// 3.8 效果更好，但只能自动识别源语种；要指定源语种时只能用 3.5。
+			{ID: "qwen3.8-livetranslate-flash-realtime", Title: "通义千问 3.8 实时翻译"},
+			{ID: "qwen3.5-livetranslate-flash-realtime", Title: "通义千问 3.5 实时翻译（可指定源语种）"},
+			{ID: defaultModel, Title: "通义千问 Flash"}, // 文本对话，仅对照文档，未真测
+			// 语音识别（contract.Transcribe）。整段版真测过（Unary，手动提交一段识别一段）；流式版仅对照文档，未真测。
+			{ID: "qwen-audio-3.1-asr-flash", Title: "Qwen-Audio 3.1 语音识别（整段）"},
+			{ID: "qwen-audio-3.1-asr-flash-streaming", Title: "Qwen-Audio 3.1 实时语音识别"},
+		},
 	}
-}
-
-// knownModels 是官方地址上的已知模型，内置渠道模板带上它们；Description 也是各模型 Spec.Description 的唯一出处。
-var knownModels = []contract.KnownModel{
-	// 3.8 效果更好，但只能自动识别源语种；要指定源语种时只能用 3.5。
-	{ID: "qwen3.8-livetranslate-flash-realtime", Title: "通义千问 3.8 实时翻译",
-		Description: "实时语音翻译（Duplex）：边听边出译音，同时给原文和译文字幕。收 16 kHz 单声道语音，出 24 kHz 译音。" +
-			"源语种只能自动识别；能译成 29 种语言并出译音，只出字幕时（不生成译音）共 60 种。可选音色。" +
-			"约 60 秒没识别到说话会被服务端断开（自动重连）。真测过。"},
-	{ID: "qwen3.5-livetranslate-flash-realtime", Title: "通义千问 3.5 实时翻译（可指定源语种）",
-		Description: "实时语音翻译（Duplex）：和 3.8 同一套接口，效果稍弱，但可以指定源语种（60 种）或自动识别。" +
-			"能译成 29 种语言并出译音，只出字幕时共 60 种。收 16 kHz、出 24 kHz 单声道。"},
-	{ID: defaultModel, Title: "通义千问 Flash",
-		Description: "文本对话（Unary / 流式）：通义千问 Flash，快、便宜，适合翻译、改写、摘要这类短文本任务。只收文字，经 /v1/chat/completions 等接口调。"},
-	// 语音识别（contract.Transcribe）。整段版真测过（Unary，手动提交一段识别一段）；流式版仅对照文档，未真测。
-	{ID: "qwen-audio-3.1-asr-flash", Title: "Qwen-Audio 3.1 语音识别（整段）",
-		Description: "整段语音识别（Unary）：送一段录音，出全文。收 16 kHz 单声道语音。可指定 59 种语种或自动识别；" +
-			"自定义热词最多 2000 个；能分说话人（开了分说话人时语种提示不生效）。真测过。"},
-	{ID: "qwen-audio-3.1-asr-flash-streaming", Title: "Qwen-Audio 3.1 实时语音识别",
-		Description: "实时语音识别（Duplex，也能整段 Unary）：边说边出原文字幕。收 16 kHz 单声道语音。" +
-			"可指定 30 种语种或自动识别；自定义热词最多 2000 个；不能分说话人。仅对照文档，未真测。"},
 }
 
 func (Driver) ChannelConfig(m contract.ChannelModel) (json.RawMessage, error) {

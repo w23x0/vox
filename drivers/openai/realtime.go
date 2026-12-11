@@ -67,13 +67,10 @@ type realtimeModel struct {
 
 func (m *realtimeModel) Spec() contract.Spec {
 	return contract.Spec{
-		Modes:       []contract.Mode{contract.Duplex},
-		Description: contract.DescribeKnown(knownModels, m.cfg.Model),
-		Input:       []contract.Kind{contract.KindAudio, contract.KindText},
-		Output:      []contract.Kind{contract.KindAudio, contract.KindText},
-		AudioIn:     &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
-		AudioOut:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
-		Upstream:    m.cfg.upstream(),
+		Modes:    []contract.Mode{contract.Duplex},
+		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
+		AudioOut: &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},
+		Upstream: m.cfg.upstream(),
 	}
 }
 

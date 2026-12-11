@@ -137,13 +137,10 @@ func (m *asrModel) Spec() contract.Spec {
 		modes = append(modes, contract.Duplex)
 	}
 	return contract.Spec{
-		Modes:       modes,
-		Description: contract.DescribeKnown(knownModels, m.cfg.Model),
-		Input:       []contract.Kind{contract.KindAudio},
-		Output:      []contract.Kind{contract.KindText},
-		Transcribe:  m.ability(),
-		AudioIn:     &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: asrRate, Channels: 1},
-		Upstream:    m.cfg.upstream(),
+		Modes:      modes,
+		Transcribe: m.ability(),
+		AudioIn:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: asrRate, Channels: 1},
+		Upstream:   m.cfg.upstream(),
 	}
 }
 

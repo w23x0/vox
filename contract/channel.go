@@ -37,21 +37,6 @@ type Choice struct {
 type KnownModel struct {
 	ID    string `json:"id"`    // 厂商的模型名
 	Title string `json:"title"` // 给人看的名字，如「通义千问 3.8 实时翻译」
-	// Description 写清这个模型能做什么：输入输出、调用方式、语种、值得一提的功能和限制、有没有真测过。
-	// 中文、简短，给 App 用户和插件作者看。各家模型差异很大，按能力分类说不清，所以逐个写。
-	// 这是描述唯一的出处：driver 打开模型时用 DescribeKnown 从同一张表取出来填进 Spec.Description。
-	Description string `json:"description,omitempty"`
-}
-
-// DescribeKnown 返回已知模型表里 id 的描述（精确匹配模型名），没有就返回空。
-// 用户在自定义地址上手填的模型名不在表里，描述留空，界面上只显示能力声明。
-func DescribeKnown(models []KnownModel, id string) string {
-	for _, m := range models {
-		if m.ID == id {
-			return m.Description
-		}
-	}
-	return ""
 }
 
 // ChannelModel 是渠道下的一个模型，交给 ChannelConfig 拼成 profile 配置。

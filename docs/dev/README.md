@@ -7,7 +7,6 @@
 | 接口 | 稳定级别 | 文档 |
 |---|---|---|
 | 兼容接口：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/models`、`/v1/realtime`、`/v1/realtime/translations` | **稳定**（跟着 OpenAI / Anthropic 的格式走） | [compat.md](compat.md) |
-| 兼容接口（新加）：`/v1/audio/transcriptions`、`/v1/audio/speech`、`/v1/images/generations` | 跟着 OpenAI 的格式走；是否纳入稳定承诺待用户确认 | [compat.md](compat.md#音频与图片) |
 | 字幕快照格式（captionfeed v1） | **稳定** | [captionfeed.md](captionfeed.md) |
 | 自家网关协议：`/v1/unary`、`/v1/stream`、`/v1/ws`、`/v1/rtc/offer`、`/v1/profiles`、`/v1/sessions` | **试验**（协议版本 `0.1`，部署到服务器上用时还会改） | [protocol.md](protocol.md) |
 | 桌面 App 的插件接口：`/v1/plugin`、`/v1/plugin/captions`、`/v1/plugin/input`、本机字幕页 `/captions`，插件清单 `plugin.json` | **试验**（协议版本 `0.1`） | [plugins.md](plugins.md) |

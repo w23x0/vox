@@ -4,10 +4,7 @@
 //	POST /v1/chat/completions   OpenAI Chat Completions（chat.go）
 //	POST /v1/responses          OpenAI Responses（responses.go）
 //	POST /v1/messages           Anthropic Messages（messages.go）
-//	POST /v1/audio/transcriptions  OpenAI 整段转写：上传 WAV，交给 Unary 识别模型（audio.go）
-//	POST /v1/audio/speech       OpenAI 合成语音：文字交给 TTS 模型，回 wav / pcm（audio.go）
-//	POST /v1/images/generations OpenAI 生图：文字提示交给生图模型，回 b64_json（images.go）
-//	GET  /v1/models             全部 profile 和它们声明的能力、描述，附模型目录里查得到的信息（models.go）；
+//	GET  /v1/models             能做文本调用的 profile，附模型目录里查得到的信息（models.go）；
 //	GET  /v1/models/{id}        带 anthropic-version 头时是 Anthropic 格式，否则 OpenAI 格式
 //	GET  /v1/realtime           OpenAI Realtime WebSocket，映射到 Duplex 会话（realtime.go）
 //	GET  /v1/realtime/translations  OpenAI Realtime Translation WebSocket，连续翻译（translations.go）
@@ -22,7 +19,6 @@
 package compatgw
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,14 +31,12 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
-	"github.com/w23x0/Vox/hub"
 	"github.com/w23x0/Vox/queue"
 )
 
 // Paths 是本入口占用的路径，挂载方据此路由，并让鉴权失败时也用对应格式的错误。
 // 以 / 结尾的是子树（ServeMux 的写法）："/v1/models/" 是单个模型。
-var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/models/", "/v1/realtime", "/v1/realtime/translations",
-	"/v1/audio/transcriptions", "/v1/audio/speech", "/v1/images/generations"}
+var Paths = []string{"/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models", "/v1/models/", "/v1/realtime", "/v1/realtime/translations"}
 
 // Owns 报告 path 是否属于本入口。
 func Owns(path string) bool {
@@ -92,9 +86,6 @@ func (s *server) mux() http.Handler {
 	mux.HandleFunc("GET /v1/models/{id}", s.model)
 	mux.HandleFunc("GET /v1/realtime", s.realtime)
 	mux.HandleFunc("GET /v1/realtime/translations", s.translations)
-	mux.HandleFunc("POST /v1/audio/transcriptions", s.audioTranscriptions)
-	mux.HandleFunc("POST /v1/audio/speech", s.audioSpeech)
-	mux.HandleFunc("POST /v1/images/generations", s.imagesGenerations)
 	return mux
 }
 
@@ -325,58 +316,6 @@ func usageOf(sess *engine.Session) *contract.Usage {
 		return &u
 	}
 	return nil
-}
-
-// maxOnceOut 是 runOnce 收的输出上限（字节），防止模型出个没完把内存吃光。约 20 分钟 48 kHz 语音、几十张大图。
-const maxOnceOut = 128 << 20
-
-// runOnce 跑一次 Unary / ServerStream 调用（合成语音、生图）：送完 in、关掉输入，收齐全部非控制输出帧，
-// 返回它们和用量。driver 报的 TurnError 当成调用失败。计费和别的接口一样由 engine 在会话结束时记。
-func runOnce(ctx context.Context, t *engine.Tenant, o engine.OpenOptions, in []contract.Frame) ([]contract.Frame, *contract.Usage, error) {
-	sess, err := t.Open(ctx, o)
-	if err != nil {
-		return nil, nil, err
-	}
-	sub := sess.Subscribe(queue.Reliable, outBuf)
-	sess.Start()
-	for _, f := range in {
-		if err := sess.Send(ctx, f); err != nil {
-			sess.Cancel()
-			<-sess.Done()
-			return nil, nil, err
-		}
-	}
-	sess.CloseInput()
-	var out []contract.Frame
-	size, tooBig := 0, false
-	end := contract.TurnEnd{Reason: contract.TurnStop}
-	for f := range sub.C() {
-		if te, ok := contract.ParseTurnEnd(f); ok {
-			end = te
-			continue
-		}
-		if f.Kind == contract.KindControl || tooBig {
-			continue // 超限后继续把订阅读空，免得 hub 那边堵住
-		}
-		if size += len(f.Data); size > maxOnceOut {
-			tooBig = true
-			sess.Cancel()
-			continue
-		}
-		out = append(out, f)
-	}
-	<-sess.Done()
-	if tooBig {
-		return nil, nil, fmt.Errorf("the model's output exceeded %d MB", maxOnceOut>>20)
-	}
-	err = sess.Err()
-	if err == nil {
-		err = turnErr(end)
-	}
-	if err == nil && errors.Is(sub.Err(), hub.ErrSlowConsumer) {
-		err = errors.New("the model's output overflowed the gateway buffer")
-	}
-	return out, usageOf(sess), err
 }
 
 // ---------- 请求解析的公共部分 ----------

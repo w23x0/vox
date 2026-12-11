@@ -34,7 +34,7 @@
 
 ### 内核与网关
 
-- **兼容接口**：OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`、`/v1/audio/transcriptions`、`/v1/audio/speech`、`/v1/images/generations`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，现有 SDK 改 `base_url` 即可接入；字幕快照格式 `captionfeed v1`。
+- **兼容接口**：OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，现有 SDK 改 `base_url` 即可接入；字幕快照格式 `captionfeed v1`。
 - **自家流式网关（`0.1 experimental`）**：HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，可旁听已有会话）、WebRTC（Opus ⇄ PCM16、纯 Go 流式重采样）。
 - **多租户与节点**：配置文件划分租户与会话上限（`X-Vox-Tenant`）；Ed25519 机器身份、能力凭证、撤销名单、节点协议（`talk` / 信令牵线）。
 
@@ -49,7 +49,7 @@
 | 阿里云（`dashscope`） | **真测过**：OpenAI 兼容文本、`qwen3.8-livetranslate` 实时翻译、`qwen-audio-3.1-asr-flash` 整段识别（手动提交；分说话人只用单人音频试过）。其余识别模型、只出文字的翻译模式、短期令牌仅对照文档。账号只用免费额度（2026-12-11）：`qwen3.5-livetranslate` 额度已用完，`qwen3-asr-flash`（含 `-realtime`）报 `Arrearage` |
 | OpenAI（`openai`）/ Gemini（`gemini`） | 实时对话、实时翻译、识别、短期令牌**都仅对照文档 / SDK，未真测** |
 | `echo` | 内置调试驱动，不需要密钥 |
-| 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条。三家 driver 都还没有合成语音、生图模型，`/v1/audio/speech`、`/v1/images/generations` 只对 echo 有用 |
+| 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条 |
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
 | Linux 桌面外壳 | 原型。依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio；悬浮字幕只支持带 `wlr-layer-shell` 的 Wayland（KDE Plasma / Sway / Hyprland / labwc 等，不支持 GNOME / X11）。只有编译、vet、单测和本机回环，近期界面、插件页、本机字幕页没在真桌面上看过；VRChat 插件没对真 VRChat 发过 |
 | `pairing` 插件 | 只用 echo 和本机回环（两套内核、真插件进程）验过：没跨真机、没调真模型、没测 NAT 和牵线打洞；延迟数据只在内存里 |

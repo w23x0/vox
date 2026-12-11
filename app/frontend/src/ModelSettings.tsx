@@ -91,12 +91,8 @@ function abilities(spec?: Spec | null): string[] {
   const modes = spec.modes ?? [];
   if (spec.live_translate) out.push("实时翻译");
   // 识别模型只在本机接口（/v1/realtime?intent=transcription）给插件用，流水线不选它们
-  const outputs = spec.output_kinds ?? [];
-  const oneShot = modes.includes("unary") || modes.includes("stream");
   if (spec.transcribe) out.push(modes.includes("duplex") ? "实时语音识别（本机接口可调）" : "语音识别（本机接口可调）");
-  else if (outputs.includes("image")) out.push("生成图片（本机接口可调）");
-  else if (oneShot && spec.audio_out && !spec.audio_in) out.push("合成语音（本机接口可调）");
-  else if (oneShot) out.push("文本（本机接口可调）");
+  else if (modes.includes("unary") || modes.includes("stream")) out.push("文本（本机接口可调）");
   else if (!spec.live_translate && modes.includes("duplex")) out.push("实时语音");
   return out;
 }
@@ -191,32 +187,27 @@ function ChannelRow({ ch, protocol, onView }: { ch: ChannelView; protocol?: Prot
         {models.map((m, i) => {
           const st = ch.status?.[i];
           const tags = abilities(st?.spec);
-          // 模型说明来自 driver 的已知模型表；打不开（没填密钥）时退回协议模板里的同一句
-          const desc = st?.spec?.description || protocol?.models?.find((k) => k.id === m.id)?.description;
           return (
-            <div key={m.id} className="flex flex-col gap-0.5">
-              <div className="flex items-center gap-2">
-                <span className="min-w-0 truncate">{m.title || m.id}</span>
-                <span className="truncate text-xs text-muted-foreground" title="通过本机接口调用时用的模型名">
-                  {st?.profile}
-                </span>
-                {m.api && <span className="text-xs text-muted-foreground">· {apiTitle(m.api)}</span>}
-                <div className="ml-auto flex shrink-0 items-center gap-1">
-                  {st?.unavailable ? (
-                    <span className="text-xs text-muted-foreground">{st.unavailable}</span>
-                  ) : (
-                    tags.map((t) => (
-                      <Badge key={t} variant="secondary">
-                        {t}
-                      </Badge>
-                    ))
-                  )}
-                  <Button size="icon" variant="ghost" title="移除这个模型" onClick={() => removeModel(i)}>
-                    <X />
-                  </Button>
-                </div>
+            <div key={m.id} className="flex items-center gap-2">
+              <span className="min-w-0 truncate">{m.title || m.id}</span>
+              <span className="truncate text-xs text-muted-foreground" title="通过本机接口调用时用的模型名">
+                {st?.profile}
+              </span>
+              {m.api && <span className="text-xs text-muted-foreground">· {apiTitle(m.api)}</span>}
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                {st?.unavailable ? (
+                  <span className="text-xs text-muted-foreground">{st.unavailable}</span>
+                ) : (
+                  tags.map((t) => (
+                    <Badge key={t} variant="secondary">
+                      {t}
+                    </Badge>
+                  ))
+                )}
+                <Button size="icon" variant="ghost" title="移除这个模型" onClick={() => removeModel(i)}>
+                  <X />
+                </Button>
               </div>
-              {desc && <div className="text-xs text-muted-foreground">{desc}</div>}
             </div>
           );
         })}
