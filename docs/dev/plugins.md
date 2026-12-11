@@ -1,6 +1,6 @@
-# 写插件（协议 0.1，试验）
+# 写插件（协议 0.1）
 
-外壳对接系统，插件对接软件（VRChat、Discord、OBS……）。插件和外壳之间就是信息流：插件把拿到的文字、声音交给外壳，外壳调模型后把结果（字幕）给回去；插件也可以接成某条流水线的输入或输出。插件接口挂在桌面 App 的本机接口上（`http://127.0.0.1:8080`），用同一个本机令牌（[auth.md](auth.md)）。**协议版本 `0.1`，不承诺稳定**，每个响应带 `X-Vox-Plugin-Protocol: 0.1`。代码在 `app/pluginapi`，例子是 `plugins/vrchat`。
+外壳对接系统，插件对接软件（VRChat、Discord、OBS……）。插件和外壳之间就是信息流：插件把拿到的文字、声音交给外壳，外壳调模型后把结果（字幕）给回去；插件也可以接成某条流水线的输入或输出。插件接口挂在桌面 App 的本机接口上（`http://127.0.0.1:8080`），用同一个本机令牌（[auth.md](auth.md)）。协议版本 `0.1`，每个响应带 `X-Vox-Plugin-Protocol: 0.1`。代码在 `app/pluginapi`，例子是 `plugins/vrchat`。
 
 两种插件：
 
@@ -11,7 +11,7 @@
 
 | 路由 | 做什么 |
 |---|---|
-| `GET /v1/plugin` | `{"protocol":"0.1","stability":"experimental","reserved":["listen","speak","pairing"],"inputs":[…]}` |
+| `GET /v1/plugin` | `{"protocol":"0.1","reserved":["listen","speak","pairing"],"inputs":[…]}` |
 | `GET /v1/plugin/captions`（WebSocket） | 订阅字幕和显示设置。`?stream=` 可重复，只收这几路（不带 = 全部）；`?name=` 是给用户看的名字，带了就算接在流水线上，主界面对应面板会列出「插件：名字」 |
 | `POST /v1/plugin/captions` | 推字幕：一条快照或一个数组，要么全收要么全不收（204 / 400） |
 | `GET /v1/plugin/input`（WebSocket） | 当流水线的声音输入，`?name=` 必填 |
@@ -110,7 +110,7 @@ for err == nil {
 
 完整的例子（重连、设置、退出时收尾）见 `plugins/vrchat/main.go`；带自带设置页的例子见 `plugins/pairing`。
 
-## 配对（0.1 experimental）
+## 配对
 
 配对插件（`plugins/pairing`）向外壳要的能力。机器身份、凭证、连接、短期令牌都在外壳里（`app/pairing`，见 [auth.md](auth.md#桌面-app配对)），这些端点只收发配对码、名单和开关，不给出任何凭证或密钥。成功都回最新状态（同 `GET`），失败回 400 和给人看的原因；不认识的字段报 400。
 

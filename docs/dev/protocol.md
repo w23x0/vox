@@ -1,6 +1,6 @@
-# 自家网关协议（试验）
+# 自家网关协议
 
-> **试验性，当前版本 `0.1`。** 部署到服务器上用时还会改，不承诺兼容。要稳定就用[兼容接口](compat.md)。
+> 当前版本 `0.1`，0.x 期间次版本号变了就可能不兼容。
 
 外部进程直接和内核说话的协议：HTTP（`gateway/httpgw`）、WebSocket（`gateway/wsgw`）、WebRTC（`gateway/rtcgw`），帧格式在 `gateway/gateway.go`。比兼容接口低一层：直接收发内核的帧，能拿到字幕快照、控制帧、旁听别人的会话。
 
@@ -8,8 +8,8 @@
 
 | | |
 |---|---|
-| 当前版本 | `0.1`（`gateway.ProtocolVersion`），稳定级别 `experimental` |
-| 服务端怎么告诉你 | 自家协议的每个响应（含 `/healthz`、WebSocket 握手、WebRTC answer）带 `X-Vox-Protocol: 0.1`；`GET /v1/protocol` 回 `{"version":"0.1","stability":"experimental","binary_frame":1}` |
+| 当前版本 | `0.1`（`gateway.ProtocolVersion`） |
+| 服务端怎么告诉你 | 自家协议的每个响应（含 `/healthz`、WebSocket 握手、WebRTC answer）带 `X-Vox-Protocol: 0.1`；`GET /v1/protocol` 回 `{"version":"0.1","binary_frame":1}` |
 | 客户端怎么声明 | 请求头 `X-Vox-Protocol: 0.1`，或查询参数 `?vox_protocol=0.1`（浏览器 WebSocket 设不了头）。不兼容时回 400 `{"error":…,"protocol":{…}}`，不进入会话。不声明就不检查。 |
 | 兼容规则 | 0.x 期间主、次版本都相同才算兼容（`0.1` ≠ `0.2`），修订号忽略；1.0 起只看主版本。只加可选字段、新控制帧不改版本号——客户端要忽略不认识的字段和控制帧。 |
 

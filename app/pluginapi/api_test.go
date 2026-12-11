@@ -180,7 +180,7 @@ func TestInfoAndPage(t *testing.T) {
 	var info Info
 	json.NewDecoder(resp.Body).Decode(&info)
 	resp.Body.Close()
-	if info.Protocol != "0.1" || info.Stability != "experimental" || resp.Header.Get(Header) != "0.1" || len(info.Reserved) != 2 {
+	if info.Protocol != "0.1" || resp.Header.Get(Header) != "0.1" || len(info.Reserved) != 2 {
 		t.Fatalf("info %+v header %q", info, resp.Header.Get(Header))
 	}
 	// 字幕页的静态文件不要令牌。

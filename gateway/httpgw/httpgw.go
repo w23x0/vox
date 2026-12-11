@@ -1,8 +1,8 @@
 // Package httpgw 是 HTTP 入口：控制面 + Unary + 流式（SSE）。只做协议适配，逻辑都在 engine。
-// 属于自家网关协议（试验性，版本见 gateway.ProtocolVersion），每个响应带 X-Vox-Protocol 头。
+// 属于自家网关协议（版本见 gateway.ProtocolVersion），每个响应带 X-Vox-Protocol 头。
 //
 //	GET    /healthz
-//	GET    /v1/protocol  自家协议的版本与稳定级别（gateway.Protocol）
+//	GET    /v1/protocol  自家协议的版本（gateway.Protocol）
 //	GET    /v1/profiles
 //	GET    /v1/sessions
 //	DELETE /v1/sessions/{id}

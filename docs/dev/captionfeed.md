@@ -1,4 +1,4 @@
-# 字幕快照格式 v1（稳定）
+# 字幕快照格式 v1
 
 Vox 各显示出口共用的字幕输入：悬浮窗、本机字幕页、观看平台、插件（VRChat 聊天框等）读的都是它，录制文件也是它。外部插件要显示或录制 Vox 的字幕，就按这个格式读写；桌面 App 的插件接口推的也是它（[plugins.md](plugins.md)）。代码在 `app/captionfeed/feed.go`（`captionfeed.Version = 1`）。
 

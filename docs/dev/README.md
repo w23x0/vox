@@ -2,14 +2,14 @@
 
 给想接入 Vox 内核的人：用现成的 OpenAI / Anthropic 客户端调它、读它的字幕、直接说它的网关协议、给桌面 App 写插件，或者给它写一个新 driver。
 
-## 稳定性承诺
+## 接口一览
 
-| 接口 | 稳定级别 | 文档 |
+| 接口 | 版本 | 文档 |
 |---|---|---|
-| 兼容接口：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/models`、`/v1/realtime`、`/v1/realtime/translations` | **稳定**（跟着 OpenAI / Anthropic 的格式走） | [compat.md](compat.md) |
-| 字幕快照格式（captionfeed v1） | **稳定** | [captionfeed.md](captionfeed.md) |
-| 自家网关协议：`/v1/unary`、`/v1/stream`、`/v1/ws`、`/v1/rtc/offer`、`/v1/profiles`、`/v1/sessions` | **试验**（协议版本 `0.1`，部署到服务器上用时还会改） | [protocol.md](protocol.md) |
-| 桌面 App 的插件接口：`/v1/plugin`、`/v1/plugin/captions`、`/v1/plugin/input`、本机字幕页 `/captions`，插件清单 `plugin.json` | **试验**（协议版本 `0.1`） | [plugins.md](plugins.md) |
+| 兼容接口：`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/models`、`/v1/realtime`、`/v1/realtime/translations` | 跟着 OpenAI / Anthropic 的格式走 | [compat.md](compat.md) |
+| 字幕快照格式（captionfeed） | `v1` | [captionfeed.md](captionfeed.md) |
+| 自家网关协议：`/v1/unary`、`/v1/stream`、`/v1/ws`、`/v1/rtc/offer`、`/v1/profiles`、`/v1/sessions` | `0.1` | [protocol.md](protocol.md) |
+| 桌面 App 的插件接口：`/v1/plugin`、`/v1/plugin/captions`、`/v1/plugin/input`、本机字幕页 `/captions`，插件清单 `plugin.json` | `0.1` | [plugins.md](plugins.md) |
 | driver 接口（`contract` 包） | 内部接口，随代码变 | [drivers.md](drivers.md) |
 
 鉴权对所有接口都一样，见 [auth.md](auth.md)。

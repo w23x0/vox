@@ -7,7 +7,7 @@
 // 建立后服务端先发一个 "session" 控制帧；客户端发 "end" 控制帧表示输入结束。
 // 拥有者断开会取消会话；旁听者断开只是退订。
 //
-// 属于自家网关协议（试验性，版本见 gateway.ProtocolVersion）：握手响应带 X-Vox-Protocol 头，
+// 属于自家网关协议（版本见 gateway.ProtocolVersion）：握手响应带 X-Vox-Protocol 头，
 // 客户端可用 ?vox_protocol=<版本> 声明自己按哪个版本写的，不兼容时握手回 400。
 package wsgw
 

@@ -1,4 +1,4 @@
-// Package pluginapi 是桌面外壳的本机插件接口（协议 0.1，试验，不承诺稳定），挂在本机网关上、沿用本机令牌。
+// Package pluginapi 是桌面外壳的本机插件接口（协议 0.1），挂在本机网关上、沿用本机令牌。
 //
 // 插件和外壳之间就是信息流：
 //
@@ -36,8 +36,7 @@ import (
 
 // Version 是插件接口的协议版本。
 const (
-	Version   = "0.1"
-	Stability = "experimental"
+	Version = "0.1"
 	// Header 是每个响应都带的协议版本头。
 	Header = "X-Vox-Plugin-Protocol"
 )
@@ -95,14 +94,13 @@ func Routes(c Config) []entry.Route {
 
 // Info 是 GET /v1/plugin 的回应。
 type Info struct {
-	Protocol  string   `json:"protocol"`
-	Stability string   `json:"stability"`
-	Reserved  []string `json:"reserved"` // 外壳自己的路：只能订阅，不能推
-	Inputs    []string `json:"inputs"`   // 连着的插件输入
+	Protocol string   `json:"protocol"`
+	Reserved []string `json:"reserved"` // 外壳自己的路：只能订阅，不能推
+	Inputs   []string `json:"inputs"`   // 连着的插件输入
 }
 
 func (a *api) info(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, Info{Protocol: Version, Stability: Stability, Reserved: nonNil(a.Reserved), Inputs: nonNil(a.Inputs.Names())})
+	writeJSON(w, http.StatusOK, Info{Protocol: Version, Reserved: nonNil(a.Reserved), Inputs: nonNil(a.Inputs.Names())})
 }
 
 // Caption 是插件推来的一条快照：captionfeed.Snapshot 的字段，t 可带可不带（以外壳收到的时刻为准）。

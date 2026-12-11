@@ -1,6 +1,6 @@
-# 兼容接口（稳定）
+# 兼容接口
 
-让现成的 OpenAI / Anthropic 客户端把 base_url 指到 Vox 就能用。这些接口**承诺稳定**：跟着上游格式走，Vox 自己不改形状。代码在 `gateway/compatgw/`，本页以代码为准。
+让现成的 OpenAI / Anthropic 客户端把 base_url 指到 Vox 就能用。这些接口跟着上游格式走，Vox 自己不改形状。代码在 `gateway/compatgw/`，本页以代码为准。
 
 | 端点 | 格式 | 代码 |
 |---|---|---|

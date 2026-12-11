@@ -20,7 +20,7 @@
 // op 为 "register"（被连的节点挂上常开节点等人连）或 "connect"（要连某个节点）时，
 // 凭证要的权限是 RightSignal，由常开节点的主人签。
 //
-// 属于自家协议（试验，0.x），版本见 ProtoVersion。
+// 属于自家协议，版本见 ProtoVersion。
 package node
 
 import (

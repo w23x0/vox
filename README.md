@@ -35,7 +35,7 @@
 ### 内核与网关
 
 - **兼容接口**：OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，现有 SDK 改 `base_url` 即可接入；字幕快照格式 `captionfeed v1`。
-- **自家流式网关（`0.1 experimental`）**：HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，可旁听已有会话）、WebRTC（Opus ⇄ PCM16、纯 Go 流式重采样）。
+- **自家流式网关（协议 `0.1`）**：HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，可旁听已有会话）、WebRTC（Opus ⇄ PCM16、纯 Go 流式重采样）。
 - **多租户与节点**：配置文件划分租户与会话上限（`X-Vox-Tenant`）；Ed25519 机器身份、能力凭证、撤销名单、节点协议（`talk` / 信令牵线）。
 
 ---
@@ -80,12 +80,12 @@ set -a; . ./.env; set +a                      # 可选：配置 DASHSCOPE_API_KE
 ```sh
 export VOX_TOKEN=$(cat ~/.config/vox/token)
 
-# OpenAI 兼容接口（稳定）
+# OpenAI 兼容接口
 curl -s localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer $VOX_TOKEN" \
   -d '{"model":"echo","messages":[{"role":"user","content":"你好"}]}'
 
-# 自有网关接口（0.1 试验）
+# 自家网关接口
 curl -s localhost:8080/v1/profiles -H "Authorization: Bearer $VOX_TOKEN"
 curl -s localhost:8080/v1/unary  -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"echo","input":"hi"}'
 curl -sN localhost:8080/v1/stream -H "Authorization: Bearer $VOX_TOKEN" -d '{"profile":"echo","input":"你好"}'
@@ -155,7 +155,7 @@ stream/             机器身份（Ed25519）、能力凭证、撤销名单、Co
 node/               节点协议（握手、talk）与信令牵线
 catalog/            模型目录与价格快照（models.dev + LiteLLM 快照 + 补充表）
 gateway/            网关公共层（线上格式、协议版本、鉴权与租户解析）
-  ├─ compatgw/      OpenAI / Anthropic 兼容接口（稳定）
+  ├─ compatgw/      OpenAI / Anthropic 兼容接口
   ├─ httpgw/        HTTP 控制面、/v1/unary、/v1/stream（SSE）
   ├─ wsgw/          WebSocket 流式与旁听
   ├─ rtcgw/         WebRTC（Pion v4）信令、Opus ⇄ PCM16 与重采样
@@ -173,7 +173,7 @@ app/                Linux 桌面外壳（独立 Go 模块，进程内嵌入 Core
   ├─ captionbus/    外壳唯一字幕总线
   ├─ captionfeed/   字幕快照格式 v1（jsonl 录制与回放）
   ├─ captionstyle/  通用字幕样式数据（JSON）
-  ├─ pluginapi/     本机插件接口（0.1 试验）与 /captions 本机字幕页
+  ├─ pluginapi/     本机插件接口与 /captions 本机字幕页
   ├─ pluginhost/    独立插件安装、启停、设置托管与状态监控
   ├─ cmd/voxpipe/   无界面流水线排查工具
   └─ frontend/      React + TypeScript + Tailwind v4 + shadcn/ui（src/caption/ 为共享字幕引擎）

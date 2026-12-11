@@ -10,8 +10,7 @@
 // OpenAI Realtime（WebSocket，/v1/realtime?model=<profile>）同样用 OpenAI SDK 连；浏览器里令牌也可以放进
 // 子协议 "openai-insecure-api-key.<令牌>"（OpenAI 的写法）。
 //
-// 兼容接口和字幕快照格式承诺稳定；自家网关协议（/v1/unary、/v1/stream、/v1/ws、/v1/rtc/offer……）是试验性的，
-// 版本见 gateway.ProtocolVersion（响应头 X-Vox-Protocol、GET /v1/protocol）。开发者文档在 docs/dev/。
+// 自家网关协议（/v1/unary、/v1/stream、/v1/ws、/v1/rtc/offer……）的版本见 gateway.ProtocolVersion（响应头 X-Vox-Protocol、GET /v1/protocol）。开发者文档在 docs/dev/。
 //
 // WebRTC 的 ICE 服务器缺省为空（只用本机地址候选，本机/局域网够用）。跨 NAT 时：
 //

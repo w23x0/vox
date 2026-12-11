@@ -31,7 +31,7 @@
 //	        A → B ready{audio_in}（每次连上厂商）；B → A 语音帧……，end
 //	        A → B 文字帧（Hello.Text 时）；A → B done{error, usage}
 //
-// 属于自家协议（试验，0.x）。
+// 属于自家协议，版本见 node.ProtoVersion。
 package peergw
 
 import (

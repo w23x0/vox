@@ -14,7 +14,7 @@
 //
 // 控制/文本：客户端创建的 DataChannel，消息为 gateway.JSONFrame。
 //
-// 属于自家网关协议（试验性，版本见 gateway.ProtocolVersion）：响应带 X-Vox-Protocol 头，
+// 属于自家网关协议（版本见 gateway.ProtocolVersion）：响应带 X-Vox-Protocol 头，
 // 请求带了不兼容的 X-Vox-Protocol / ?vox_protocol= 时回 400。
 package rtcgw
 
