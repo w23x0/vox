@@ -35,12 +35,17 @@ import (
 // OpenAI 格式列出全部 profile：Vox 是通用的模型调用底座，插件和外部工具靠这个列表按「能做什么」挑模型
 // （OpenAI 自己的 /v1/models 也列识别、实时等全部模型）。声明了能力的 profile 另带：
 //
-//	modes               能用的调用方式（unary / server_stream / duplex）
+//	description         这个模型能做什么的中文说明（Spec.Description，driver 从已知模型表取；手填的模型名没有）
+//	modes               能用的调用方式（unary / stream / duplex）
+//	input_kinds         收哪几类帧（text / audio / image，Spec.Input）
+//	output_kinds        出哪几类帧（Spec.Output）：出 image 的经 /v1/images/generations 调，
+//	                    出 audio 又能 unary / stream 的（合成语音）经 /v1/audio/speech 调
 //	live_translate      实时翻译能力（contract.LiveTranslate 原样），经 /v1/realtime/translations 或 /v1/realtime 用
 //	transcribe          语音识别能力（contract.Transcribe 原样），经 /v1/realtime?intent=transcription 用
-//	                    （unary = 手动提交一段识别一段，duplex = 服务端断句边说边出）
+//	                    （unary = 手动提交一段识别一段，duplex = 服务端断句边说边出），unary 的也能经 /v1/audio/transcriptions 调
 //
-// Anthropic 格式只列能经 /v1/messages 做文本对话的：声明了 Unary 或 ServerStream、又不是语音模型（识别 / 翻译）的，
+// Anthropic 格式只列能经 /v1/messages 做文本对话的：声明了 Unary 或 ServerStream、收发文字（声明了 Input / Output 时）、
+// 又不是语音模型（识别 / 翻译）的，
 // 以及没声明能力的（echo 这类，按约定能用就列出来，让客户端自己试）。
 
 type wireModel struct {
@@ -59,7 +64,10 @@ type wireModel struct {
 	Status           string       `json:"status,omitempty"`
 	Pricing          *wirePricing `json:"pricing,omitempty"`
 
+	Description   string                  `json:"description,omitempty"`
 	Modes         []contract.Mode         `json:"modes,omitempty"`
+	InputKinds    []contract.Kind         `json:"input_kinds,omitempty"`
+	OutputKinds   []contract.Kind         `json:"output_kinds,omitempty"`
 	LiveTranslate *contract.LiveTranslate `json:"live_translate,omitempty"`
 	Transcribe    *contract.Transcribe    `json:"transcribe,omitempty"`
 }
@@ -100,7 +108,8 @@ func (s *server) listModels(r *http.Request, chatOnly bool) ([]wireModel, error)
 		}
 		m := wireModel{ID: p.Name, Object: "model", OwnedBy: "vox"}
 		if p.Spec != nil {
-			m.Modes, m.LiveTranslate, m.Transcribe = p.Spec.Modes, p.Spec.LiveTranslate, p.Spec.Transcribe
+			m.Description, m.Modes, m.LiveTranslate, m.Transcribe = p.Spec.Description, p.Spec.Modes, p.Spec.LiveTranslate, p.Spec.Transcribe
+			m.InputKinds, m.OutputKinds = p.Spec.Input, p.Spec.Output
 		}
 		if p.Spec != nil && p.Spec.Upstream != "" {
 			m.Upstream = p.Spec.Upstream
@@ -348,9 +357,12 @@ func wireRates(rates map[catalog.Meter]float64) map[string]wireRate {
 	return out
 }
 
-// isChatModel：能做文本对话（Unary / ServerStream），且不是收语音的识别、翻译模型（它们的 Unary 收的是音频）。
+// isChatModel：能做文本对话（Unary / ServerStream），且不是收语音的识别、翻译模型（它们的 Unary 收的是音频），
+// 也不是声明了只出音频 / 图片（合成语音、生图）或不收文字的模型。
 func isChatModel(sp *contract.Spec) bool {
-	return hasTextMode(sp.Modes) && sp.Transcribe == nil && sp.LiveTranslate == nil
+	textIO := (len(sp.Input) == 0 || slices.Contains(sp.Input, contract.KindText)) &&
+		(len(sp.Output) == 0 || slices.Contains(sp.Output, contract.KindText))
+	return hasTextMode(sp.Modes) && textIO && sp.Transcribe == nil && sp.LiveTranslate == nil
 }
 
 func hasTextMode(modes []contract.Mode) bool {

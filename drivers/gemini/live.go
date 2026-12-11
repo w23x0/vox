@@ -102,19 +102,26 @@ type liveModel struct {
 func (m *liveModel) Spec() contract.Spec {
 	if m.transcribe {
 		return contract.Spec{
-			Modes:      []contract.Mode{contract.Duplex},
-			Transcribe: transcribeAbility(m.cfg.Model),
-			AudioIn:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
-			Upstream:   m.cfg.upstream(),
+			Modes:       []contract.Mode{contract.Duplex},
+			Description: contract.DescribeKnown(knownModels, m.cfg.Model),
+			Input:       []contract.Kind{contract.KindAudio},
+			Output:      []contract.Kind{contract.KindText},
+			Transcribe:  transcribeAbility(m.cfg.Model),
+			AudioIn:     &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
+			Upstream:    m.cfg.upstream(),
 		}
 	}
 	sp := contract.Spec{
-		Modes:    []contract.Mode{contract.Duplex},
-		AudioIn:  &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
-		AudioOut: &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: outRate, Channels: 1},
-		Upstream: m.cfg.upstream(),
+		Modes:       []contract.Mode{contract.Duplex},
+		Description: contract.DescribeKnown(knownModels, m.cfg.Model),
+		Input:       []contract.Kind{contract.KindAudio, contract.KindText},
+		Output:      []contract.Kind{contract.KindAudio, contract.KindText},
+		AudioIn:     &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: inRate, Channels: 1},
+		AudioOut:    &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: outRate, Channels: 1},
+		Upstream:    m.cfg.upstream(),
 	}
 	if m.translate {
+		sp.Input = []contract.Kind{contract.KindAudio}
 		// 文档没给语种表；源语种只是转写的识别提示（languageCodes），任何 BCP-47 代码都能传。
 		sp.LiveTranslate = &contract.LiveTranslate{AnySource: true, AutoSource: true}
 	}
