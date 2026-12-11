@@ -41,7 +41,7 @@ type VoxService struct {
 	channels []channel.Channel // 模型配置：渠道 → 模型（channels.go）
 	chPath   string            // 渠道文件；空 = 读不出来，不写（原因在 chErr）
 	chErr    string
-	keys     map[string]string // 钥匙串里的密钥，按渠道 ID，只有填了的
+	keys     map[string]string // 各渠道的密钥（app-keys.json），按渠道 ID，只有填了的
 	entries  []channel.Entry   // 上次 rebuild 的「渠道 × 模型」，带打不开的原因
 	tenant   *engine.Tenant    // 启动后一直在（没有模型时是空的），改设置用 Replace 整体换 profile
 	running  map[pipeline.Kind]*pipeline.Pipeline

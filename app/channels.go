@@ -1,7 +1,7 @@
 package main
 
 // 「模型」设置页的渠道和模型：渠道（协议 + 地址 + 密钥）→ 模型，存在 app-channels.json（见 app/channel），
-// 密钥按渠道存系统钥匙串（secret.go）。每次改动都整体换上租户的 profile（rebuild），不打断进行中的会话。
+// 密钥按渠道存在旁边的 app-keys.json（权限 600，见 secret.go）。每次改动都整体换上租户的 profile（rebuild），不打断进行中的会话。
 
 import (
 	"errors"
@@ -17,8 +17,8 @@ import (
 
 // 密钥来源，展示给界面（只说来源，不回传密钥本身）。
 const (
-	keyFromKeyring = "keyring"
-	keyFromEnv     = "env"
+	keyFromFile = "file"
+	keyFromEnv  = "env"
 )
 
 // ChannelsView 是「模型」设置页的渠道部分。
@@ -32,7 +32,7 @@ type ChannelsView struct {
 type ChannelView struct {
 	channel.Channel
 	Protocol  string `json:"protocol"`  // 协议给人看的名字
-	KeySource string `json:"keySource"` // "keyring" | "env" | ""（没填）
+	KeySource string `json:"keySource"` // "file" | "env" | ""（没填）
 	// Status 和 Channel.Models 一一对应：每个模型的 profile 名、打不开的原因、打开后声明的能力。
 	Status []ModelStatus `json:"status"`
 }
@@ -45,7 +45,7 @@ type ModelStatus struct {
 }
 
 // loadChannels 在启动时读渠道文件和各渠道的密钥。没有渠道文件（第一次用这个版本）时按内置模板建渠道并写盘：
-// 内置渠道的钥匙串条目和老版本按厂商存的同名，原来的密钥直接接上（见 channel.Defaults）。
+// 密钥从 app-keys.json 读；还没有这个文件时从早期版本用的系统钥匙串搬过来（见 secret.go）。
 func (s *VoxService) loadChannels() {
 	s.keys = map[string]string{}
 	p, err := channel.DefaultPath()
@@ -71,9 +71,22 @@ func (s *VoxService) loadChannels() {
 			s.chPath = p
 		}
 	}
-	for _, ch := range s.channels {
-		if k := loadKey(ch.ID); k != "" {
-			s.keys[ch.ID] = k
+	if s.chPath == "" {
+		return
+	}
+	ids := make([]string, len(s.channels))
+	for i, ch := range s.channels {
+		ids[i] = ch.ID
+	}
+	keys, err := loadKeys(keysPathFor(s.chPath), ids)
+	if err != nil {
+		// 密钥文件损坏或写不进去：不改任何设置，免得把用户的文件覆盖掉。界面上显示原因。
+		log.Printf("密钥：%v", err)
+		s.chErr, s.chPath = err.Error(), ""
+	}
+	for id, k := range keys {
+		if k != "" {
+			s.keys[id] = k
 		}
 	}
 }
@@ -106,7 +119,7 @@ func (s *VoxService) channelsLocked() ChannelsView {
 		}
 		switch {
 		case s.keys[ch.ID] != "":
-			cv.KeySource = keyFromKeyring
+			cv.KeySource = keyFromFile
 		case ch.Endpoint == "" && info.KeyEnv != "" && os.Getenv(info.KeyEnv) != "":
 			cv.KeySource = keyFromEnv // driver 对官方地址会退回读这个环境变量
 		}
@@ -152,7 +165,7 @@ func (s *VoxService) channelIndex(id string) (int, error) {
 }
 
 // SaveChannel 新建（ID 为空）或修改一个渠道：名字、地址、模型列表。协议建好后不能改（换协议请新建渠道）。
-// 新建时 ID 由名字生成（见 channel.NewID），之后不变：profile 名和钥匙串条目都靠它。
+// 新建时 ID 由名字生成（见 channel.NewID），之后不变：profile 名和密钥文件里的键都靠它。
 func (s *VoxService) SaveChannel(ch channel.Channel) (ChannelsView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -177,7 +190,7 @@ func (s *VoxService) SaveChannel(ch channel.Channel) (ChannelsView, error) {
 	return s.channelsLocked(), err
 }
 
-// DeleteChannel 删掉一个渠道，连同钥匙串里它的密钥。
+// DeleteChannel 删掉一个渠道，连同它的密钥。
 func (s *VoxService) DeleteChannel(id string) (ChannelsView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,15 +202,15 @@ func (s *VoxService) DeleteChannel(id string) (ChannelsView, error) {
 		return s.channelsLocked(), errors.New("渠道设置不可用：" + s.chErr)
 	}
 	// 先删密钥：删不掉就不删渠道，免得以后同 ID 的新渠道接上旧密钥。
-	if err := deleteKey(id); err != nil {
-		return s.channelsLocked(), fmt.Errorf("从系统钥匙串删除密钥失败：%w", err)
-	}
 	keys := withKey(s.keys, id, "")
+	if err := writeKeys(keysPathFor(s.chPath), keys); err != nil {
+		return s.channelsLocked(), fmt.Errorf("删除密钥失败：%w", err)
+	}
 	err = s.applyChannels(slices.Delete(slices.Clone(s.channels), i, i+1), keys)
 	return s.channelsLocked(), err
 }
 
-// SetChannelKey 把一个渠道的密钥写进系统钥匙串并立即生效：之后开始的会话用新密钥，正在进行的不打断。
+// SetChannelKey 保存一个渠道的密钥并立即生效：之后开始的会话用新密钥，正在进行的不打断。
 func (s *VoxService) SetChannelKey(id, key string) (ChannelsView, error) {
 	key = strings.TrimSpace(key)
 	s.mu.Lock()
@@ -205,34 +218,41 @@ func (s *VoxService) SetChannelKey(id, key string) (ChannelsView, error) {
 	if _, err := s.channelIndex(id); err != nil {
 		return s.channelsLocked(), err
 	}
-	if err := saveKey(id, key); err != nil {
-		return s.channelsLocked(), fmt.Errorf("写入系统钥匙串失败：%w", err)
+	if key == "" {
+		return s.channelsLocked(), errors.New("密钥为空")
 	}
 	err := s.applyKeys(withKey(s.keys, id, key))
 	return s.channelsLocked(), err
 }
 
-// DeleteChannelKey 删掉一个渠道存在钥匙串里的密钥（本机服务这类不用密钥的渠道，或要换成环境变量时）。
+// DeleteChannelKey 删掉一个渠道的密钥（本机服务这类不用密钥的渠道，或要换成环境变量时）。
 func (s *VoxService) DeleteChannelKey(id string) (ChannelsView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.channelIndex(id); err != nil {
 		return s.channelsLocked(), err
 	}
-	if err := deleteKey(id); err != nil {
-		return s.channelsLocked(), fmt.Errorf("从系统钥匙串删除失败：%w", err)
-	}
 	err := s.applyKeys(withKey(s.keys, id, ""))
 	return s.channelsLocked(), err
 }
 
-// applyKeys 换上新的密钥（渠道文件不变，密钥不在文件里）。换不上时退回原样。调用方持有 s.mu。
+// applyKeys 换上新的密钥并写进密钥文件（渠道文件不变）：先换租户的 profile，再写盘；任何一步失败都退回原样。调用方持有 s.mu。
 func (s *VoxService) applyKeys(keys map[string]string) error {
+	if s.chPath == "" {
+		return errors.New("渠道设置不可用：" + s.chErr)
+	}
 	old := s.keys
 	s.keys = keys
 	if err := s.rebuild(); err != nil {
 		s.keys = old
 		return err
+	}
+	if err := writeKeys(keysPathFor(s.chPath), keys); err != nil {
+		s.keys = old
+		if rerr := s.rebuild(); rerr != nil {
+			log.Printf("密钥：退回原配置失败：%v", rerr)
+		}
+		return fmt.Errorf("保存密钥失败：%w", err)
 	}
 	return nil
 }

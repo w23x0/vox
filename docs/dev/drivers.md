@@ -30,7 +30,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 
 语音识别能力（`Spec.Transcribe`，见 `contract/ability.go`）：统一参数 `source_language`、`vocabulary`（自定义词，最多 `Vocabulary` 个）、`diarize`（模型自己分说话人，结果每段另发一条带 `Caption.Speaker` 的定稿原文字幕）。声明的有：`dashscope` 的识别模型（`qwen-audio-3.1-asr-flash` 语种表 + 热词 2000 + 分说话人，真测过；`qwen-audio-3.x` 流式 / 3.0 照文档写语种表和热词；其余只声明「语种当提示、不给就自动」）、`gemini` 的 `gemini-transcribe-live-1`（Duplex，词表 1000）和 `gemini-transcribe-1`（Unary，词表 1000 + 分说话人，**都仅对照文档，未真测**）、`echo` 的 `asr` 模式。
 
-密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
+密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从 `app-keys.json` 读出后传进来）。
 
 自定义地址：
 - `openai`：`endpoint` 主机不是 `api.openai.com`（本机 Ollama / vLLM / 自建兼容服务）时可以不给密钥，这时不发 `Authorization` 头（显式写了 `api_key_env` 但没设仍报错）；`Spec.Upstream` 留空，不按 OpenAI 的价格计费。

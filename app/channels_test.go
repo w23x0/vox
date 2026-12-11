@@ -24,7 +24,7 @@ func clearKeyEnv(t *testing.T) {
 	}
 }
 
-// newChannelService 建一个用临时渠道文件、内存钥匙串的 VoxService（不碰 ~/.config 和真实钥匙串）。
+// newChannelService 建一个用临时渠道文件和密钥文件的 VoxService（不碰 ~/.config 和真实钥匙串）。
 func newChannelService(t *testing.T, chs []channel.Channel) *VoxService {
 	t.Helper()
 	clearKeyEnv(t)
@@ -49,7 +49,7 @@ func statusOf(v ChannelsView, profile string) (ModelStatus, bool) {
 }
 
 // 渠道的增删改：自定义地址的本机服务不填密钥也能用；同一个协议可以有多个渠道；改名不改 profile 名；
-// 改动写进渠道文件，密钥只进钥匙串。
+// 改动写进渠道文件，密钥只进密钥文件（权限 600）。
 func TestChannelsEdit(t *testing.T) {
 	s := newChannelService(t, channel.Defaults())
 	v := s.Channels()
@@ -105,15 +105,21 @@ func TestChannelsEdit(t *testing.T) {
 		t.Fatal("不支持的接口类型应报错")
 	}
 
-	// 填密钥：钥匙串里按渠道一个条目，文件里没有密钥。
+	// 填密钥：密钥文件里按渠道一个键，渠道文件里没有密钥。
 	if v, err = s.SetChannelKey("dashscope", " sk-test "); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := statusOf(v, "dashscope/qwen3.8-livetranslate-flash-realtime"); st.Unavailable != "" || st.Spec == nil || st.Spec.LiveTranslate == nil {
 		t.Fatalf("填了密钥应可用：%+v", st)
 	}
-	if k, _ := keyring.Get(keyringService, "dashscope-api-key"); k != "sk-test" {
-		t.Fatalf("钥匙串条目：%q", k)
+	if keys, ok, err := readKeys(keysPathFor(s.chPath)); err != nil || !ok || keys["dashscope"] != "sk-test" {
+		t.Fatalf("密钥文件：%v %v %v", keys, ok, err)
+	}
+	if fi, _ := os.Stat(keysPathFor(s.chPath)); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("密钥文件应为 0600：%v", fi.Mode())
+	}
+	if _, err := keyring.Get(keyringService, "dashscope-api-key"); err == nil {
+		t.Fatal("密钥不应写进钥匙串")
 	}
 	b, err := os.ReadFile(s.chPath)
 	if err != nil || strings.Contains(string(b), "sk-test") || !strings.Contains(string(b), "家里的 Ollama") {
@@ -131,7 +137,7 @@ func TestChannelsEdit(t *testing.T) {
 	if v, err = s.DeleteChannel("dashscope"); err != nil || len(v.Channels) != 4 {
 		t.Fatalf("删除：%v %d", err, len(v.Channels))
 	}
-	if _, err := keyring.Get(keyringService, "dashscope-api-key"); err == nil {
+	if keys, _, _ := readKeys(keysPathFor(s.chPath)); keys["dashscope"] != "" {
 		t.Fatal("删渠道应删掉它的密钥")
 	}
 }
@@ -184,5 +190,52 @@ func TestAPIListsAllModels(t *testing.T) {
 	if !slices.Contains(ids, "dashscope/qwen-flash") || !slices.Contains(ids, "ollama/qwen3:8b") ||
 		!slices.Contains(ids, "dashscope/qwen3.8-livetranslate-flash-realtime") || !slices.Contains(ids, "dashscope/qwen-audio-3.1-asr-flash") {
 		t.Fatalf("/v1/models：%v", ids)
+	}
+}
+
+// 还没有密钥文件时从早期版本的钥匙串搬一次：写进文件、删掉钥匙串里的条目；之后只读文件。
+func TestLoadKeysMigratesKeyring(t *testing.T) {
+	keyring.MockInit()
+	if err := keyring.Set(keyringService, "dashscope-api-key", "sk-old"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "vox", keysFile)
+	keys, err := loadKeys(path, []string{"dashscope", "openai"})
+	if err != nil || len(keys) != 1 || keys["dashscope"] != "sk-old" {
+		t.Fatalf("搬过来的密钥：%v %v", keys, err)
+	}
+	if got, ok, err := readKeys(path); err != nil || !ok || got["dashscope"] != "sk-old" {
+		t.Fatalf("密钥文件：%v %v %v", got, ok, err)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("密钥文件应为 0600：%v", fi.Mode())
+	}
+	if _, err := keyring.Get(keyringService, "dashscope-api-key"); err == nil {
+		t.Fatal("搬完应删掉钥匙串里的条目")
+	}
+	// 文件已经在：不再读钥匙串。
+	if err := keyring.Set(keyringService, "openai-api-key", "sk-late"); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := loadKeys(path, []string{"dashscope", "openai"}); err != nil || keys["openai"] != "" {
+		t.Fatalf("有文件时不该再搬：%v %v", keys, err)
+	}
+	// 没搬到任何东西也写空文件，免得每次启动都去问钥匙串。
+	empty := filepath.Join(t.TempDir(), keysFile)
+	if keys, err := loadKeys(empty, []string{"gemini"}); err != nil || len(keys) != 0 {
+		t.Fatalf("%v %v", keys, err)
+	}
+	if _, ok, _ := readKeys(empty); !ok {
+		t.Fatal("应写一个空的密钥文件")
+	}
+	// 文件坏了报错，不覆盖。
+	if err := os.WriteFile(empty, []byte("{坏"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadKeys(empty, nil); err == nil {
+		t.Fatal("坏文件应报错")
+	}
+	if b, _ := os.ReadFile(empty); string(b) != "{坏" {
+		t.Fatal("坏文件不应被覆盖")
 	}
 }

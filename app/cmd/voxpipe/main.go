@@ -9,7 +9,7 @@
 //	# 每个 -file 是一路（可加 "路名:" 前缀，默认 listen）；speak 路译成 -speak-to。需要 ffmpeg 解码。
 //	voxpipe -file listen:a.ogg -file speak:b.ogg -to zh -speak-to en -record talk.jsonl -tts
 //
-// 密钥从环境变量 DASHSCOPE_API_KEY 读取（桌面 App 用系统钥匙串，这里只为开发方便）。
+// 密钥从环境变量 DASHSCOPE_API_KEY 读取（桌面 App 存在 app-keys.json，这里只为开发方便）。
 package main
 
 import (

@@ -9,7 +9,7 @@ import (
 )
 
 // 渠道存在 $XDG_CONFIG_HOME/vox/app-channels.json（权限 0600），和 app-settings.json、app-api.json 放在一起。
-// 文件里没有密钥（密钥在系统钥匙串）。
+// 文件里没有密钥（密钥在旁边的 app-keys.json，见 app/secret.go）。
 
 type file struct {
 	Channels []Channel `json:"channels"`

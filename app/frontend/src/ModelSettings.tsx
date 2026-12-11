@@ -41,7 +41,7 @@ export default function ModelSettings({ models, names, onModels }: Props) {
         <CardHeader>
           <CardTitle>渠道</CardTitle>
           <CardDescription>
-            一个渠道 = 一种协议 + 地址 + 密钥，下面挂若干模型；同一种协议可以配多个渠道（不同地址、不同账号）。密钥存在系统钥匙串里，只在本机使用。模型能做什么以填好后实际打开的结果为准。
+            一个渠道 = 一种协议 + 地址 + 密钥，下面挂若干模型；同一种协议可以配多个渠道（不同地址、不同账号）。密钥存在本机配置文件里（~/.config/vox/app-keys.json，只有你能读），只在本机使用。模型能做什么以填好后实际打开的结果为准。
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3 text-sm">
@@ -249,8 +249,8 @@ function KeyRow({ ch, run }: { ch: ChannelView; run: (p: PromiseLike<ChannelsVie
     setEditing(false);
   };
   const label =
-    ch.keySource === "keyring"
-      ? "密钥已保存在系统钥匙串"
+    ch.keySource === "file"
+      ? "密钥已保存在本机配置文件"
       : ch.keySource === "env"
         ? "密钥来自环境变量（开发用）"
         : ch.endpoint
@@ -282,9 +282,9 @@ function KeyRow({ ch, run }: { ch: ChannelView; run: (p: PromiseLike<ChannelsVie
         ) : (
           <>
             <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-              {ch.keySource === "keyring" ? "更换密钥" : "填写密钥"}
+              {ch.keySource === "file" ? "更换密钥" : "填写密钥"}
             </Button>
-            {ch.keySource === "keyring" && (
+            {ch.keySource === "file" && (
               <Button size="sm" variant="ghost" onClick={() => run(VoxService.DeleteChannelKey(ch.id))}>
                 删除密钥
               </Button>

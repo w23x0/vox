@@ -22,7 +22,7 @@ import (
 // 以前设置存在主窗口的 localStorage（键 vox.settings）。没有设置文件时，主窗口第一次加载会把它交给
 // LoadSettings 迁移一次，之后以设置文件为准。
 
-// AppSettings 是存到磁盘上的全部设置。密钥不在这里（在系统钥匙串），接口设置也不在这里（app-api.json）。
+// AppSettings 是存到磁盘上的全部设置。密钥不在这里（在 app-keys.json，见 secret.go），接口设置也不在这里（app-api.json）。
 type AppSettings struct {
 	// Listen / Speak 是两条流水线开始时用的设置（程序 / 麦克风、语种、模型、输出开关），热键开始翻译也用它。
 	Listen  pipeline.Config `json:"listen"`

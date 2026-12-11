@@ -1,6 +1,6 @@
 // Package channel 是桌面 App 的模型配置：渠道（协议 + 地址 + 密钥）→ 模型。
 //
-// 一个渠道 = 一个协议（driver）+ 地址（空 = 官方地址）+ 一把密钥（可选，存系统钥匙串，按渠道一个条目，不在这里）
+// 一个渠道 = 一个协议（driver）+ 地址（空 = 官方地址）+ 一把密钥（可选，存在 app-keys.json，不在这里）
 // + 一组模型名。同一个协议可以配多个渠道（不同地址、不同账号）。
 //
 // 每个「渠道 × 模型」变成租户里的一个 profile，名字是 "<渠道 ID>/<模型名>"。本机接口的 /v1/models 和外部工具
@@ -26,7 +26,7 @@ import (
 
 // Channel 是一个渠道。
 type Channel struct {
-	// ID 是稳定标识：profile 名的前缀、钥匙串条目名（"<ID>-api-key"）。建好后不变。
+	// ID 是稳定标识：profile 名的前缀、密钥文件里的键。建好后不变。
 	ID       string  `json:"id"`
 	Name     string  `json:"name"`               // 给人看，渠道之间不重名
 	Driver   string  `json:"driver"`             // 协议，建好后不变
@@ -84,7 +84,7 @@ func FromTemplate(p Protocol) Channel {
 }
 
 // Defaults 是第一次启动（还没有渠道文件）时的渠道：每个内置协议按模板建一个，ID 就是 driver 名。
-// 老版本按厂商存的钥匙串条目 "<厂商>-api-key" 和这些渠道的条目同名，原来填过的密钥直接接上。
+// ID 和老版本按厂商存的钥匙串条目 "<厂商>-api-key" 对得上，搬密钥时原来填过的直接接上。
 func Defaults() []Channel {
 	var out []Channel
 	for _, p := range Protocols() {
