@@ -17,7 +17,7 @@
 //
 // model 必填。endpoint 是 API 根地址（含 /v1，和官方 SDK 的 base_url 同义），缺省读环境变量 VOX_OPENAI_ENDPOINT，
 // 再缺省为 https://api.openai.com/v1。密钥的取法和 dashscope 一样：api_key_env 指定环境变量名（缺省 OPENAI_API_KEY），
-// api_key 只供进程内嵌入（桌面 App 从钥匙串取出后传入），配置文件里别写明文。
+// api_key 只供进程内嵌入，配置文件里别写明文。
 //
 // endpoint 不是官方地址（主机不是 api.openai.com，例如本机 Ollama / vLLM / 自建兼容服务）时：
 //   - 不读缺省的 OPENAI_API_KEY（免得把 OpenAI 的密钥发给第三方）；要密钥就显式写 api_key_env 或 api_key，

@@ -11,6 +11,9 @@
 // Speak 还可以对配对的节点说话（Config.Peers，见 peers.go）：开着本机输出时只转字幕，只给配对的节点用时不开本机会话、各路自己选走法。
 //
 // 内核以 Go 库的形式进程内嵌入：这里直接调 engine.Tenant.Open，帧在 channel 里流动，不经过任何网络入口。
+//
+// 旧原型：按两条写死的翻译流水线（listen / speak）写的，在流水线该是什么样想清楚之前。插件输入（PluginInput）
+// 和对配对节点说话（TalkTo、peers.go）现在没有调用方（桌面 App 已删）。用到时按新设计重构。
 package pipeline
 
 import (
@@ -101,12 +104,12 @@ type Callbacks struct {
 	// PluginInput 打开一个插件当声音输入（Config.Program / Mic 以 PluginInputPrefix 开头时用，name 是前缀后面的部分）；
 	// 要 rate Hz 的 16 位单声道 PCM，交给 onData（不能阻塞）。nil = 不支持插件输入。
 	PluginInput func(name string, rate int, onData func([]byte)) (Source, error)
-	// TalkTo 连上配对的节点、选好走法，开始一路「对配对的节点说话」（app/pairing）；nil = 不支持。PeerName 把机器身份换成名单里的名字。
+	// TalkTo 连上配对的节点、选好走法，开始一路「对配对的节点说话」；nil = 不支持。PeerName 把机器身份换成名单里的名字。
 	TalkTo   func(context.Context, TalkRequest) (PeerTalk, error)
 	PeerName func(id string) string
 }
 
-// PluginInputPrefix：输入 ID 以它开头表示声音来自插件（见 app/pluginapi）。
+// PluginInputPrefix：输入 ID 以它开头表示声音来自插件。
 const PluginInputPrefix = "plugin:"
 
 // Source 是流水线的声音来源：程序 / 麦克风的采集（audio.Capture），或插件输入。

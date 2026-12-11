@@ -68,7 +68,6 @@ func TestGuard(t *testing.T) {
 		{"x-api-key", "POST", "/v1/messages", map[string]string{"X-Api-Key": tok}, http.StatusTeapot},
 		{"wrong x-api-key", "POST", "/v1/messages", map[string]string{"X-Api-Key": "nope"}, http.StatusUnauthorized},
 		{"query token on ws", "GET", "/v1/ws?token=" + tok, nil, http.StatusTeapot},
-		{"query token on plugin", "GET", "/v1/plugin/captions?token=" + tok, nil, http.StatusTeapot},
 		{"query token elsewhere", "GET", "/v1/models?token=" + tok, nil, http.StatusUnauthorized},
 		{"subprotocol token on realtime", "GET", "/v1/realtime", map[string]string{"Sec-WebSocket-Protocol": "realtime, " + RealtimeKeyProtocol + tok}, http.StatusTeapot},
 		{"wrong subprotocol token", "GET", "/v1/realtime", map[string]string{"Sec-WebSocket-Protocol": "realtime, " + RealtimeKeyProtocol + "nope"}, http.StatusUnauthorized},
@@ -125,7 +124,7 @@ func TestGuardLoopbackSameOrigin(t *testing.T) {
 		{"127.0.0.1:8080", "https://127.0.0.1:8080", http.StatusForbidden},
 	}
 	for _, c := range cases {
-		r := httptest.NewRequest("GET", "/v1/plugin/captions?token="+tok, nil)
+		r := httptest.NewRequest("GET", "/v1/ws?token="+tok, nil)
 		r.Host = c.host
 		r.Header.Set("Origin", c.origin)
 		w := httptest.NewRecorder()

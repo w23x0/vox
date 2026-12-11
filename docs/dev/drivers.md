@@ -10,7 +10,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 |---|---|---|---|
 | `echo` | 回环，不连上游 | 全部 | 测试用，不需要密钥 |
 | `dashscope` | 其他模型名：OpenAI 兼容 chat/completions | Unary / 流式 | **真测过**（qwen-flash + 官方 openai SDK）。错误映射只真测到 `Arrearage`（欠费）；`finish_reason` = length / content_filter 仅对照 SDK |
-| | `*-livetranslate-*`：实时音视频翻译 WebSocket | Duplex | **真测过**（桌面 App M1）。`error` 事件处理、用量字段仅对照 SDK |
+| | `*-livetranslate-*`：实时音视频翻译 WebSocket | Duplex | **真测过**。`error` 事件处理、用量字段仅对照 SDK |
 | | 名字带 `asr` 或 `paraformer*`：语音识别，五种接口（兼容 chat、原生同步、run-task WebSocket、Realtime WebSocket、录音文件异步） | Unary；流式两种也能 Duplex | **只真测过 `qwen-audio-3.1-asr-flash`**（原生同步接口，含语种提示、热词、分说话人，2026-12-11）；其余接口和模型仅对照文档 / SDK，见 `drivers/dashscope/asr.go` 文件头 |
 | `openai` | 其他：Chat Completions；`*realtime*`：GA `/v1/realtime`；`*translate*`：`/v1/realtime/translations` | Unary / 流式；Duplex | **仅对照文档**（openai-python 3.65） |
 | `gemini` | Live API（BidiGenerateContent）；`*translate*` 走翻译配置；`*transcribe*live*` 实时转写；其余 `*transcribe*` 走 Interactions API 整段转写 | Duplex；整段转写 Unary | **仅对照文档**（google-genai 3.7；转写按 2026-12-11 的 ai.google.dev 文档） |
@@ -30,7 +30,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 
 语音识别能力（`Spec.Transcribe`，见 `contract/ability.go`）：统一参数 `source_language`、`vocabulary`（自定义词，最多 `Vocabulary` 个）、`diarize`（模型自己分说话人，结果每段另发一条带 `Caption.Speaker` 的定稿原文字幕）。声明的有：`dashscope` 的识别模型（`qwen-audio-3.1-asr-flash` 语种表 + 热词 2000 + 分说话人，真测过；`qwen-audio-3.x` 流式 / 3.0 照文档写语种表和热词；其余只声明「语种当提示、不给就自动」）、`gemini` 的 `gemini-transcribe-live-1`（Duplex，词表 1000）和 `gemini-transcribe-1`（Unary，词表 1000 + 分说话人，**都仅对照文档，未真测**）、`echo` 的 `asr` 模式。
 
-密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从 `app-keys.json` 读出后传进来）。
+密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用）。
 
 自定义地址：
 - `openai`：`endpoint` 主机不是 `api.openai.com`（本机 Ollama / vLLM / 自建兼容服务）时可以不给密钥，这时不发 `Authorization` 头（显式写了 `api_key_env` 但没设仍报错）；`Spec.Upstream` 留空，不按 OpenAI 的价格计费。
@@ -44,7 +44,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 type Driver interface{ Open(config json.RawMessage) (Model, error) } // 解析 profile 配置，启动时调用一次
 type Model interface{ Run(ctx context.Context, call Call) error }      // 一次交互；可被多个会话并发调用
 type Describer interface{ Spec() Spec }                                // 可选：声明形态、音频格式、上游模型
-type Channeler interface {                                             // 可选：能当桌面 App 的「渠道」用
+type Channeler interface {                                             // 可选：能当「渠道」用（app/channel）
 	Channel() ChannelInfo                                         // 名字、官方地址、可选接口类型、已知模型
 	ChannelConfig(ChannelModel) (json.RawMessage, error)          // 把地址 + 密钥 + 模型名拼成自己的配置
 }

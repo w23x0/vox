@@ -8,7 +8,7 @@ import (
 	"github.com/w23x0/Vox/contract"
 )
 
-// Channel / ChannelConfig 实现 contract.Channeler：桌面 App 让用户配「渠道 → 模型」，
+// Channel / ChannelConfig 实现 contract.Channeler：应用让用户配「渠道 → 模型」（现在是 app/channel），
 // 不用知道百炼的配置怎么写。地址留空时用 auto，按密钥自动识别北京站 / 国际站（见 region.go）。
 func (Driver) Channel() contract.ChannelInfo {
 	return contract.ChannelInfo{

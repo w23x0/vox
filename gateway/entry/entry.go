@@ -1,6 +1,6 @@
 // Package entry 组装内核对外的一整套入口（自家协议、兼容接口、可选的节点入口），外面套本机令牌和 Origin 检查。
 //
-// 内核命令行 cmd/vox 和桌面 App 都用它：两边以前各写一份，一边加了入口另一边容易漏。
+// 内核命令行 cmd/vox 用它组装本机入口。
 package entry
 
 import (

@@ -1,6 +1,6 @@
 # 字幕快照格式 v1
 
-Vox 各显示出口共用的字幕输入：悬浮窗、本机字幕页、观看平台、插件（VRChat 聊天框等）读的都是它，录制文件也是它。外部插件要显示或录制 Vox 的字幕，就按这个格式读写；桌面 App 的插件接口推的也是它（[plugins.md](plugins.md)）。代码在 `app/captionfeed/feed.go`（`captionfeed.Version = 1`）。
+字幕快照的格式，`voxpipe -record` 录的就是它。代码在 `app/captionfeed/feed.go`（`captionfeed.Version = 1`）。
 
 格式里**不带任何显示信息**：原文译文怎么配对、怎么排版、怎么动画，全由出口自己决定（Vox 自己的显示引擎在 `app/frontend/src/caption`）。
 
@@ -11,13 +11,13 @@ Vox 各显示出口共用的字幕输入：悬浮窗、本机字幕页、观看�
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `t` | 整数，毫秒 | 相对这份数据的起点（录制文件里 = 头里的 `start`，音频的 0 点也在这里）。文件里不减。 |
-| `stream` | 字符串 | 哪一路。App 里 `listen` 是程序声音那条流水线、`speak` 是麦克风那条；插件推来的路自取名字。 |
+| `stream` | 字符串 | 哪一路。`voxpipe` 里 `listen` 是程序声音那条流水线、`speak` 是麦克风那条；别的来源自取名字。 |
 | `id` | 字符串 | 句子 ID，同一路内唯一 |
 | `role` | `source` / `target` | 原文 / 译文（或模型的回答） |
 | `ref` | 字符串，可选 | 仅译文：对应原文句子的 `id`（同一路内）。后续快照可能不再带，接收方按 `id` 记住。 |
 | `text` | 字符串 | 这一侧这句话到目前为止的完整文本 |
 | `final` | 布尔 | 这一侧这句话不会再变 |
-| `speaker` | 字符串，可选 | 说话人名字（插件推来的多人字幕带它），显示出口拿来做句首标签。v1 里后加的可选字段 |
+| `speaker` | 字符串，可选 | 说话人名字（多人字幕带它），显示出口拿来做句首标签。v1 里后加的可选字段 |
 
 ## 录制文件（jsonl）
 
@@ -48,7 +48,7 @@ Vox 各显示出口共用的字幕输入：悬浮窗、本机字幕页、观看�
 ## 怎么产生
 
 - 内核里字幕是 `KindText` 帧，`codec: caption`，载荷是 `contract.Caption`（`{role, id, ref?, text, final}`，没有 `t` / `stream`）。走[自家网关协议](protocol.md)能直接收到；`t` 和 `stream` 由接收方补。
-- 录制：App 的开发参数 `-record <文件>`，或 `cd app && go run ./cmd/voxpipe -file <音频> -record <文件>`（把音频文件直接喂给 driver，需要 dashscope 密钥）。Go 里用 `captionfeed.Create(path, header)` + `Recorder.Record(stream, caption)`。
+- 录制：`cd app && go run ./cmd/voxpipe -file <音频> -record <文件>`（把音频文件直接喂给 driver，需要 dashscope 密钥）。Go 里用 `captionfeed.Create(path, header)` + `Recorder.Record(stream, caption)`。
 - 回放：`cd app && ./view.sh` 起本地观看平台。
 
 读一份录制，按句子取最终文本：

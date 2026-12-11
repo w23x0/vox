@@ -1,5 +1,7 @@
 // Command voxpipe 在命令行里跑一条翻译流水线，不开界面。用于排查音频问题和端到端验证。
 //
+// 旧原型：跟着 app/pipeline 的两条写死的流水线（-listen / -speak）。用到时按新设计重构。
+//
 //	voxpipe -list                                   # 列出正在发声的程序和麦克风
 //	voxpipe -listen firefox -to zh                  # 程序声音：抓 firefox 的声音，声音输出播到默认输出
 //	voxpipe -speak -mic <设备ID> -to en             # 麦克风：麦克风 → 虚拟麦克风
@@ -9,7 +11,7 @@
 //	# 每个 -file 是一路（可加 "路名:" 前缀，默认 listen）；speak 路译成 -speak-to。需要 ffmpeg 解码。
 //	voxpipe -file listen:a.ogg -file speak:b.ogg -to zh -speak-to en -record talk.jsonl -tts
 //
-// 密钥从环境变量 DASHSCOPE_API_KEY 读取（桌面 App 存在 app-keys.json，这里只为开发方便）。
+// 密钥从环境变量 DASHSCOPE_API_KEY 读取。
 package main
 
 import (

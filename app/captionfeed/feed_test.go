@@ -29,24 +29,6 @@ func TestRecordLoad(t *testing.T) {
 	}
 }
 
-// 仓库里的样例录制都能读。
-func TestLoadSamples(t *testing.T) {
-	for _, name := range []string{"game-night.jsonl", "revise-night.jsonl"} {
-		s, err := Load(filepath.Join("..", "recordings", "samples", name))
-		if err != nil {
-			t.Fatalf("%s：%v", name, err)
-		}
-		if len(s) < 100 {
-			t.Fatalf("%s 只读到 %d 条", name, len(s))
-		}
-		for i := 1; i < len(s); i++ {
-			if s[i].T < s[i-1].T {
-				t.Fatalf("%s 第 %d 条时间倒退", name, i)
-			}
-		}
-	}
-}
-
 func TestLoadRejects(t *testing.T) {
 	dir := t.TempDir()
 	newer := filepath.Join(dir, "newer.jsonl")

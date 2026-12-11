@@ -117,7 +117,6 @@ func Open() (*System, error) {
 
 // OpenBackground 和 Open 一样，但连不上音频服务器不算错误：返回的 System 处于断开状态
 // （各方法返回 ErrDisconnected，Status 说明原因），后台按断线重连的节奏一直试，连上后照常工作。
-// 桌面 App 用它：音频服务没起来（或起得比 App 晚）时界面照样出来，只是提示"音频服务不可用"。
 //
 // 第一次连接在后台进行，这里最多等 firstTryWait：本地 socket 一般瞬间就有结果，
 // 而指向不可达主机的 PULSE_SERVER 可能卡很久，不能让它拖住窗口出现。

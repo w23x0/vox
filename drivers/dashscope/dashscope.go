@@ -48,7 +48,7 @@ type config struct {
 	Model     string `json:"model"`
 	Endpoint  string `json:"endpoint"`
 	APIKeyEnv string `json:"api_key_env"`
-	// APIKey 直接给出密钥，只供进程内嵌入使用（桌面 App 从系统钥匙串取出后传进来）。
+	// APIKey 直接给出密钥，只供进程内嵌入使用。
 	// 配置文件里请用 api_key_env 引用环境变量，别写明文。
 	APIKey string `json:"api_key"`
 	// ASRAPI 强制识别模型走哪种接口，见 asr.go。给了它就按识别模型处理。

@@ -33,7 +33,7 @@ const (
 // Server 把节点协议连接接到上层（Talk）。
 type Server struct {
 	Tenant *engine.Tenant
-	// TenantFunc 非 nil 时代替 Tenant，每次连接现取：桌面 App 换密钥会重建租户，节点入口要跟着用新的。
+	// TenantFunc 非 nil 时代替 Tenant，每次连接现取：换密钥会重建租户时，节点入口要跟着用新的。
 	// 返回错误时这次连接以「没有路线」拒绝（对方会换路）。
 	TenantFunc func() (*engine.Tenant, error)
 	Identity   *stream.Identity
@@ -91,7 +91,7 @@ func (s *Server) untrack(c *activeCall) {
 // Recheck 按当前的撤销名单和 Admit 重新检查每条进行中的连接，不再允许的立即断开，返回断开了几条。
 //
 // 握手时的检查只管「能不能开始」；节点主人撤销凭证、把机器移出名单之后，已经在跑的长连接（实时翻译一开就是几小时）
-// 也应该停下，所以主人改了规则后要调它（cmd/vox 每秒调一次，桌面 App 在改名单时调）。
+// 也应该停下，所以主人改了规则后要调它（cmd/vox 每秒调一次）。
 func (s *Server) Recheck() int {
 	s.mu.Lock()
 	calls := make([]*activeCall, 0, len(s.calls))
