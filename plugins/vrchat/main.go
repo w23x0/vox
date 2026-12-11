@@ -1,6 +1,6 @@
 // Command vox-vrchat 是 Vox 的 VRChat 聊天框插件：一个独立运行的小程序，由桌面外壳按插件清单（plugin.json）启动。
 //
-// 它通过本机插件接口订阅「让别人听懂我」（speak，可选再加「听懂别人」listen）这一路的字幕，
+// 它通过本机插件接口订阅麦克风那条流水线（speak，可选再加程序声音那条 listen）的字幕，
 // 把定稿译文经 OSC 发进 VRChat 头顶的聊天框（编码、切分、节流在 chatbox 包里）。
 // 外壳给的环境变量：VOX_URL（本机接口地址）、VOX_TOKEN（本机令牌）、VOX_PLUGIN_SETTINGS（用户填的设置，JSON）。
 // 连不上外壳就每隔几秒重连；收到 SIGINT / SIGTERM 时关掉「正在输入」再退出。

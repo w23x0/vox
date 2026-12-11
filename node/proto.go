@@ -1,6 +1,6 @@
 // Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后做两件事：
 //
-//   - talk：两台互相允许的熟人机器之间「一个人说话、另一个人看字」（见 talk.go，上层在 gateway/peergw）；
+//   - talk：两个互相允许的节点之间「起点说话、终点看字」（见 talk.go，上层在 gateway/peergw）；
 //   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
 //
 // 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket 直连，
@@ -15,7 +15,7 @@
 //	调用方 → 服务端  hello      op、凭证、机器公钥 + 对挑战的签名、params
 //	服务端 → 调用方  welcome    凭证到期时间 + 服务端的身份证明；或 error 后断开
 //
-// op 为 "talk" 时，凭证要的权限是 RightTalk（看字的人允许说话人把话推过来），hello 的 params、
+// op 为 "talk" 时，凭证要的权限是 RightTalk（终点允许起点把话推过来），hello 的 params、
 // welcome 的 talk 由上层（gateway/peergw）定义，之后双方都能发控制消息（JSON）和帧。
 // op 为 "register"（被连的节点挂上常开节点等人连）或 "connect"（要连某个节点）时，
 // 凭证要的权限是 RightSignal，由常开节点的主人签。

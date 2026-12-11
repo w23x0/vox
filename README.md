@@ -28,7 +28,7 @@
 随 App 附带两个独立插件，默认不启用（「设置 → 插件」里打开）：
 
 - **`vrchat`**：把 `speak` 流水线的译文发到 VRChat 聊天框。
-- **`pairing`**：两台 Vox 节点互贴配对码后直接互通，一方说话、另一方看字。会话开始时按实测延迟决定由哪一端调模型；用说话方签的短期令牌付费，或经对方允许用对方的额度。
+- **`pairing`**：两个节点互贴配对码后直接互通，起点说话、终点看字。会话开始时按实测延迟决定由哪一端调模型；默认起点付费（用起点签的短期令牌），或经终点允许用终点的额度。
 
 外壳也能从本地目录或 `.zip` / `.tar.gz` 地址安装其他独立插件，并在设置页里内嵌插件自带的设置界面。见 [docs/dev/plugins.md](docs/dev/plugins.md)。
 
@@ -160,7 +160,7 @@ gateway/            网关公共层（线上格式、协议版本、鉴权与租
   ├─ wsgw/          WebSocket 流式与旁听
   ├─ rtcgw/         WebRTC（Pion v4）信令、Opus ⇄ PCM16 与重采样
   ├─ nodegw/        节点入口、放行名单与信令牵线
-  ├─ peergw/        节点之间 talk 的两端（本机调 / 对方调 / Relay）
+  ├─ peergw/        节点之间 talk 的两端（起点调 / 终点调 / Relay）
   └─ entry/         本机入口组装（令牌与 Origin 校验），cmd/vox 与桌面 App 共用
 media/              音频处理：libopus 封装（cgo，可选）、纯 Go Kaiser 窗 sinc 重采样
 cmd/                命令行入口：vox（内核服务）、voxprobe（冒烟探针）

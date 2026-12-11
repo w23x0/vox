@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>熟人配对</title>
+<title>配对</title>
 <style>
   :root { --bg: #fff; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --soft: #f4f4f5; --bad: #dc2626; --ok: #16a34a; --btn: #18181b; --btnfg: #fff; }
   @media (prefers-color-scheme: dark) {
@@ -34,19 +34,19 @@
 </head>
 <body>
 <h2>本机配对码</h2>
-<div class="muted">把它发给熟人，对方粘贴到自己那边的熟人配对里；你也粘贴对方的。两边都加了才互相连得上。</div>
+<div class="muted">把它发给对方，对方粘贴到自己那边的配对插件里；你也粘贴对方的。两边都加了才互相连得上。</div>
 <textarea id="code" rows="3" readonly></textarea>
 <div class="row"><button id="copy">复制</button><span id="entry" class="muted"></span></div>
 
-<h2>加熟人</h2>
+<h2>加节点</h2>
 <textarea id="their" rows="3" placeholder="粘贴对方的配对码（vox-pair1:…）"></textarea>
 <div class="row">
   <input id="name" type="text" placeholder="名字（可不填，默认用对方电脑的名字）" style="flex:1; min-width: 12em">
   <button id="add" class="primary">加入</button>
 </div>
 
-<h2>熟人</h2>
-<div id="friends" class="muted">还没有熟人。</div>
+<h2>已配对的节点</h2>
+<div id="friends" class="muted">还没有配对的节点。</div>
 
 <h2>连接设置</h2>
 <div class="grid">
@@ -55,7 +55,7 @@
   <span>牵线节点</span><input id="rv" type="text" placeholder="可不填。自建的 vox -node 牵线地址：wss://…/v1/node/signal">
   <span>牵线凭证</span><input id="rvtoken" type="password" placeholder="牵线节点主人签给本机的凭证（不改就留空）">
 </div>
-<div class="row"><button id="save">保存</button><span class="muted">改了配对码里的地址后，要把新的配对码发给熟人。</span></div>
+<div class="row"><button id="save">保存</button><span class="muted">改了配对码里的地址后，要把新的配对码发给已配对的节点。</span></div>
 <div id="error" class="bad"></div>
 
 <script>
@@ -103,7 +103,7 @@ function render(st) {
   last = st;
   if (document.activeElement !== $("code")) $("code").value = st.code || "";
   const entry = !st.available ? ["bad", "读不到本机的机器身份，用不了"]
-    : st.listening ? ["ok", "熟人可以连进来（端口 " + st.config.port + "）" + (st.registered ? "，已挂上牵线节点" : "")]
+    : st.listening ? ["ok", "已配对的节点可以连进来（端口 " + st.config.port + "）" + (st.registered ? "，已挂上牵线节点" : "")]
     : st.open ? ["bad", "节点入口没能打开：" + (st.error || "")]
     : ["muted", "节点入口关着"];
   $("entry").className = entry[0];
@@ -116,7 +116,7 @@ function render(st) {
   }
   const box = $("friends");
   box.replaceChildren();
-  if (!st.friends.length) { box.className = "muted"; box.textContent = "还没有熟人。"; return; }
+  if (!st.friends.length) { box.className = "muted"; box.textContent = "还没有配对的节点。"; return; }
   box.className = "";
   for (const f of st.friends) {
     const state = [];
@@ -133,11 +133,11 @@ function render(st) {
           ? el("button", { onclick: () => act("DELETE", "/friends/" + id + "/talk") }, "停止说话")
           : el("button", { class: "primary", disabled: f.expired, onclick: () => act("POST", "/friends/" + id + "/talk") }, "对 TA 说话"),
         el("button", { onclick: () => { const n = prompt("新名字", f.name); if (n) act("PATCH", "/friends/" + id, { name: n }); } }, "改名"),
-        el("button", { class: "danger", onclick: () => confirm("把 " + f.name + " 移出熟人？会立即断开。") && act("DELETE", "/friends/" + id) }, "移出")),
-      el("div", { class: "muted", style: "margin-top: 6px" }, "对 TA 说话用「让别人听懂我」的麦克风和模型。那条流水线还开着虚拟麦克风或本机字幕时只能你自己调；只对熟人说时按延迟自动选谁调。"),
+        el("button", { class: "danger", onclick: () => confirm("把 " + f.name + " 移出配对名单？会立即断开。") && act("DELETE", "/friends/" + id) }, "移出")),
+      el("div", { class: "muted", style: "margin-top: 6px" }, "对 TA 说话用「麦克风」流水线的麦克风和模型。那条流水线还开着虚拟麦克风或本机字幕时只能你这边调；只对配对的节点说时按延迟自动选谁调。"),
       el("div", { style: "margin-top: 6px" },
         toggle(f, "allow_token", "TA 说话时，可以把语音交给我、用 TA 的令牌替 TA 调", "TA 出钱。TA 到模型服务商比你远时才会这样走。"),
-        toggle(f, "allow_own", "TA 给不了令牌时，可以用我的额度替 TA 调", "你出钱，用「听懂别人」选的模型。"))));
+        toggle(f, "allow_own", "TA 给不了令牌时，可以用我的额度替 TA 调", "你出钱，用「程序声音」选的模型。"))));
   }
 }
 

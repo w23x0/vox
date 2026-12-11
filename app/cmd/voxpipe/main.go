@@ -1,8 +1,8 @@
 // Command voxpipe 在命令行里跑一条翻译流水线，不开界面。用于排查音频问题和端到端验证。
 //
 //	voxpipe -list                                   # 列出正在发声的程序和麦克风
-//	voxpipe -listen firefox -to zh                  # 听进来：抓 firefox 的声音，译音播到默认输出
-//	voxpipe -speak -mic <设备ID> -to en             # 说出去：麦克风 → 虚拟麦克风
+//	voxpipe -listen firefox -to zh                  # 程序声音：抓 firefox 的声音，声音输出播到默认输出
+//	voxpipe -speak -mic <设备ID> -to en             # 麦克风：麦克风 → 虚拟麦克风
 //	voxpipe -listen firefox -record cap.jsonl       # 同时把字幕快照录成 jsonl（格式见 app/captionfeed）
 //
 //	# 文件输入：不碰音频设备，把音频文件按真实节奏喂给模型，录字幕快照给观看平台回放。
@@ -29,10 +29,10 @@ import (
 
 func main() {
 	list := flag.Bool("list", false, "列出程序与麦克风后退出")
-	listen := flag.String("listen", "", "听进来：要抓的程序 ID（见 -list）")
-	speak := flag.Bool("speak", false, "说出去：麦克风 → 虚拟麦克风")
-	mic := flag.String("mic", "", "说出去用的麦克风设备 ID，空 = 系统默认")
-	out := flag.String("out", "", "听进来的译音输出设备，空 = 系统默认")
+	listen := flag.String("listen", "", "程序声音流水线：要抓的程序 ID（见 -list）")
+	speak := flag.Bool("speak", false, "麦克风流水线：麦克风 → 虚拟麦克风")
+	mic := flag.String("mic", "", "麦克风流水线用的麦克风设备 ID，空 = 系统默认")
+	out := flag.String("out", "", "程序声音流水线的声音输出设备，空 = 系统默认")
 	from := flag.String("from", "auto", "源语种")
 	to := flag.String("to", "zh", "目标语种")
 	dur := flag.Duration("dur", 0, "运行多久后自动停止，0 = 直到 Ctrl+C")
@@ -42,7 +42,7 @@ func main() {
 	speakTo := flag.String("speak-to", "en", "文件输入里 speak 路的目标语种")
 	model := flag.String("model", "qwen3.8-livetranslate-flash-realtime", "文件输入用的模型（3.8 只能自动识别源语种）")
 	profile := flag.String("profile", "", "设备模式用的模型（profile 名，如 dashscope/qwen3.8-livetranslate-flash-realtime），空 = 按语种自动选")
-	tts := flag.Bool("tts", false, "文件输入：同时把译音按到达时刻录成 <录制名>.<路名>.tts.wav")
+	tts := flag.Bool("tts", false, "文件输入：同时把声音输出按到达时刻录成 <录制名>.<路名>.tts.wav")
 	flag.Parse()
 
 	var err error

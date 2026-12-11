@@ -13,8 +13,8 @@
 // 所以这里按保守的固定间隔发：两条消息之间至少隔 DefaultTiming.MinInterval；
 // 间隔内到的句子先排队，到点时把能拼进 144 字的几句合成一条发出。
 //
-// 发什么由调用方按路（stream）选：App 默认只发「说出去」的定稿译文——把我说的话的译文显示在我头顶，让别人看懂；
-// 「听进来」是别人说的话，发到我头顶一般没有意义，默认不发。
+// 发什么由调用方按路（stream）选：App 默认只发 speak 流水线（麦克风）的定稿译文——把我说的话的译文显示在我头顶，让别人看懂；
+// listen 流水线（程序声音）是别人说的话，发到我头顶一般没有意义，默认不发。
 package chatbox
 
 import (
@@ -39,11 +39,11 @@ const (
 type Config struct {
 	Host   string `json:"host"`
 	Port   int    `json:"port"`
-	Speak  bool   `json:"speak"`  // 发「说出去」的定稿译文（默认开）
-	Listen bool   `json:"listen"` // 发「听进来」的定稿译文（默认关）
+	Speak  bool   `json:"speak"`  // 发 speak 流水线（麦克风）的定稿译文（默认开）
+	Listen bool   `json:"listen"` // 发 listen 流水线（程序声音）的定稿译文（默认关）
 }
 
-// DefaultConfig 是第一次使用时的设置：发往本机 9000，只发「说出去」。
+// DefaultConfig 是第一次使用时的设置：发往本机 9000，只发 speak 流水线。
 func DefaultConfig() Config {
 	return Config{Host: DefaultHost, Port: DefaultPort, Speak: true}
 }

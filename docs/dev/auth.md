@@ -70,9 +70,9 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 
 ## 节点之间说话（talk）
 
-两台互相允许的 Vox，一个人（B）说话、另一个人（A）看字。A 签给 B 一张 talk 凭证（`vox token issue -rights talk -holder <B 的 vox id>`），B 凭它连 A 的 `/v1/node`（或经常开节点牵线），走节点协议的 `talk`，实现在 `gateway/peergw`。会话开始时按实测延迟选一次走法：B 自己调、把字幕发给 A；或 B 把语音交给 A，由 A 调，结果留在 A。A 替 B 调时用 B 签的短期令牌（B 出钱，A 每次连厂商前要一张新的）；B 给不了令牌时，只有 A 明确允许（`-peer-own <profile>`）才用 A 自己的模型。B 的长期密钥不离开 B。
+两个互相允许的节点，起点（B）说话、终点（A）看字。A 签给 B 一张 talk 凭证（`vox token issue -rights talk -holder <B 的 vox id>`），B 凭它连 A 的 `/v1/node`（或经常开节点牵线），走节点协议的 `talk`，实现在 `gateway/peergw`。会话开始时按实测延迟选一次走法：起点调（B 调、把字幕发给 A）；或终点调（B 把语音交给 A，由 A 调，结果留在 A）。A 替 B 调时用 B 签的短期令牌（起点付费，A 每次连厂商前要一张新的）；B 给不了令牌时，只有 A 明确允许（`-peer-own <profile>`）才用 A 自己的模型。B 的长期密钥不离开 B。
 
-- A：`vox -node -peer-lang zh [-peer-token] [-peer-own <profile>]`。不给 `-peer-token` / `-peer-own` 时只收 B 自己调好的字幕。
+- A：`vox -node -peer-lang zh [-peer-token] [-peer-own <profile>]`。不给 `-peer-token` / `-peer-own` 时只收 B 调好的字幕（只允许起点调）。
 - B：`vox speak -url ws://A:8787/v1/node -token-file a.token -profile <模型> [-source en] [-in voice.pcm] [-force self|peer]`。选的走法和依据（两边到服务商的延迟、两机往返）打在日志里。
 
 只用 echo 和本机回环验证过，没跨真机、没调真模型。
@@ -83,7 +83,7 @@ App 里同一件事由配对插件（`plugins/pairing`，默认不启用）开�
 
 - **配对码**：`vox-pair1:` 加 base64url 的 JSON，里面是本机的机器身份、可达地址（本机网卡上的局域网地址、用户填的公网地址、可选的自建牵线节点）和一张本机签的 talk 凭证（1 年，**不绑机器**：出配对码时还不知道谁会来加）。凭证到期前 30 天换新，对方要重新粘贴。
 - **放行**：凭证有效，且对方的机器身份**此刻**在配对名单里（握手时对方证明自己就是这个身份）。所以双方互贴配对码即互相允许；只有一边加了，另一边连不进去。移出名单立即断开 TA 对本机的话，也停掉本机对 TA 的话。配对码里的凭证是所有配对节点共用的，名单才是收回的手段。
-- **两个允许开关**（每个配对节点）：用 TA 的令牌替 TA 调（TA 出钱）；TA 给不了令牌时用本机的额度替 TA 调（本机出钱，用 `listen` 流水线选的模型）。默认都关，只收 TA 自己调好的字幕。关掉某个开关时，正在按它替 TA 调的连接立即断开。
+- **两个允许开关**（每个配对节点）：用 TA 的令牌替 TA 调（TA 出钱）；TA 给不了令牌时用本机的额度替 TA 调（本机出钱，用 `listen` 流水线选的模型）。默认都关，只收 TA 调好的字幕（只允许起点调）。关掉某个开关时，正在按它替 TA 调的连接立即断开。
 - **连接**：对 TA 说话时按 TA 配对码里的地址依次直连，都不通再经牵线节点打洞（双方挂在同一个牵线节点上、本机有那个节点主人签的 `signal` 凭证时）。连不上就报错，不改走别的路。
 - 设置（端口、地址、名单和凭证）存在 `~/.config/vox/app-api.json`（0600）。以前节点入口放行名单的老字段不再读。
 

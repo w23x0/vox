@@ -251,7 +251,7 @@ type legacySettings struct {
 	} `json:"overlay"`
 	VRChat  *LegacyVRChat `json:"vrchat"`
 	Hotkeys bool          `json:"hotkeys"`
-	// 字幕 / 译音开关只在旧版最后一个版本里有，缺省 = 开。
+	// 字幕 / 声音输出开关只在旧版最后一个版本里有，缺省 = 开。
 	ListenCaptions *bool `json:"listenCaptions"`
 	ListenAudio    *bool `json:"listenAudio"`
 	SpeakCaptions  *bool `json:"speakCaptions"`

@@ -96,7 +96,7 @@ func TestPageProxy(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	if code, body := do("GET", "/", "", "", ""); code != 200 || !strings.Contains(body, "熟人配对") {
+	if code, body := do("GET", "/", "", "", ""); code != 200 || !strings.Contains(body, "<title>配对</title>") {
 		t.Fatalf("page %d", code)
 	}
 	if code, _ := do("GET", "/api/", "", "", ""); code != 403 {

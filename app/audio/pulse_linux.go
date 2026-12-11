@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	micSinkName   = "vox_mic_sink" // 虚拟麦克风背后的空设备：我们往里播放译音
+	micSinkName   = "vox_mic_sink" // 虚拟麦克风背后的空设备：我们往里播放声音输出
 	micSourceName = "vox_mic"      // 别的软件（Discord 等）选择的输入设备
 	// 两个模块的参数里都含 micSinkName（remap 的 master 是它的 monitor），用它识别是不是虚拟麦克风模块。
 	moduleMarker = micSinkName
@@ -349,7 +349,7 @@ func (s *System) drop(c *pulse.Client, cause error) {
 // heal 在连接 c 上重建还没恢复的东西：先虚拟麦克风，再播放，最后采集。失败的下一轮再试。
 //
 // 已经正常的流也要看一眼接线：流是我们建的，但"接到哪个设备"是会话管理器（wireplumber）决定的。
-// 服务刚重启时我们往往比 wireplumber 先连上，这时建的流可能被接到默认设备上（往虚拟麦克风播的译音
+// 服务刚重启时我们往往比 wireplumber 先连上，这时建的流可能被接到默认设备上（往虚拟麦克风播的声音输出
 // 跑进了扬声器）、或者干脆没接上（按程序采集收不到声音）。所以每轮都核对一次，接错就挪回去、没接上就重建。
 func (s *System) heal(c *pulse.Client) {
 	s.micMu.Lock()
@@ -556,7 +556,7 @@ func (s *System) streams(c *pulse.Client) ([]stream, error) {
 	for _, si := range sis {
 		p := si.Properties
 		if prop(p, "application.process.id") == s.pid {
-			continue // 我们自己的译音播放流，抓它会形成回环
+			continue // 我们自己的声音输出播放流，抓它会形成回环
 		}
 		name := prop(p, "application.name")
 		id := prop(p, "application.process.binary")
@@ -924,7 +924,7 @@ type Player struct {
 	closed bool
 }
 
-// Write 送入待播放的 PCM（不阻塞）。中断期间直接丢弃：恢复后不该把积压的旧译音拖着播出来。
+// Write 送入待播放的 PCM（不阻塞）。中断期间直接丢弃：恢复后不该把积压的旧声音拖着播出来。
 func (p *Player) Write(pcm []byte) {
 	if p.Health() != nil {
 		return
@@ -1045,7 +1045,7 @@ func closePlayback(st *pulse.PlaybackStream) {
 
 // Play 打开一路播放流。sink 为空表示系统默认输出设备（会跟随用户在系统里切换耳机）。
 func (s *System) Play(sink string, rate int, name string) (*Player, error) {
-	// 上限 60 秒：正常情况下译音几乎是边到边播，这只是防止异常时内存和延迟无限增长。
+	// 上限 60 秒：正常情况下声音输出几乎是边到边播，这只是防止异常时内存和延迟无限增长。
 	p := &Player{s: s, buf: NewBuffer(rate * 2 * 60), sink: sink, rate: rate, name: name}
 	s.register(p) // 先登记再打开：打开之后才断线也能被 lost 收到
 	c, err := s.client()

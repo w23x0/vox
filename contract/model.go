@@ -130,7 +130,7 @@ type Call struct {
 	// 一律返回 ErrThreadNotFound，调用方用完整历史重放即可。
 	// 句柄必须绑定租户和 profile——拿 A 租户的句柄在 B 租户、或换个 profile 用，都视为找不到，
 	// 否则句柄就成了读取别人对话的钥匙。以后由 driver 转成厂商自己的续接参数
-	// （如 previous_response_id），或者由中继做短期缓存；第一版没有任何组件产生句柄。
+	// （如 previous_response_id），或者由服务器上的节点做短期缓存；第一版没有任何组件产生句柄。
 	Thread string
 
 	// In 是调用方送来的帧；调用方输入结束时关闭。driver 只读不关。

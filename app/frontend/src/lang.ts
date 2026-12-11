@@ -38,7 +38,7 @@ export function why(t: LiveTranslate | null | undefined, src: string, dst: strin
     return `不支持源语种${name(src)}`;
   }
   if (!canTarget(t, dst, captionsOnly)) {
-    if (!captionsOnly && t.text_only && canTarget(t, dst, true)) return `只有关掉译音、只开字幕时才能译成${name(dst)}`;
+    if (!captionsOnly && t.text_only && canTarget(t, dst, true)) return `只有关掉声音输出、只开字幕时才能译成${name(dst)}`;
     return `不支持译成${name(dst)}`;
   }
   return "";
@@ -49,15 +49,15 @@ export const usable = (models: Model[]) => models.filter((m) => !m.unavailable);
 // modelLabel 是「渠道名 / 模型名」，和 Go 的 pipeline.Model.Label 一致：同一个模型挂在两个渠道下时靠它分清。
 export const modelLabel = (m: Model) => (m.channel ? `${m.channel} / ${m.title}` : m.title);
 
-// noAudioOut 和 Go 的 errNoAudioOut 一致：开着译音输出时，模型还得出译音。
-export const noAudioOut = "不出译音，只能关掉译音、只开字幕";
+// noAudioOut 和 Go 的 errNoAudioOut 一致：开着声音输出时，模型还得出译音。
+export const noAudioOut = "不出译音，只能关掉声音输出、只开字幕";
 
-// whyModel 说明模型在这条流水线上为什么用不了（语种、译音），用得了返回空串。
+// whyModel 说明模型在这条流水线上为什么用不了（语种、声音输出），用得了返回空串。
 export function whyModel(m: Model, src: string, dst: string, audio: boolean, name: Names): string {
   return why(m.translate, src, dst, !audio, name) || (audio && !m.audioOut ? noAudioOut : "");
 }
 
-// autoPick 和 Go 的 Pick（不指定模型时）一样：按顺序取第一个做得到的。audio = 流水线开着译音输出。
+// autoPick 和 Go 的 Pick（不指定模型时）一样：按顺序取第一个做得到的。audio = 流水线开着声音输出。
 export function autoPick(models: Model[], src: string, dst: string, audio: boolean, name: Names): Model | undefined {
   return usable(models).find((m) => !whyModel(m, src, dst, audio, name));
 }

@@ -9,7 +9,7 @@
 // 用同一个显示引擎（app/frontend/src/caption）按这份数据画，含义在各出口一致。
 //
 // 尺寸单位是 CSS 像素（另有注明的除外），颜色是 "#RRGGBB"，透明度单独一个 0–1 的字段。
-// 路（stream）的名字来自字幕数据（app/captionfeed）：App 里是 "listen" 听进来、"speak" 说出去。
+// 路（stream）的名字来自字幕数据（app/captionfeed）：App 里是 "listen"（程序声音）、"speak"（麦克风）。
 package captionstyle
 
 import (

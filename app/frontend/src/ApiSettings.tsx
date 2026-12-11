@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 // 「接口」设置页：
 // - 本机接口：App 把内核接口开在本机，外部程序（Discord 插件、dictate 等）凭本机令牌来用 App 里的模型。
 // 令牌不经过前端：「复制」由 Go 直接写进剪贴板。
-// 别的电脑连本机（熟人配对）在「插件」页的配对插件里管。
+// 别的电脑连本机（配对）在「插件」页的配对插件里管。
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

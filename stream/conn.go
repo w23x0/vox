@@ -12,7 +12,7 @@ import (
 // Conn 是传输层交给流协议的一条通道：有序、可靠、按消息分界、双向。
 //
 // 同进程（Pipe）、WebSocket（streamws）、WebRTC DataChannel（streamrtc）都实现它，
-// 流协议只认这个接口，所以「直连还是经中继、点对点还是同进程」对上层透明。
+// 流协议只认这个接口，所以「直连还是经服务器上的节点转发、点对点还是同进程」对上层透明。
 type Conn interface {
 	Send(ctx context.Context, msg []byte) error
 	Recv(ctx context.Context) ([]byte, error)

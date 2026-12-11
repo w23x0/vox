@@ -3,7 +3,7 @@ package main
 // 文件输入模式：把音频文件按真实时间节奏直接喂给内核会话，不经过任何音频设备。
 // 用来批量录字幕快照（-record），给观看平台提供可重复的回放数据。
 //
-// 每个 -file 是一路，多路同时开会话、同时起播，模拟「听进来」和「说出去」交叠的真实场景。
+// 每个 -file 是一路，多路同时开会话、同时起播，模拟程序声音和麦克风两条流水线交叠的真实场景。
 // 音频按 20ms 一片、按绝对时刻送出（不累积漂移）——快照到达的时间节奏就是真实使用时的节奏，
 // 这是观看平台判断「突发吐字」「改口」等显示行为的依据，所以不能快进喂。
 
@@ -30,7 +30,7 @@ import (
 
 const (
 	feedRate = 16000 // livetranslate 输入：16 kHz 单声道 PCM16
-	ttsRate  = 24000 // livetranslate 译音输出
+	ttsRate  = 24000 // livetranslate 声音输出
 )
 
 // fileInput 是一个 -file 参数：[路名:]路径。
@@ -125,7 +125,7 @@ func runFiles(ins []fileInput, model, from, recPath string, tts bool) error {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 
-	// 录制文件的头：各路信息和音轨（路径相对录制文件）。译音文件名事先定好，结束时写出。
+	// 录制文件的头：各路信息和音轨（路径相对录制文件）。声音输出文件名事先定好，结束时写出。
 	recDir, _ := filepath.Abs(filepath.Dir(recPath))
 	base := strings.TrimSuffix(filepath.Base(recPath), filepath.Ext(recPath))
 	h := captionfeed.Header{Note: "voxpipe -file，模型 " + model}
@@ -265,7 +265,7 @@ func relTo(dir, path string) string {
 	return abs
 }
 
-// ttsTrack 把译音按到达时刻排成一条与快照同时间轴的音轨：模拟真实播放器——
+// ttsTrack 把声音输出按到达时刻排成一条与快照同时间轴的音轨：模拟真实播放器——
 // 到达时播放器空闲就从到达时刻开始放，否则排在上一段后面。
 type ttsTrack struct {
 	mu  sync.Mutex

@@ -39,7 +39,7 @@ type Server struct {
 	Identity   *stream.Identity
 	// Revoked 查撤销名单；nil 不查。
 	Revoked func(stream.TokenID) bool
-	// Talk 非 nil 时接 talk（两台互相允许的机器之间「一个人说话、另一个人看字」，见 gateway/peergw）：
+	// Talk 非 nil 时接 talk（两个互相允许的节点之间「起点说话、终点看字」，见 gateway/peergw）：
 	// 握手（凭证要 talk 权限）、撤销名单、Admit、凭证到期由这里管，之后整条连接交给它。
 	// ctx 跟着凭证到期和 Recheck 走，断开原因见 context.Cause。nil = 现在这个入口不接任何连接。
 	Talk func(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant) error

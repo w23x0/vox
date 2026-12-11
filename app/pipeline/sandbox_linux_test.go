@@ -190,13 +190,13 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	audioGiveUp = 5 * time.Second
 	var log statusLog
 	cb := Callbacks{Status: log.add}
-	// 听进来：抓子进程的声音 → 回环 → 播到 sandbox_out2
+	// 程序声音：抓子进程的声音 → 回环 → 播到 sandbox_out2
 	listen, err := Start(sys, ten, Models(ten, nil), Config{Kind: Listen, Program: os.Args[0], Target: "zh", Output: "sandbox_out2", Captions: true, Audio: true}, cb)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listen.Stop()
-	// 说出去：把 sandbox_speaker 的 monitor 当麦克风 → 回环 → 虚拟麦克风
+	// 麦克风：把 sandbox_speaker 的 monitor 当麦克风 → 回环 → 虚拟麦克风
 	speak, err := Start(sys, ten, Models(ten, nil), Config{Kind: Speak, Mic: "sandbox_speaker.monitor", Target: "zh", Captions: true, Audio: true}, cb)
 	if err != nil {
 		t.Fatal(err)
@@ -258,12 +258,12 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	select {
 	case <-listen.Done():
 	case <-time.After(10 * time.Second):
-		t.Fatal("音频服务长时间断开后「听进来」没有停止")
+		t.Fatal("音频服务长时间断开后「程序声音」流水线没有停止")
 	}
 	select {
 	case <-speak.Done():
 	case <-time.After(5 * time.Second):
-		t.Fatal("音频服务长时间断开后「说出去」没有停止")
+		t.Fatal("音频服务长时间断开后「麦克风」流水线没有停止")
 	}
 	for _, k := range []Kind{Listen, Speak} {
 		if s := log.last(k); s.State != StateError || !strings.Contains(s.Detail, "音频服务中断超过 5 秒") {

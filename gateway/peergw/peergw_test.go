@@ -123,7 +123,7 @@ func echoProfile(cfg string) engine.Profile {
 	return engine.Profile{Driver: "echo", Config: json.RawMessage(cfg)}
 }
 
-// 对方没允许替说话人调：只能自己调，字幕发过去，A 的订阅方收到。
+// 终点没允许替起点调：只能起点调，字幕发过去，A 的订阅方收到。
 func TestSelfWhenPeerNotAllowed(t *testing.T) {
 	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
 	s, err, served := p.speak(t, SpeakOptions{Profile: "live", Source: "en"})
@@ -146,7 +146,7 @@ func TestSelfWhenPeerNotAllowed(t *testing.T) {
 	}
 	waitText(t, sub.C(), "hello")
 	waitText(t, sub.C(), "world")
-	waitText(t, s.Frames(), "hello") // 说话人本机也看得到自己的输出
+	waitText(t, s.Frames(), "hello") // 起点本机也看得到自己的输出
 	if err := s.End(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestRelayOnlyForwardsText(t *testing.T) {
 	}
 }
 
-// 说话人到服务商慢、A 用说话人的令牌更快：对方调；A 本机拿到结果，文字顺带发回说话人。
+// 起点到服务商慢、A 用起点的令牌更快：终点调；A 本机拿到结果，文字顺带发回起点。
 func TestPeerWithTokenWhenFaster(t *testing.T) {
 	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":80}`)})
 	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
@@ -229,7 +229,7 @@ func TestPeerWithTokenWhenFaster(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Fatalf("viewer: %v", err)
 	}
-	// 说话人本机测过一次（探测），A 按同一个上游记了探测和真实调用。
+	// 起点本机测过一次（探测），A 按同一个上游记了探测和真实调用。
 	if st := p.tenB.UpstreamLatency("p/live"); st.Samples != 1 {
 		t.Fatalf("speaker stats %+v", st)
 	}
@@ -253,7 +253,7 @@ func TestPeerWithTokenWhenFaster(t *testing.T) {
 	}
 }
 
-// A 到服务商更慢（A 之前真实调过，数据还新）：自己调。
+// A 到服务商更慢（A 之前真实调过，数据还新）：起点调。
 func TestSelfWhenFaster(t *testing.T) {
 	p := newPair(t,
 		map[string]engine.Profile{"slow": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":120}`)},
@@ -287,7 +287,7 @@ func TestSelfWhenFaster(t *testing.T) {
 	}
 }
 
-// 说话人没有模型：只有 A 允许用自己的模型（A 出钱）时才能对方调。
+// 起点没有模型：只有 A 允许用自己的模型（A 出钱）时才能终点调。
 func TestOwnKeyWhenSpeakerHasNoModel(t *testing.T) {
 	p := newPair(t, map[string]engine.Profile{"mine": echoProfile(`{"upstream":"p/own","ready":true}`)}, nil)
 	p.viewer.Policy = func(node.Caller) Policy { return Policy{Own: "mine"} }
@@ -309,7 +309,7 @@ func TestOwnKeyWhenSpeakerHasNoModel(t *testing.T) {
 	}
 }
 
-// 两条都走不了：说话人没有模型，A 也没允许替他调。
+// 两条都走不了：起点没有模型，A 也没允许替他调。
 func TestNoRoute(t *testing.T) {
 	p := newPair(t, nil, nil)
 	_, err, served := p.speak(t, SpeakOptions{})
@@ -321,7 +321,7 @@ func TestNoRoute(t *testing.T) {
 	}
 }
 
-// 说话人不能骗 A 走 A 没允许的路（自己构造 start）。
+// 起点不能骗 A 走 A 没允许的路（自己构造 start）。
 func TestViewerRejectsDisallowedRoute(t *testing.T) {
 	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
 	_, err, served := p.speak(t, SpeakOptions{Profile: "live", Force: RoutePeer})
@@ -377,7 +377,7 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// ---- 对方调时厂商断开：A 重新向说话人要一张令牌再连 ----
+// ---- 终点调时厂商断开：A 重新向起点要一张令牌再连 ----
 
 // flaky 是测试 driver：能签 / 凭令牌打开；收到文字 "boom" 时以上游错误结束，别的原样回送。
 type flakyDriver struct{}

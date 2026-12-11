@@ -24,7 +24,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`，只用于官方地址；自定义地址要密钥须显式写）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model`（不能只出文字，`modality: text` 报错） |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality`（翻译模型只收 `audio`）；转写模型只收 `source_language`（BCP-47）、`vocabulary`、`diarize`（只有整段的 `gemini-transcribe-1`） |
 
-短期令牌（`contract.TokenIssuer` / `TokenOpener`，给配对节点之间「对方调」用，见 [auth.md](auth.md#节点之间说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
+短期令牌（`contract.TokenIssuer` / `TokenOpener`，给配对节点之间「终点调」用，见 [auth.md](auth.md#节点之间说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
 
 实时翻译能力（`Spec.LiveTranslate`，见 `contract/ability.go`）：统一参数 `target_language`、`source_language`、`modality`。`TextOnly` 表示能只出字幕（`modality: text`，不生成译音、不按语音输出计费），只出字幕时的目标语种表在 `TextTargets`。目前只有 `dashscope` 的 livetranslate 声明（只出文本时多 31 种目标语种，**仅对照文档，未真测**）；`openai` 翻译和 `gemini` 翻译模型文档里没有只出文字的用法，收到 `modality: text` 报 `ErrBadInput`。
 

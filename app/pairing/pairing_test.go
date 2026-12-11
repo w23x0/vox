@@ -201,7 +201,7 @@ func TestCodeAndAdd(t *testing.T) {
 	}
 }
 
-// 默认两个允许都关：B 说话只能自己调，字幕到 A 的 OnTalk。
+// 默认两个允许都关：B 说话只能起点调，字幕到 A 的 OnTalk。
 func TestSelfByDefault(t *testing.T) {
 	a := newSide(t, "A", nil)
 	b := newSide(t, "B", map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
@@ -355,7 +355,7 @@ func TestRemoveStopsOutgoing(t *testing.T) {
 	drain(t, s)
 }
 
-// Relay（流水线还开着本机输出）：固定自己调，只转字幕。
+// Relay（流水线还开着本机输出）：固定起点调，只转字幕。
 func TestRelay(t *testing.T) {
 	a := newSide(t, "A", nil)
 	b := newSide(t, "B", nil)

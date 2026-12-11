@@ -345,7 +345,7 @@ func TestSandboxServerRestart(t *testing.T) {
 		})
 	}
 
-	flowing("初始：译音 → 虚拟麦克风 → 采集，程序声音 → 按程序采集，都有声音")
+	flowing("初始：声音输出 → 虚拟麦克风 → 采集，程序声音 → 按程序采集，都有声音")
 
 	// 1. 快速重启（systemctl restart 的效果）
 	start := time.Now()

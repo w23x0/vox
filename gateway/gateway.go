@@ -25,7 +25,7 @@ const (
 )
 
 // Resolver 从 HTTP 请求确定租户。
-// 本机令牌（见 auth.go）只回答"能不能用这个实例"，不决定租户；以后中继需要多租户令牌时，
+// 本机令牌（见 auth.go）只回答"能不能用这个实例"，不决定租户；以后服务器上的节点需要多租户令牌时，
 // "token → 租户"的映射接在这里。
 type Resolver func(r *http.Request) (*engine.Tenant, error)
 

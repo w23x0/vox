@@ -1,8 +1,8 @@
 package pipeline
 
-// 「对熟人说话」：两套 Core（app/pairing）在本机回环上互加配对，B 的「让别人听懂我」当说话人、A 看字。
+// 「对配对的节点说话」：两套 Core（app/pairing）在本机回环上互加配对，B 的 speak 流水线当起点、A 当终点看字。
 // 声音来自假的插件输入，模型是测试 driver（收到声音就出一句字幕）。只证明流水线这一层的规则自洽：
-// 开着本机输出只转字幕、只给熟人用时各路自己选走法、移出 / 拒绝时这一路停下。没有真音频、真模型、真网络。
+// 开着本机输出只转字幕、只给配对的节点用时各路自己选走法、移出 / 拒绝时这一路停下。没有真音频、真模型、真网络。
 
 import (
 	"context"
@@ -193,7 +193,7 @@ func waitCaption(t *testing.T, tk *peergw.Talk) contract.Caption {
 	return contract.Caption{}
 }
 
-// 只给熟人用：本机不开会话，这一路自己选（A 没允许替 B 调 → 本机调），字幕到 A。
+// 只给配对的节点用：本机不开会话，这一路自己选（A 没允许替 B 调 → 本机调），字幕到 A。
 func TestPeersOnly(t *testing.T) {
 	a := newCore(t, "A", nil)
 	b := newCore(t, "B", map[string]engine.Profile{"cap": {Driver: "pipeline-test-captioner"}})
@@ -222,7 +222,7 @@ func TestPeersOnly(t *testing.T) {
 	<-tk.Session.Done()
 }
 
-// 开着本机字幕：本机只开一个会话，字幕本机显示一份、原样转给熟人一份（A 允许用令牌也不另开）。
+// 开着本机字幕：本机只开一个会话，字幕本机显示一份、原样转给对方节点一份（A 允许用令牌也不另开）。
 func TestLocalOutputsRelay(t *testing.T) {
 	a := newCore(t, "A", nil)
 	b := newCore(t, "B", map[string]engine.Profile{"cap": {Driver: "pipeline-test-captioner"}})
@@ -260,7 +260,7 @@ func TestLocalOutputsRelay(t *testing.T) {
 	}
 }
 
-// 对方没加本机：这一路被拒、不再重试；只给熟人用的流水线一路都不剩就停下并报错。
+// 对方没加本机：这一路被拒、不再重试；只给配对的节点用的流水线一路都不剩就停下并报错。
 func TestPeerRejectedStopsPeersOnly(t *testing.T) {
 	a := newCore(t, "A", nil)
 	b := newCore(t, "B", map[string]engine.Profile{"cap": {Driver: "pipeline-test-captioner"}})

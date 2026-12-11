@@ -1,10 +1,10 @@
-// Command vox-pairing 是 Vox 的熟人配对插件：一个独立运行的小程序，由桌面外壳按插件清单（plugin.json）启动。
+// Command vox-pairing 是 Vox 的配对插件：一个独立运行的小程序，由桌面外壳按插件清单（plugin.json）启动。
 //
 // 它只做配对和开关，真正的事都在外壳里（app/pairing）：机器身份、凭证、连接、短期令牌都不经过这里，
 // 插件拿到的只有本机令牌和外壳给的状态。具体两件事：
 //
 //   - 一直连着外壳的 /v1/plugin/pairing/hold：连着期间外壳的节点入口开着，插件停了（或崩了）入口就关。
-//   - 在外壳给的本机地址（VOX_PLUGIN_PAGE_ADDR）上提供自带的设置页（配对码、熟人列表、允许开关、对某人说话、
+//   - 在外壳给的本机地址（VOX_PLUGIN_PAGE_ADDR）上提供自带的设置页（配对码、配对名单、允许开关、对某人说话、
 //     端口和地址），页面的 /api/… 请求转给外壳的 /v1/plugin/pairing/…。页面要带外壳给的 key（VOX_PLUGIN_PAGE_KEY），
 //     别的网页拿不到它，调不动这些接口。
 package main

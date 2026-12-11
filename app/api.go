@@ -3,8 +3,8 @@ package main
 // App 自己开内核接口：和 cmd/vox 同一套入口（gateway/entry）、同一个本机令牌，外部程序（Vencord 插件、dictate 这类）
 // 连 App 就能用 App 里配好的模型，不用另起一个 vox 进程、也不用再填一遍密钥。默认开着、只听 127.0.0.1。
 //
-// 别的机器连本机走另一个入口：熟人配对的节点入口（app/pairing），单独的端口，只在配对插件在跑时打开，
-// 只放行熟人名单里的机器。本机令牌不会因此暴露到网络上。
+// 别的机器连本机走另一个入口：配对的节点入口（app/pairing），单独的端口，只在配对插件在跑时打开，
+// 只放行配对名单里的机器。本机令牌不会因此暴露到网络上。
 
 import (
 	"context"
@@ -34,8 +34,8 @@ import (
 const apiAddr = "127.0.0.1:8080"
 
 // apiFile 是接口设置在磁盘上的样子（$XDG_CONFIG_HOME/vox/app-api.json，权限 0600）。
-// 存后端而不是前端 localStorage：熟人名单决定谁能用你的模型额度，不该放在网页存储里。
-// 熟人配对的设置（端口、地址、名单和凭证）平铺在同一个文件里。以前节点入口放行名单的老字段（node_open / node_port / allow）
+// 存后端而不是前端 localStorage：配对名单决定谁能用你的模型额度，不该放在网页存储里。
+// 配对的设置（端口、地址、名单和凭证）平铺在同一个文件里。以前节点入口放行名单的老字段（node_open / node_port / allow）
 // 不再读：那时 talk 还没接上，名单里的机器从来连不进来。
 type apiFile struct {
 	Disabled bool `json:"disabled,omitempty"` // 本机接口默认开，所以存「关」
@@ -59,7 +59,7 @@ type apiState struct {
 	err       string
 	token     string
 	tokenFile string
-	// pair 是熟人配对的 Core（节点入口、名单、talk）；启动时就建好（机器身份读不到时它报不可用），之后不换，读它不用拿 mu。
+	// pair 是配对的 Core（节点入口、名单、talk）；启动时就建好（机器身份读不到时它报不可用），之后不换，读它不用拿 mu。
 	pair *pairing.Host
 }
 
@@ -101,7 +101,7 @@ func saveAPIFile(path string, f apiFile) error {
 	return os.Rename(tmp, path)
 }
 
-// startAPI 在启动时读设置、准备令牌和机器身份，默认把本机接口开起来；熟人配对的节点入口等配对插件来开。
+// startAPI 在启动时读设置、准备令牌和机器身份，默认把本机接口开起来；配对的节点入口等配对插件来开。
 // 任何一步失败都只记在状态里，不影响 App 其余部分。
 func (s *VoxService) startAPI() {
 	a := &s.api
@@ -133,7 +133,7 @@ func (s *VoxService) startAPI() {
 }
 
 // currentTenant 给节点入口用：每次调用现取。换密钥只原地换租户的 profile（engine.Tenant.Replace），新会话自然用新的。
-// 没有任何模型也照样给：熟人自己调好、只把字幕发过来时本机不需要模型。
+// 没有任何模型也照样给：对方节点调好（起点调）、只把字幕发过来时本机不需要模型。
 func (s *VoxService) currentTenant() (*engine.Tenant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,7 +143,7 @@ func (s *VoxService) currentTenant() (*engine.Tenant, error) {
 	return s.tenant, nil
 }
 
-// savePairing 把熟人配对的设置并进设置文件。由 pairing 在改设置时调用（它持有自己的锁，这里只拿 a.mu）。
+// savePairing 把配对的设置并进设置文件。由 pairing 在改设置时调用（它持有自己的锁，这里只拿 a.mu）。
 func (a *apiState) savePairing(ns pairing.Settings) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

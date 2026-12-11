@@ -16,7 +16,7 @@ type Model struct {
 	Channel string `json:"channel"` // 渠道名；不是渠道来的 profile 写 driver 名，本机路线写「路线」
 	// Translate 是模型声明的语种能力。
 	Translate *contract.LiveTranslate `json:"translate"`
-	// AudioOut：模型出 PCM16 译音。不出的模型只能用在关掉译音（只开字幕）的流水线上。
+	// AudioOut：模型出 PCM16 译音。不出的模型只能用在关掉声音输出（只开字幕）的流水线上。
 	AudioOut bool `json:"audioOut"`
 	// Unavailable 说明为什么这个模型现在用不了（输入音频格式不适配……）；空 = 可用。
 	Unavailable string `json:"unavailable,omitempty"`
@@ -88,15 +88,15 @@ func pcm(a *contract.AudioFormat) bool { return a != nil && a.Codec == contract.
 // 能的话会话参数带 modality=text，模型不生成译音；不能的话模型照样生成译音，流水线丢掉（可能照样按语音计费）。
 func TextOnly(m Model, audio bool) bool { return !audio && m.Translate != nil && m.Translate.TextOnly }
 
-// errNoAudioOut 是模型不出译音、而流水线开着译音输出。
-const errNoAudioOut = "不出译音，只能关掉译音、只开字幕"
+// errNoAudioOut 是模型不出译音、而流水线开着声音输出。
+const errNoAudioOut = "不出译音，只能关掉声音输出、只开字幕"
 
 // ErrNoModel 是没有任何可用的实时翻译模型。
 var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里给渠道填写密钥、添加能做实时翻译的模型")
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
-// source 空或 "auto" 表示自动识别。audio 表示流水线开着译音输出，这时模型还得出 PCM16 译音；
-// 关着译音时，能只出文字的模型按只出文字的语种表判断（见 TextOnly）。
+// source 空或 "auto" 表示自动识别。audio 表示流水线开着声音输出，这时模型还得出 PCM16 译音；
+// 关着声音输出时，能只出文字的模型按只出文字的语种表判断（见 TextOnly）。
 func Pick(models []Model, name, source, target string, audio bool, names func(string) string) (Model, error) {
 	if name != "" {
 		for _, m := range models {
@@ -160,7 +160,7 @@ func Why(t *contract.LiveTranslate, source, target string, captionsOnly bool, na
 	}
 	if !t.CanTarget(target, captionsOnly) {
 		if !captionsOnly && t.TextOnly && t.CanTarget(target, true) {
-			return "只有关掉译音、只开字幕时才能译成" + names(target)
+			return "只有关掉声音输出、只开字幕时才能译成" + names(target)
 		}
 		return "不支持译成" + names(target)
 	}

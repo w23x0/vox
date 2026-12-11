@@ -9,7 +9,7 @@ import (
 	"github.com/w23x0/Vox/stream"
 )
 
-// 熟人名单经 App 存进设置文件（0600），和本机接口的开关在同一个文件里互不覆盖；重开后还在。
+// 配对名单经 App 存进设置文件（0600），和本机接口的开关在同一个文件里互不覆盖；重开后还在。
 func TestPairingSettingsPersist(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "vox", "app-api.json")

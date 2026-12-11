@@ -25,15 +25,15 @@ import (
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
-// 熟人之间「一个人说话、另一个人看字」（gateway/peergw），两台机器上各跑一边：
+// 配对的节点之间「起点说话、终点看字」（gateway/peergw），两台机器上各跑一边：
 //
-//	看字的人 A：  vox token issue -rights talk -holder <B 的 ID>      签一张凭证交给 B
+//	终点 A：      vox token issue -rights talk -holder <B 的 ID>      签一张凭证交给 B
 //	             vox -addr 0.0.0.0:8787 -node -peer-lang zh [-peer-token] [-peer-own <profile>]
 //	                                                                  字幕打在日志里
-//	说话的人 B：  vox speak -url ws://A:8787/v1/node -token-file a.token -profile livetranslate -in voice.pcm
-//	                                                                  按实测延迟选自己调 / 对方调，-force 可指定
+//	起点 B：      vox speak -url ws://A:8787/v1/node -token-file a.token -profile livetranslate -in voice.pcm
+//	                                                                  按实测延迟选起点调 / 终点调，-force 可指定
 //
-// 不给 -in 时从标准输入逐行读文字当文本帧送，配 echo 模型试协议（echo 不声明上游，测不了延迟，默认自己调）。
+// 不给 -in 时从标准输入逐行读文字当文本帧送，配 echo 模型试协议（echo 不声明上游，测不了延迟，默认起点调）。
 
 func cmdSpeak(args []string) error {
 	fs := flag.NewFlagSet("vox speak", flag.ContinueOnError)
@@ -46,7 +46,7 @@ func cmdSpeak(args []string) error {
 	tenant := fs.String("tenant", "local", "用哪个租户的模型")
 	profile := fs.String("profile", "", "本机的模型；空 = 本机没有模型（只能对方用他自己的额度替你调）")
 	source := fs.String("source", "", "你说的语种；空 = 自动识别")
-	text := fs.Bool("text", false, "对方调时要一份文字回来")
+	text := fs.Bool("text", false, "终点调时要一份文字回来")
 	force := fs.String("force", "", "指定走法 self / peer（试两条路用）；空 = 按实测延迟选")
 	in := fs.String("in", "", "要送的音频：原始 PCM16（格式按日志里的 audio_in），- 为标准输入；不给 = 从标准输入逐行读文字")
 	var ice []string

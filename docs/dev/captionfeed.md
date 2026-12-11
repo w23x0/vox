@@ -29,7 +29,7 @@ Vox 各显示出口共用的字幕输入：悬浮窗、本机字幕页、观看�
 | `v` | 格式版本，现在是 `1` |
 | `start` | 起点时间（RFC 3339，UTC），即 `t = 0` |
 | `streams` | 可选：已知各路 `[{id, from?, to?}]`，`from` 是源语种（`auto` = 自动识别），`to` 是目标语种。没列出的路也可能出现。 |
-| `audio` | 可选：同一时间轴的音轨 `[{file, stream?, kind}]`，`file` 相对录制文件所在目录，`kind` 是 `input`（原声）或 `tts`（译音），0 点对齐 `t = 0` |
+| `audio` | 可选：同一时间轴的音轨 `[{file, stream?, kind}]`，`file` 相对录制文件所在目录，`kind` 是 `input`（原声）或 `tts`（声音输出），0 点对齐 `t = 0` |
 | `note` | 可选：给人看的说明 |
 
 示例（`app/recordings/samples/game-night.jsonl` 开头，节选）：

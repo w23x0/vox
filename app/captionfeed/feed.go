@@ -31,7 +31,7 @@ const Version = 1
 // Snapshot 是一条字幕快照。
 type Snapshot struct {
 	T      int64  `json:"t"`             // 毫秒，相对这份数据的起点（录制文件里＝Header.Start；音频的 0 点也在这里）
-	Stream string `json:"stream"`        // 哪一路：App 里是 "listen" 听进来 / "speak" 说出去；外部来源可自取名字
+	Stream string `json:"stream"`        // 哪一路：App 里是 "listen"（程序声音）/ "speak"（麦克风）；外部来源可自取名字
 	ID     string `json:"id"`            // 句子 ID，同一路内唯一
 	Role   string `json:"role"`          // "source" 原文 / "target" 译文
 	Ref    string `json:"ref,omitempty"` // 仅译文：对应原文句子的 ID；后续快照可能不再带，接收方按 ID 记住
@@ -63,7 +63,7 @@ type Stream struct {
 type Audio struct {
 	File   string `json:"file"`             // 相对录制文件所在目录的路径
 	Stream string `json:"stream,omitempty"` // 属于哪一路
-	Kind   string `json:"kind"`             // "input" 原声 / "tts" 译音
+	Kind   string `json:"kind"`             // "input" 原声 / "tts" 声音输出
 }
 
 // Recorder 把快照逐行写进 jsonl。并发安全：多路流水线可以同时写。
@@ -89,7 +89,7 @@ func Create(path string, h Header) (*Recorder, error) {
 	return r, nil
 }
 
-// Since 返回从起点到现在的毫秒数（其他同时间轴的数据，比如译音，用它定位）。
+// Since 返回从起点到现在的毫秒数（其他同时间轴的数据，比如声音输出，用它定位）。
 func (r *Recorder) Since() int64 { return time.Since(r.start).Milliseconds() }
 
 // Record 记下一条内核字幕快照，时间取当前时刻。写盘出错只记住第一个错误，由 Close 报告，不打断流水线。

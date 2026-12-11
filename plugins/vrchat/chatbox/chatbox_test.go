@@ -275,7 +275,7 @@ func TestChatboxOverUDP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 「听进来」不在所选路里：既不发文本也不点亮 typing。
+	// listen 流水线不在所选路里：既不发文本也不点亮 typing。
 	box.Feed("listen", src("l1", "Hey, can you hear me", false))
 	box.Feed("listen", tgt("l1t", "嘿，你能听见吗？", true))
 	if got := r.collect(t, 150*time.Millisecond); len(got) != 0 {
@@ -318,12 +318,12 @@ func TestChatboxOverUDP(t *testing.T) {
 	}
 	t.Logf("%d inputs, first→last %v", len(in), in[len(in)-1].at.Sub(in[0].at))
 
-	// 改成只发「听进来」后，「说出去」不再发。
+	// 改成只发 listen 流水线后，speak 流水线不再发。
 	box.SetStreams("listen")
 	box.Feed("speak", tgt("t6", "should not appear", true))
-	box.Feed("listen", tgt("l2", "现在发听进来。", true))
+	box.Feed("listen", tgt("l2", "现在发程序声音。", true))
 	msgs = r.collect(t, 200*time.Millisecond)
-	if in := inputs(msgs); len(in) != 1 || in[0].args[0] != "现在发听进来。" {
+	if in := inputs(msgs); len(in) != 1 || in[0].args[0] != "现在发程序声音。" {
 		t.Fatalf("after SetStreams: %+v", msgs)
 	}
 

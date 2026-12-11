@@ -40,6 +40,6 @@ require (
 	golang.org/x/time v0.14.0 // indirect
 )
 
-// 内核就在上一级目录。App 单独成模块，是为了让内核（以及以后的中继服务器）
+// 内核就在上一级目录。App 单独成模块，是为了让内核（以及以后服务器上的节点）
 // 不必依赖 Wails / GTK / cgo：在仓库根 go build ./... 只编内核。
 replace github.com/w23x0/Vox => ../

@@ -1,6 +1,6 @@
 package pairing
 
-// 节点入口：熟人凭配对码里的凭证连进来（/v1/node），只放行此刻还在名单里的机器。
+// 节点入口：配对的节点凭配对码里的凭证连进来（/v1/node），只放行此刻还在名单里的机器。
 //
 // 为什么单独开一个端口、而不是把本机接口（127.0.0.1:8080）改听所有地址：本机接口靠本机令牌鉴权，
 // 那把令牌是给本机插件用的，不该暴露到网络上。节点入口只挂 /v1/node 一个路径，鉴权全在节点协议里
@@ -67,15 +67,15 @@ func (h *Host) Hold() (release func()) {
 	}
 }
 
-// admit 只放行此刻还在名单里的熟人。凭证（签名、过期、撤销）和对方的身份已由节点协议验过。
+// admit 只放行此刻还在配对名单里的节点。凭证（签名、过期、撤销）和对方的身份已由节点协议验过。
 func (h *Host) admit(c node.Caller, _ node.Request) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.ent.http == nil {
-		return errors.New("对方没开熟人配对")
+		return errors.New("对方没开配对")
 	}
 	if _, ok := h.friendLocked(c.ID); !ok {
-		return errors.New("你不在对方的熟人名单里")
+		return errors.New("你不在对方的配对名单里")
 	}
 	return nil
 }
@@ -120,7 +120,7 @@ func (h *Host) listenLocked() {
 	}
 }
 
-// register 把本机挂在牵线节点上，熟人经它牵线后点对点（WebRTC，打洞）连进来，进的是同一个 nodegw.Server。
+// register 把本机挂在牵线节点上，配对的节点经它牵线后点对点（WebRTC，打洞）连进来，进的是同一个 nodegw.Server。
 func (h *Host) register(ctx context.Context, url, token string) {
 	err := h.srv.Register(ctx, nodegw.RegisterOptions{URL: url, Token: token, RTC: h.o.RTC, OnState: func(ok bool, err error) {
 		h.mu.Lock()

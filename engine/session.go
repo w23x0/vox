@@ -90,7 +90,7 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	// 第一版没有任何组件产生句柄，所以任何句柄都必然"找不到"。在这里统一拦下，
 	// 而不是让每个 driver 各自判断——否则不认识 Thread 的 driver（比如 echo）
 	// 会把"只有新增消息"的输入当成完整历史，悄悄答错。
-	// 等某个 driver 或中继真的开始产生句柄，这个检查改成"问模型认不认这个句柄"。
+	// 等某个 driver 或服务器上的节点真的开始产生句柄，这个检查改成"问模型认不认这个句柄"。
 	if o.Thread != "" {
 		return nil, contract.ErrThreadNotFound
 	}

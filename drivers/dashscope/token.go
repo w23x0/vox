@@ -12,7 +12,7 @@ package dashscope
 // 有效期缺省 60 秒，可设 1–1800 秒；临时 Key 继承生成它的永久 Key 的全部权限（不能只限一个模型），到期自动失效，
 // 不能提前删除。用法和永久 Key 一样（Authorization: Bearer st-…）。
 //
-// 只给实时翻译（livetranslate）实现：节点之间「对方调」只用实时模型。
+// 只给实时翻译（livetranslate）实现：节点之间「终点调」只用实时模型。
 //
 // 没核实的地方：
 //   - **实时翻译的 WebSocket（/api-ws/v1/realtime）收不收临时 Key，文档没写**。我们按「和永久 Key 一样用」做，

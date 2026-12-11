@@ -1,11 +1,11 @@
 package pipeline
 
-// 「对熟人说话」：「让别人听懂我」的一种输出，每个熟人一路（连接和选走法在 app/pairing、gateway/peergw）。
+// 「对配对的节点说话」：speak 流水线（麦克风）的一种输出，每个配对的节点一路（连接和选走法在 app/pairing、gateway/peergw）。
 //
 // 规则（避免同一句话调两次模型、付两份钱）：
-//   - 流水线还开着本机要用模型结果的输出（虚拟麦克风、本机字幕）时，本机已经在调模型，熟人这几路只能走「自己调」：
+//   - 流水线还开着本机要用模型结果的输出（虚拟麦克风、本机字幕）时，本机已经在调模型，配对节点这几路只能走「起点调」：
 //     把本机会话的字幕原样转过去（peergw.SpeakOptions.Relay）。字幕的语种就是这条流水线的目标语种。
-//   - 只给熟人用时，本机不开会话，每一路各自按延迟自动选「自己调 / 对方调」，译成对方要的语种；
+//   - 只给配对的节点用时，本机不开会话，每一路各自按延迟自动选「起点调 / 终点调」，译成对方要的语种；
 //     麦克风的声音分给每一路（采样率和对方要的不同时在这里转换）。
 //
 // 一路断了会重连几次；对方拒绝（不在名单里、没有能用的走法、凭证不对）就不再试。
@@ -34,20 +34,20 @@ type PeerTalk struct {
 
 // TalkRequest 是开一路时交给 Callbacks.TalkTo 的参数。
 type TalkRequest struct {
-	ID string // 熟人的机器身份
+	ID string // 配对的节点的机器身份
 	// Relay：本机已经在调模型，只转字幕（Profile、Source 无意义）。
 	Relay bool
-	// Profile 是本机的模型（自己调时用，对方调时用它签令牌）；空 = 本机没有模型。Source 是说的语种，空 = 自动。
+	// Profile 是本机的模型（起点调时用，终点调时用它签令牌）；空 = 本机没有模型。Source 是说的语种，空 = 自动。
 	Profile, Source string
 }
 
-// PeerStatus 是一路「对熟人说话」的状态。
+// PeerStatus 是一路「对配对的节点说话」的状态。
 type PeerStatus struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	State  string `json:"state"` // connecting / running / reconnecting / error
 	Detail string `json:"detail,omitempty"`
-	// Route / Key 是这一路选的走法（peergw.RouteSelf / RoutePeer）和对方调时用谁的密钥（KeyToken = 我的令牌，KeyOwn = 对方的额度）。
+	// Route / Key 是这一路选的走法（peergw.RouteSelf / RoutePeer）和终点调时用谁的密钥（KeyToken = 我的令牌，KeyOwn = 对方的额度）。
 	Route string `json:"route,omitempty"`
 	Key   string `json:"key,omitempty"`
 }
@@ -58,7 +58,7 @@ var (
 	peerStableIn = 30 * time.Second // 连上超过这么久再断，重试次数清零
 )
 
-// peerOut 是一路熟人输出。
+// peerOut 是一路对配对节点的输出。
 type peerOut struct {
 	id     string
 	cancel context.CancelFunc
@@ -79,13 +79,13 @@ func permanent(err error) bool {
 	return false
 }
 
-// AddPeer 开始对熟人 id 说话（已经在说就什么都不做）。
+// AddPeer 开始对配对的节点 id 说话（已经在说就什么都不做）。
 func (p *Pipeline) AddPeer(id string) error {
 	if p.cfg.Kind != Speak {
-		return errors.New("只有「让别人听懂我」能对熟人说话")
+		return errors.New("只有「麦克风」流水线能对配对的节点说话")
 	}
 	if p.cb.TalkTo == nil {
-		return errors.New("这里不支持对熟人说话")
+		return errors.New("这里不支持对配对的节点说话")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -109,7 +109,7 @@ func (p *Pipeline) AddPeer(id string) error {
 	return nil
 }
 
-// RemovePeer 停止对熟人 id 说话，等这一路收尾。返回之后还剩几路。
+// RemovePeer 停止对配对的节点 id 说话，等这一路收尾。返回之后还剩几路。
 func (p *Pipeline) RemovePeer(id string) int {
 	p.mu.Lock()
 	o := p.peers[id]
@@ -124,7 +124,7 @@ func (p *Pipeline) RemovePeer(id string) int {
 	return n
 }
 
-// Peers 返回正在说话的熟人。
+// Peers 返回正在对其说话的配对节点。
 func (p *Pipeline) Peers() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -216,7 +216,7 @@ func (p *Pipeline) peerOnce(ctx context.Context, o *peerOut) error {
 			}
 		}
 	}
-	// 本机这边看得到的输出（自己调时是本机会话的全部输出）这里用不到，但要读，不然会堵住发给对方的字幕。
+	// 本机这边看得到的输出（起点调时是本机会话的全部输出）这里用不到，但要读，不然会堵住发给对方的字幕。
 	ended := make(chan struct{})
 	go func() {
 		for range sp.Frames() {
@@ -264,7 +264,7 @@ func resamplePCM(rs *resample.Resampler, b []byte) []byte {
 	return ob
 }
 
-// peerGone：一路放弃了。只给熟人用的流水线一路都不剩活的时候整条停下（不然只是在白白开着麦克风）。
+// peerGone：一路放弃了。只给配对的节点用的流水线一路都不剩活的时候整条停下（不然只是在白白开着麦克风）。
 func (p *Pipeline) peerGone() {
 	if p.Local() {
 		return
@@ -285,7 +285,7 @@ func (p *Pipeline) peerGone() {
 	}
 }
 
-// stopPeers 停掉所有熟人输出（流水线结束时）。
+// stopPeers 停掉所有对配对节点的输出（流水线结束时）。
 func (p *Pipeline) stopPeers() {
 	p.mu.Lock()
 	p.closed = true

@@ -83,7 +83,7 @@ export class Timeline {
     if (s.final) side.finalT = s.t;
   }
 
-  // 撤掉某一路的全部句子（比如关掉「包含说出去」）。
+  // 撤掉某一路的全部句子（比如关掉「也显示我说的」）。
   drop(stream: string) {
     this.order = this.order.filter((u) => u.stream !== stream);
     for (const [k, u] of this.byKey) if (u.stream === stream) this.byKey.delete(k);

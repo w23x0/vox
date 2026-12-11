@@ -22,11 +22,11 @@ import (
 var assets embed.FS
 
 func main() {
-	// 以下参数只为排查/演示：不点界面就跑起「听进来」，并能把译音导到临时设备（和 voxpipe 的同名参数一致）。
-	listen := flag.String("listen", "", "启动后自动开始「听进来」，抓这个程序（程序 ID 见 voxpipe -list）")
-	out := flag.String("out", "", "「听进来」的译音输出设备，空 = 系统默认")
-	from := flag.String("from", "auto", "「听进来」的源语种")
-	to := flag.String("to", "zh", "「听进来」的目标语种")
+	// 以下参数只为排查/演示：不点界面就跑起「程序声音」流水线，并能把声音输出导到临时设备（和 voxpipe 的同名参数一致）。
+	listen := flag.String("listen", "", "启动后自动开始「程序声音」流水线，抓这个程序（程序 ID 见 voxpipe -list）")
+	out := flag.String("out", "", "「程序声音」流水线的声音输出设备，空 = 系统默认")
+	from := flag.String("from", "auto", "「程序声音」流水线的源语种")
+	to := flag.String("to", "zh", "「程序声音」流水线的目标语种")
 	overlay := flag.Bool("overlay", false, "本次运行强制打开悬浮字幕（不改保存的设置）")
 	styleFile := flag.String("caption-style", "", "本次运行使用这份字幕样式 JSON（captionstyle.Style 格式，缺的字段取默认值；不改保存的设置）")
 	record := flag.String("record", "", "开发用：把本次运行的字幕快照带时间戳录到这个 jsonl 文件（格式见 app/captionfeed，观看平台回放用）")

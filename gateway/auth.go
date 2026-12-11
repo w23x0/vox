@@ -22,7 +22,7 @@ import (
 // 而非浏览器客户端不带 Origin，只看令牌。
 //
 // 令牌目前是整个本机实例一枚，不区分租户（租户仍由 Resolver 按 X-Vox-Tenant 选）。
-// 多租户各自的令牌等做中继时再说。
+// 多租户各自的令牌等部署成服务器上的节点时再说。
 
 // DefaultOrigins 是默认放行的浏览器来源：Vencord 插件跑在 Discord 网页（及其测试通道）里。
 var DefaultOrigins = []string{

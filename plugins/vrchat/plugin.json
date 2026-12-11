@@ -2,7 +2,7 @@
   "id": "vrchat",
   "name": "VRChat 聊天框",
   "version": "0.1.0",
-  "description": "把「让别人听懂我」的译文经 OSC 显示在你头顶的聊天框里。需要先在 VRChat 快捷菜单里打开 OSC（Options → OSC → Enabled）。只发说完的整句；两条之间至少隔 2 秒，超过 144 字自动分条。",
+  "description": "把「麦克风」流水线的译文经 OSC 显示在你头顶的聊天框里。需要先在 VRChat 快捷菜单里打开 OSC（Options → OSC → Enabled）。只发说完的整句；两条之间至少隔 2 秒，超过 144 字自动分条。",
   "exec": "vox-vrchat",
   "settings": [
     { "key": "speak", "label": "发我说的话的译文", "type": "bool", "default": true },

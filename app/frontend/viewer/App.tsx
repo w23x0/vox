@@ -26,7 +26,7 @@ const fmt = (ms: number) => {
   return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 };
 const trackLabel = (kind: string, stream?: string) =>
-  `${kind === "tts" ? "译音" : "原声"}${stream ? ` · ${stream === "listen" ? "别人说的" : stream === "speak" ? "我说的" : stream}` : ""}`;
+  `${kind === "tts" ? "声音输出" : "原声"}${stream ? ` · ${stream === "listen" ? "别人说的" : stream === "speak" ? "我说的" : stream}` : ""}`;
 const LS_KEY = `vox-viewer-ratings-${ROUND}`;
 
 export default function App() {

@@ -378,7 +378,7 @@ function ZoneView({ z, s, built, now, look, height }: { z: Zone; s: Style; built
   );
 }
 
-// 外壳自己的两路（流水线「听懂别人」「让别人听懂我」），不默认加来源标签。
+// 外壳自己的两路（「程序声音」「麦克风」两条流水线），不默认加来源标签。
 const SHELL_STREAMS = ["listen", "speak"];
 
 export default function CaptionScreen({ style, rec, now, height }: { style: Style; rec: Recording; now: number; height: number }) {

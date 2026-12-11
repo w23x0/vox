@@ -24,7 +24,7 @@ import (
 // 这样它和"整块画布上的网页"（比如 OBS 浏览器源）是同一种排版模型，样式数据在两边含义一致。
 // 平台相关的部分（layer-shell 的 cgo 调用）在 overlay_layershell_linux.go，其他平台编进去的是空实现。
 //
-// 支持范围（已拍板）：带 wlr-layer-shell 协议的 Wayland 桌面——KDE Plasma、Sway、Hyprland、labwc 等。
+// 支持范围：带 wlr-layer-shell 协议的 Wayland 桌面——KDE Plasma、Sway、Hyprland、labwc 等。
 // GNOME（Mutter 不实现该协议）和 X11 会话不支持，界面里开关置灰，不做任何兜底。
 
 // 推给悬浮窗页面的事件：设置变了就重发一次完整设置。
@@ -38,7 +38,7 @@ func init() {
 // 和其他设置一起由后端存（settings.go），启动时后端自己按它打开悬浮窗，不等主窗口。
 type OverlayConfig struct {
 	Enabled      bool               `json:"enabled"`
-	IncludeSpeak bool               `json:"includeSpeak"` // 把「说出去」的字幕也显示上来
+	IncludeSpeak bool               `json:"includeSpeak"` // 把麦克风那条流水线（speak）的字幕也显示上来
 	Style        captionstyle.Style `json:"style"`
 }
 
@@ -56,7 +56,7 @@ type overlayState struct {
 	win     *application.WebviewWindow
 	force   bool                // 命令行 -overlay：第一次应用设置时强制打开（只影响本次运行，不写进保存的设置）
 	style   *captionstyle.Style // 命令行 -caption-style：第一次应用设置时用这份样式代替保存的样式（同上）
-	speak   bool                // 命令行 -replay：第一次应用设置时打开「包含说出去」，录制里的两路都上屏（同上）
+	speak   bool                // 命令行 -replay：第一次应用设置时打开「也显示我说的」，录制里的两路都上屏（同上）
 }
 
 // OverlaySupport 返回当前桌面是否支持悬浮字幕。

@@ -17,7 +17,7 @@ import (
 //
 //	vox id                                              打印本机的机器 ID（别人给你签凭证时要用）
 //	vox token issue -rights talk -holder <ID> -ttl 720h
-//	                                                    签一张「允许对方说话给本机看字」的凭证，打印出来交给对方（熟人互相说话，见 speakcmd.go）
+//	                                                    签一张「允许对方说话给本机看字」的凭证，打印出来交给对方（节点之间说话，见 speakcmd.go）
 //	vox token issue -rights signal -holder <ID> -ttl 720h
 //	                                                    常开节点上：签一张「经本机牵线」的凭证
 //	vox speak …                                         说话的一方连过去，见 speakcmd.go

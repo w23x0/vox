@@ -14,7 +14,7 @@ import (
 	"github.com/w23x0/Vox/queue"
 )
 
-// Policy 是看字的人对某个说话人允许什么。零值：只收对方自己调好的字幕（self），不替他调任何模型。
+// Policy 是终点对某个起点允许什么。零值：只收起点调好的字幕（self），不替他调任何模型。
 type Policy struct {
 	// Token：允许对方把语音交给本机，本机用对方签的短期令牌替他调（对方出钱）。
 	Token bool
@@ -22,11 +22,11 @@ type Policy struct {
 	Own string
 }
 
-// Viewer 是看字的人这一侧：接 talk 连接（挂在 nodegw.Server.Talk 上）。
+// Viewer 是终点这一侧：接 talk 连接（挂在 nodegw.Server.Talk 上）。
 type Viewer struct {
-	// Target 是本机要的语种（target_language）：对方自己调时也按它译。
+	// Target 是本机要的语种（target_language）：起点调时也按它译。
 	Target string
-	// Policy 决定对每个说话人允许什么；nil = 都只收字幕。凭证本身由本机签给具体的机器（持有者绑定），
+	// Policy 决定对每个起点允许什么；nil = 都只收字幕。凭证本身由本机签给具体的机器（持有者绑定），
 	// 这里再按机器细分「替不替他调」。
 	Policy func(node.Caller) Policy
 	// OnTalk 在本机这一侧的会话开好、还没 Start 时调（同步调用，订阅要在这里做，才不会漏掉第一帧）。
@@ -35,12 +35,12 @@ type Viewer struct {
 	Log *slog.Logger
 }
 
-// Talk 是看字的人这一侧的一次 talk。
+// Talk 是终点这一侧的一次 talk。
 type Talk struct {
-	Caller   string   // 说话人的机器 ID
+	Caller   string   // 起点的机器 ID
 	Decision Decision // 这次选的走法和依据
-	// Session 是本机给订阅方的会话：两条走法、对方调时中途重连厂商，都是这一个（Profile 为 "peer/<对方 ID>"）。
-	// 它本身不调模型：自己调时转发对方发来的字幕，对方调时转发本机替他调的会话的输出。
+	// Session 是本机给订阅方的会话：两条走法、终点调时中途重连厂商，都是这一个（Profile 为 "peer/<对方 ID>"）。
+	// 它本身不调模型：起点调时转发对方发来的字幕，终点调时转发本机替他调的会话的输出。
 	Session *engine.Session
 }
 
@@ -290,7 +290,7 @@ func (t *viewerTalk) reader(errp *error) <-chan node.TalkMsg {
 	return ch
 }
 
-// relay：对方自己调，本机只把对方发来的字幕交给订阅方。
+// relay：起点调，本机只把对方发来的字幕交给订阅方。
 func (t *viewerTalk) relay(d Decision) error {
 	src := make(chan contract.Frame, 256)
 	r, local, err := t.openLocal(d, contract.Spec{}, src)
@@ -319,7 +319,7 @@ loop:
 				case <-local.Done():
 				}
 			default:
-				result = fmt.Errorf("%w：对方自己调时只该发字幕", ErrProtocol)
+				result = fmt.Errorf("%w：起点调时对方只该发字幕", ErrProtocol)
 				break loop
 			}
 		case <-local.Done():
@@ -407,7 +407,7 @@ func (t *viewerTalk) callForPeer(d Decision) error {
 					break
 				}
 				if c.T != tToken || !p.wantTk {
-					result = fmt.Errorf("%w：对方调时收到 %q", ErrProtocol, c.T)
+					result = fmt.Errorf("%w：终点调时收到 %q", ErrProtocol, c.T)
 					break
 				}
 				p.wantTk, tokenWait = false, nil

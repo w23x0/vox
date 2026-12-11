@@ -1,17 +1,17 @@
-// Package peergw 是两台互相允许的 Vox 之间「一个人说话、另一个人看字」（node 协议的 talk）。
+// Package peergw 是两个互相允许的节点之间「起点说话、终点看字」（node 协议的 talk）。
 //
-// 说话人 B 凭看字的人 A 签的 publish 凭证连到 A（直连 A 的 /v1/node，或经常开节点牵线后点对点；
+// 起点 B 凭终点 A 签的 publish 凭证连到 A（直连 A 的 /v1/node，或经常开节点牵线后点对点；
 // A 这边的入口复用 nodegw.Server，见 nodegw.Server.Talk）。会话开始时按实测延迟选一次走法，中途不换：
 //
-//	self（自己调）  B 本机调模型，把字幕帧发给 A
-//	peer（对方调）  B 把语音发给 A，A 调模型，结果留在 A 本机（B 要的话顺带发一份文字回去）
+//	self（起点调）  B 本机调模型，把字幕帧发给 A
+//	peer（终点调）  B 把语音发给 A，A 调模型，结果留在 A 本机（B 要的话顺带发一份文字回去）
 //
-// 说话人本机已经在调模型（桌面 App 的流水线还开着本机要用结果的输出）时用 SpeakOptions.Relay：固定自己调、
+// 起点本机已经在调模型（桌面 App 的流水线还开着本机要用结果的输出）时用 SpeakOptions.Relay：固定起点调、
 // 只把那边的字幕转过去，同一句话不调两次模型、不付两份钱。
 //
-// 对方调时用谁的额度：谁说话谁出钱。B 用长期密钥签短期令牌（contract.TokenIssuer），经连接交给 A；
+// 终点调时用谁的额度：起点付费。B 用长期密钥签短期令牌（contract.TokenIssuer），经连接交给 A；
 // A 每次（重）连厂商前向 B 要一张新的，不做续期。厂商不支持令牌、或 B 没有模型时，只有 A 明确允许
-// 用自己的某个模型替这个人调（Policy.Own）才用 A 的密钥，否则对方调不可用。长期密钥不离开本机。
+// 用自己的某个模型替这个人调（Policy.Own）才用 A 的密钥，否则终点调不可用。长期密钥不离开本机。
 //
 // 为什么要选：模型结果回到调它的那台机器。让离服务商近的一方调，可以少绕一段远路（例：A 在日本、B 在美国、
 // 服务商在新加坡，B 说话时把语音交给 A 调，结果直接留在 A，不走「美→新→美→日」）。
@@ -49,14 +49,14 @@ import (
 
 // 走法。
 const (
-	RouteSelf = "self" // 说话人本机调，把字幕发过去
-	RoutePeer = "peer" // 看字的人调
+	RouteSelf = "self" // 起点调：起点本机调，把字幕发过去
+	RoutePeer = "peer" // 终点调
 )
 
-// 对方调时用谁的密钥。
+// 终点调时用谁的密钥。
 const (
-	KeyToken = "token" // 说话人签的短期令牌（说话人出钱）
-	KeyOwn   = "own"   // 看字的人自己的模型（看字的人出钱，须对方明确允许）
+	KeyToken = "token" // 起点签的短期令牌（起点付费）
+	KeyOwn   = "own"   // 终点自己的模型（终点出钱，须终点明确允许）
 )
 
 // MeasureMaxAge：到服务商的延迟数据超过这么久没更新就重新探测（线路基本不变，低频测）。
@@ -65,51 +65,51 @@ var MeasureMaxAge = 6 * time.Hour
 // ProbeTimeout 是一次探测等模型就绪的上限。
 var ProbeTimeout = 15 * time.Second
 
-// retryBackoff：对方调时厂商断开，等这么久再重连（测试里改短）。
+// retryBackoff：终点调时厂商断开，等这么久再重连（测试里改短）。
 var retryBackoff = time.Second
 
 const (
 	pings            = 3
 	negotiateTimeout = 45 * time.Second // 握手之后到 start：含两边各一次探测
-	tokenTimeout     = 15 * time.Second // 向说话人要令牌
-	maxQuickRetries  = 3                // 对方调时连续这么多次「连上没多久就断」就放弃
+	tokenTimeout     = 15 * time.Second // 向起点要令牌
+	maxQuickRetries  = 3                // 终点调时连续这么多次「连上没多久就断」就放弃
 	quickRun         = 30 * time.Second // 连上不到这么久就断算一次「很快断」
 )
 
 var (
-	// ErrNoRoute：两条走法都走不了（说话人没有模型，对方又不允许替他调）。
+	// ErrNoRoute：两条走法都走不了（起点没有模型，终点又不允许替他调）。
 	ErrNoRoute = errors.New("peergw: 没有能用的走法")
 	// ErrProtocol：对方发来的消息不合协议。
 	ErrProtocol = errors.New("peergw: 对方发来的消息不合协议")
 )
 
-// Hello 是说话人在握手里报的情况（node hello 的 params）。
+// Hello 是起点在握手里报的情况（node hello 的 params）。
 type Hello struct {
-	// Model：说话人本机有模型，能自己调。
+	// Model：起点本机有模型，能起点调。
 	Model bool `json:"model"`
-	// Upstream / Driver：说话人模型的上游（模型目录里的 provider/id）和 driver；看字的人据此查自己到这个上游的延迟、
-	// 判断能不能用说话人的令牌打开。
+	// Upstream / Driver：起点模型的上游（模型目录里的 provider/id）和 driver；终点据此查自己到这个上游的延迟、
+	// 判断能不能用起点的令牌打开。
 	Upstream string `json:"upstream,omitempty"`
 	Driver   string `json:"driver,omitempty"`
-	// Token：说话人的模型能签短期令牌。
+	// Token：起点的模型能签短期令牌。
 	Token bool `json:"token,omitempty"`
-	// Source 是说话人说的语种（source_language）；空 = 让模型自动识别。
+	// Source 是起点说的语种（source_language）；空 = 让模型自动识别。
 	Source string `json:"source_language,omitempty"`
-	// Text：对方调时，要一份文字发回说话人。
+	// Text：终点调时，要一份文字发回起点。
 	Text bool `json:"text,omitempty"`
 }
 
-// Offer 是看字的人在 welcome 里的回答。
+// Offer 是终点在 welcome 里的回答。
 type Offer struct {
-	// Target 是看字的人要的语种（target_language）：两条走法都译成它。空 = 模型默认。
+	// Target 是终点要的语种（target_language）：两条走法都译成它。空 = 模型默认。
 	Target string `json:"target_language,omitempty"`
-	// Token：看字的人允许、也能用说话人的令牌替他调（driver 编进来了）。
+	// Token：终点允许、也能用起点的令牌替他调（driver 编进来了）。
 	Token bool `json:"token,omitempty"`
-	// TokenLatency 是看字的人到说话人那个上游的延迟；0 = 没有新数据（要的话发 probe）。
+	// TokenLatency 是终点到起点那个上游的延迟；0 = 没有新数据（要的话发 probe）。
 	TokenLatency time.Duration `json:"token_latency,omitempty"`
-	// Own：看字的人允许用自己的模型替说话人调（自己出钱）。
+	// Own：终点允许用自己的模型替起点调（终点出钱）。
 	Own bool `json:"own,omitempty"`
-	// OwnLatency 是看字的人到自己那个模型上游的延迟；0 = 没有新数据。
+	// OwnLatency 是终点到自己那个模型上游的延迟；0 = 没有新数据。
 	OwnLatency time.Duration `json:"own_latency,omitempty"`
 }
 
@@ -117,7 +117,7 @@ type Offer struct {
 type Decision struct {
 	Route string `json:"route"`         // RouteSelf / RoutePeer
 	Key   string `json:"key,omitempty"` // peer 时用谁的密钥：KeyToken / KeyOwn
-	// Self 是说话人到服务商，Peer 是看字的人到服务商，RTT 是两台机器之间的往返。
+	// Self 是起点到服务商，Peer 是终点到服务商，RTT 是两台机器之间的往返。
 	Self   time.Duration `json:"self,omitempty"`
 	Peer   time.Duration `json:"peer,omitempty"`
 	RTT    time.Duration `json:"rtt,omitempty"`
@@ -129,7 +129,7 @@ func (d Decision) String() string {
 	if d.Key != "" {
 		s += "/" + d.Key
 	}
-	return fmt.Sprintf("%s（%s；说话人→服务商 %s，两机往返 %s，看字的人→服务商 %s）", s, d.Reason, ms(d.Self), ms(d.RTT), ms(d.Peer))
+	return fmt.Sprintf("%s（%s；起点→服务商 %s，两机往返 %s，终点→服务商 %s）", s, d.Reason, ms(d.Self), ms(d.RTT), ms(d.Peer))
 }
 
 func ms(d time.Duration) string {
@@ -144,10 +144,10 @@ func ms(d time.Duration) string {
 
 // choice 是选走法的输入。
 type choice struct {
-	selfOK  bool   // 说话人能自己调
-	selfWhy string // 不能自己调的原因
-	peerKey string // 对方调用谁的密钥；空 = 对方调不可用
-	peerWhy string // 对方调不可用的原因
+	selfOK  bool   // 能起点调
+	selfWhy string // 不能起点调的原因
+	peerKey string // 终点调用谁的密钥；空 = 终点调不可用
+	peerWhy string // 终点调不可用的原因
 	self    time.Duration
 	peer    time.Duration
 	rtt     time.Duration
@@ -156,7 +156,7 @@ type choice struct {
 
 // decide 选走法：比「B 到服务商」和「A 到服务商」，peer 严格更小才走 peer；测不到就 self。
 //
-// B 说话、A 看字时，B→A 这一段两条走法都要走一次（自己调送字幕、对方调送语音），互相抵消，
+// B 说话、A 看字时，B→A 这一段两条走法都要走一次（起点调送字幕、终点调送语音），互相抵消，
 // 所以不计入比较。两机往返照样测、照样记进 Decision，方便看日志。
 func decide(c choice) (Decision, error) {
 	d := Decision{Self: c.self, Peer: c.peer, RTT: c.rtt}
@@ -172,14 +172,14 @@ func decide(c choice) (Decision, error) {
 	case "":
 	case RouteSelf:
 		if !c.selfOK {
-			return d, fmt.Errorf("%w：指定了自己调，但%s", ErrNoRoute, c.selfWhy)
+			return d, fmt.Errorf("%w：指定了起点调，但%s", ErrNoRoute, c.selfWhy)
 		}
-		return self("指定自己调")
+		return self("指定起点调")
 	case RoutePeer:
 		if c.peerKey == "" {
-			return d, fmt.Errorf("%w：指定了对方调，但%s", ErrNoRoute, c.peerWhy)
+			return d, fmt.Errorf("%w：指定了终点调，但%s", ErrNoRoute, c.peerWhy)
 		}
-		return peer("指定对方调")
+		return peer("指定终点调")
 	default:
 		return d, fmt.Errorf("peergw: 不认识的走法 %q（self / peer）", c.force)
 	}
@@ -191,11 +191,11 @@ func decide(c choice) (Decision, error) {
 	case c.peerKey == "":
 		return self(c.peerWhy)
 	case c.self <= 0 || c.peer <= 0:
-		return self("延迟测不全，按自己调")
+		return self("延迟测不全，按起点调")
 	case c.peer < c.self:
-		return peer("看字的人→服务商 更短")
+		return peer("终点→服务商 更短")
 	default:
-		return self("说话人→服务商 不比 看字的人→服务商 长")
+		return self("起点→服务商 不比 终点→服务商 长")
 	}
 }
 
@@ -285,7 +285,7 @@ func strict(raw []byte, v any) error {
 	return nil
 }
 
-// callParams 是两条走法调模型的参数：译成看字的人要的语种，源语种按说话人报的。
+// callParams 是两条走法调模型的参数：译成终点要的语种，源语种按起点报的。
 func callParams(target, source string) json.RawMessage {
 	m := map[string]string{}
 	if target != "" {

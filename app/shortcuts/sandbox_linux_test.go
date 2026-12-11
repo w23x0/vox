@@ -25,7 +25,7 @@ func TestKDESandbox(t *testing.T) {
 		t.Skip("只在 sandbox_kde.sh 搭的沙盒里跑")
 	}
 	const app = "io.github.w23x0.vox"
-	actions := []Shortcut{{ID: "toggle-listen", Description: "开始 / 停止「听进来」"}, {ID: "toggle-overlay", Description: "显示 / 隐藏悬浮字幕"}}
+	actions := []Shortcut{{ID: "toggle-listen", Description: "开始 / 停止「程序声音」"}, {ID: "toggle-overlay", Description: "显示 / 隐藏悬浮字幕"}}
 
 	// 还没有 .desktop：portal 拒绝 app id。补上文件、重连后应能报上（App 启用热键时就是这么做的，见 app/hotkeys.go）。
 	p, err := Open(Options{AppID: app})

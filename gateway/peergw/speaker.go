@@ -15,30 +15,30 @@ import (
 	"github.com/w23x0/Vox/stream"
 )
 
-// SpeakOptions 是说话人这一侧的配置。
+// SpeakOptions 是起点这一侧的配置。
 type SpeakOptions struct {
-	// Identity 是本机的机器身份；Token 是看字的人签给本机的 publish 凭证（vt1.…，地址是对方的节点地址）。
+	// Identity 是本机的机器身份；Token 是终点签给本机的 publish 凭证（vt1.…，地址是对方的节点地址）。
 	Identity *stream.Identity
 	Token    string
-	// Tenant / Profile：本机的模型。自己调用它；对方调时用它签短期令牌（本机出钱）。
+	// Tenant / Profile：本机的模型。起点调时用它；终点调时用它签短期令牌（本机出钱）。
 	// Profile 为空 = 本机没有模型，只能由对方用他自己的额度替本机调（要对方允许）。
 	Tenant  *engine.Tenant
 	Profile string
 	// Source 是本机说的语种；空 = 让模型自动识别。
 	Source string
-	// Text：对方调时，要一份文字发回本机。
+	// Text：终点调时，要一份文字发回本机。
 	Text bool
 	// Force 指定走法（RouteSelf / RoutePeer），调试和真机试用；空 = 按实测延迟选。延迟照样测、照样记进 Decision。
 	Force string
 	// Relay：本机已经在调模型（比如流水线还开着本机要用结果的输出），这次 talk 只把那边的字幕转过去：
-	// 固定自己调，不测延迟、不另开会话（同一句话不调两次模型）。Send 只转文字帧，别的帧丢掉；
+	// 固定起点调，不测延迟、不另开会话（同一句话不调两次模型）。Send 只转文字帧，别的帧丢掉；
 	// 字幕的语种是本机那个会话的，不按对方要的语种。Profile 可以空。
 	Relay bool
 }
 
-// Speaker 是说话人这一侧的一次 talk。
+// Speaker 是起点这一侧的一次 talk。
 type Speaker struct {
-	// Viewer 是看字的人的机器 ID（握手时对方已证明自己就是凭证里那个节点）。
+	// Viewer 是终点的机器 ID（握手时对方已证明自己就是凭证里那个节点）。
 	Viewer   string
 	Decision Decision
 	// AudioIn 是该送的音频格式（接收语音的那个模型要的）；nil = 模型没声明。
@@ -48,7 +48,7 @@ type Speaker struct {
 	ctx  context.Context
 	io   context.Context // 收发用：不随 ctx 取消（WebSocket 在 ctx 取消时直接关连接）
 	tc   *node.TalkConn
-	sess *engine.Session // 自己调时本机的会话
+	sess *engine.Session // 起点调时本机的会话
 	out  chan contract.Frame
 
 	relayDone chan struct{} // Relay：本机说完时关闭
@@ -60,10 +60,10 @@ type Speaker struct {
 	err     error
 }
 
-// Speak 在 conn 上连看字的人、选走法、准备好接收语音的一方，然后返回。ctx 是整次 talk 的生命周期。
+// Speak 在 conn 上连终点、选走法、准备好接收语音的一方，然后返回。ctx 是整次 talk 的生命周期。
 //
-// 返回之后：Send 送语音（自己调时也可以送别的帧，原样交给本机模型），End 声明说完了；
-// Frames 是本机这边能看到的输出（自己调时是本机会话的全部输出，对方调时是对方发回来的文字），
+// 返回之后：Send 送语音（起点调时也可以送别的帧，原样交给本机模型），End 声明说完了；
+// Frames 是本机这边能看到的输出（起点调时是本机会话的全部输出，终点调时是终点发回来的文字），
 // 必须读到它关闭；之后 Result 给出结束原因和用量。失败时 conn 已关闭。
 func Speak(ctx context.Context, conn stream.Conn, o SpeakOptions) (*Speaker, error) {
 	if o.Tenant == nil && !o.Relay {
@@ -137,7 +137,7 @@ func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
 	}
 	c := choice{selfOK: h.Model, force: s.o.Force}
 	if !h.Model {
-		c.selfWhy = "说话人没有模型"
+		c.selfWhy = "起点没有模型"
 	}
 	var peerLat time.Duration
 	switch {
@@ -146,11 +146,11 @@ func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
 	case offer.Own:
 		c.peerKey, peerLat = KeyOwn, offer.OwnLatency
 	case !h.Token && offer.Token:
-		c.peerWhy = "说话人的模型签不了短期令牌，对方也没允许用他自己的额度"
+		c.peerWhy = "起点的模型签不了短期令牌，终点也没允许用他自己的额度"
 	case h.Token:
-		c.peerWhy = "对方没允许（或用不了）说话人的令牌，也没允许用他自己的额度"
+		c.peerWhy = "终点没允许（或用不了）起点的令牌，也没允许用他自己的额度"
 	default:
-		c.peerWhy = "对方没允许替说话人调"
+		c.peerWhy = "终点没允许替起点调"
 	}
 	if !c.selfOK || c.peerKey == "" {
 		return decide(c) // 只有一条能走，不用测
@@ -163,7 +163,7 @@ func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
 				return ten.Open(ctx, engine.OpenOptions{Profile: s.o.Profile, Mode: contract.Duplex, Params: callParams(offer.Target, s.o.Source)})
 			})
 			if err != nil {
-				c.selfOK, c.selfWhy = false, "说话人连不上服务商："+err.Error()
+				c.selfOK, c.selfWhy = false, "起点连不上服务商："+err.Error()
 			}
 			c.self = lat
 		}
@@ -405,7 +405,7 @@ func (s *Speaker) startPeer() error {
 	return nil
 }
 
-// recvAny 读下一条控制消息（对方调、还没就绪时用）。
+// recvAny 读下一条控制消息（终点调、还没就绪时用）。
 func (s *Speaker) recvAny() (msg, error) {
 	timer := time.AfterFunc(negotiateTimeout, func() { s.tc.Close() })
 	defer timer.Stop()
@@ -483,7 +483,7 @@ func (s *Speaker) End(ctx context.Context) error {
 // Frames 是本机这边能看到的输出，talk 结束时关闭。
 func (s *Speaker) Frames() <-chan contract.Frame { return s.out }
 
-// Result 返回结束原因和用量（对方调时是对方报的、替本机调花的用量）。Frames 关闭后才有意义。
+// Result 返回结束原因和用量（终点调时是终点报的、替本机调花的用量）。Frames 关闭后才有意义。
 func (s *Speaker) Result() (*contract.Usage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

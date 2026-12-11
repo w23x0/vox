@@ -169,7 +169,7 @@ export default function App() {
         <div className="grid min-h-0 flex-1 grid-cols-2 gap-3">
           <Panel
             kind={Kind.Listen}
-            title="听懂别人"
+            title="程序声音"
             hint="抓某个程序的声音，翻成你听得懂的语言"
             models={models}
             langs={langs}
@@ -199,7 +199,7 @@ export default function App() {
                 />
                 <Output
                   label="耳机"
-                  hint="译音播到系统默认的输出设备"
+                  hint="声音输出播到系统默认的输出设备"
                   checked={listen.audio}
                   disabled={isActive(status[Kind.Listen])}
                   onChange={(audio) => updateListen({ audio })}
@@ -218,7 +218,7 @@ export default function App() {
           />
           <Panel
             kind={Kind.Speak}
-            title="让别人听懂我"
+            title="麦克风"
             hint="把你说的话翻译后送出去"
             models={models}
             langs={langs}
@@ -308,7 +308,7 @@ function NavGroup({ children }: { children: ReactNode }) {
 }
 
 // Output 是面板里「送到」的一行：这一路的结果去哪儿，每行一个开关。
-// 字幕、译音（耳机 / 虚拟麦克风）在开始时生效，翻译中不能改；细节（样式、地址、名单）点「设置」进对应一节。
+// 字幕、声音输出（耳机 / 虚拟麦克风）在开始时生效，翻译中不能改；细节（样式、地址、名单）点「设置」进对应一节。
 function Output(p: {
   label: string;
   hint: string;
@@ -454,7 +454,7 @@ type PanelProps = {
   keyReady: boolean;
   audioOK: boolean;
   captions: boolean; // 输出开关：字幕
-  audio: boolean; // 输出开关：译音（耳机 / 虚拟麦克风）
+  audio: boolean; // 输出开关：声音输出（耳机 / 虚拟麦克风）
   outputs: ReactNode; // 「送到」：这一路的结果去哪儿
 };
 
@@ -553,7 +553,7 @@ function Panel(p: PanelProps) {
   ];
   // 指定的模型或自动选中的模型做不到这对语种时，在按钮旁边说明。
   const pairProblem = !p.captions && !p.audio
-    ? "字幕和译音至少要开一个"
+    ? "字幕和声音输出至少要开一个"
     : missing
       ? "所选模型现在用不了（渠道没填密钥、已删除，或不能做实时翻译），请换一个"
       : noModel
@@ -665,7 +665,7 @@ function Panel(p: PanelProps) {
   );
 }
 
-// PeerLine 是「对熟人说话」的一路（在「插件」页的熟人配对里开始 / 停止）：谁调模型、用谁的额度。
+// PeerLine 是「对配对的节点说话」的一路（在「插件」页的配对插件里开始 / 停止）：谁调模型、用谁的额度。
 function PeerLine({ peer }: { peer: NonNullable<Status["peers"]>[number] }) {
   const route =
     peer.route === "self" ? "本机调" : peer.key === "token" ? `${peer.name} 调（用我的额度）` : peer.key === "own" ? `${peer.name} 调（用 ${peer.name} 的额度）` : "";

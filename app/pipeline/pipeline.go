@@ -2,13 +2,13 @@
 //
 // 两种流水线结构相同，只是两端不同：
 //
-//	Listen（听进来）  某个程序的声音 → 翻译 → 默认输出设备（耳机）
-//	Speak （说出去）  麦克风         → 翻译 → 虚拟麦克风（供 Discord 等选作输入）
+//	Listen（程序声音）  某个程序的声音 → 翻译 → 默认输出设备（耳机）
+//	Speak （麦克风）    麦克风         → 翻译 → 虚拟麦克风（供 Discord 等选作输入）
 //
 // 输出各自独立开关（Config.Captions / Config.Audio）：只开字幕时不要求模型出译音，也不开播放器 / 虚拟麦克风；
 // 模型声明了能只出文字（contract.LiveTranslate.TextOnly）时还让它只出文字，不生成译音（见 TextOnly）。
 //
-// Speak 还可以对熟人说话（Config.Peers，见 peers.go）：开着本机输出时只转字幕，只给熟人用时不开本机会话、各路自己选走法。
+// Speak 还可以对配对的节点说话（Config.Peers，见 peers.go）：开着本机输出时只转字幕，只给配对的节点用时不开本机会话、各路自己选走法。
 //
 // 内核以 Go 库的形式进程内嵌入：这里直接调 engine.Tenant.Open，帧在 channel 里流动，不经过任何网络入口。
 package pipeline
@@ -48,19 +48,19 @@ type Config struct {
 	Model string `json:"model"`
 	// 输出开关，每项独立，至少开一项。
 	// Captions：出字幕（发进外壳的字幕总线，主窗口、悬浮字幕、本机字幕页、插件都从那里拿）。
-	// Audio：出译音。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器；
+	// Audio：声音输出。Listen 播到耳机（系统默认输出），Speak 送进虚拟麦克风。关掉时不要求模型出音频，也不开播放器；
 	// 模型能只出文字时让它只出文字（会话参数 modality=text）。
 	Captions bool `json:"captions"`
 	Audio    bool `json:"audio"`
-	// Output 是 Listen 的译音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
+	// Output 是 Listen 的声音输出设备，空 = 系统默认输出。界面不暴露，留给命令行工具把声音导到临时设备。
 	// Speak 总是输出到虚拟麦克风。
 	Output string `json:"-"`
-	// Peers 是开始时就对哪些熟人说话（机器身份，只有 Speak）；运行中用 AddPeer / RemovePeer 增减。不存盘。
+	// Peers 是开始时就对哪些配对的节点说话（机器身份，只有 Speak）；运行中用 AddPeer / RemovePeer 增减。不存盘。
 	Peers []string `json:"-"`
 }
 
 // ErrNoOutput 是一个输出都没开。
-var ErrNoOutput = errors.New("字幕和译音至少要开一个（或者对熟人说话）")
+var ErrNoOutput = errors.New("字幕和声音输出至少要开一个（或者对配对的节点说话）")
 
 // 状态值。
 const (
@@ -78,7 +78,7 @@ type Status struct {
 	Detail string `json:"detail,omitempty"`
 	// Model 是本机这条流水线调的模型（开着本机输出时才有）。
 	Model *ModelRef `json:"model,omitempty"`
-	// Peers 是「对熟人说话」各路的状态（各自是本机调还是对方调、用谁的额度）。
+	// Peers 是「对配对的节点说话」各路的状态（各自是起点调还是终点调、用谁的额度）。
 	Peers []PeerStatus `json:"peers,omitempty"`
 }
 
@@ -101,7 +101,7 @@ type Callbacks struct {
 	// PluginInput 打开一个插件当声音输入（Config.Program / Mic 以 PluginInputPrefix 开头时用，name 是前缀后面的部分）；
 	// 要 rate Hz 的 16 位单声道 PCM，交给 onData（不能阻塞）。nil = 不支持插件输入。
 	PluginInput func(name string, rate int, onData func([]byte)) (Source, error)
-	// TalkTo 连上熟人、选好走法，开始一路「对熟人说话」（app/pairing）；nil = 不支持。PeerName 把机器身份换成名单里的名字。
+	// TalkTo 连上配对的节点、选好走法，开始一路「对配对的节点说话」（app/pairing）；nil = 不支持。PeerName 把机器身份换成名单里的名字。
 	TalkTo   func(context.Context, TalkRequest) (PeerTalk, error)
 	PeerName func(id string) string
 }
@@ -123,18 +123,18 @@ type Pipeline struct {
 	t       *engine.Tenant
 	cb      Callbacks
 	model   Model
-	profile string // 本机的模型；只给熟人用、本机又没有模型时为空
+	profile string // 本机的模型；只给配对的节点用、本机又没有模型时为空
 	ctx     context.Context
 
 	mu           sync.Mutex
-	state        string // 最近一次的状态，熟人那几路变化时连同它一起报
+	state        string // 最近一次的状态，配对节点那几路变化时连同它一起报
 	detail       string
 	peers        map[string]*peerOut
 	closed       bool
 	allPeersDown chan string
 
 	capture Source
-	player  *audio.Player // 关掉译音时为 nil
+	player  *audio.Player // 关掉声音输出时为 nil
 	frames  chan []byte   // 采集回调 → 主循环，20ms 左右一片 PCM
 	inRate  int
 
@@ -150,7 +150,7 @@ type Pipeline struct {
 // audioGiveUp：音频服务断开这么久还没恢复就停止流水线并报错，而不是一直空跑（空跑也在消耗模型额度）。
 var audioGiveUp = 30 * time.Second
 
-// Start 打开采集（和开着译音时的播放）、启动会话循环。采集或播放打不开（比如程序没在出声）会直接返回错误。
+// Start 打开采集（和开着声音输出时的播放）、启动会话循环。采集或播放打不开（比如程序没在出声）会直接返回错误。
 // models 是可选的模型（Models 的结果），按 cfg.Model 和语种从里面挑（见 Pick）。
 func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb Callbacks) (*Pipeline, error) {
 	if cfg.Target == "" {
@@ -161,7 +161,7 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 		return nil, ErrNoOutput
 	}
 	if len(cfg.Peers) > 0 && (cfg.Kind != Speak || cb.TalkTo == nil) {
-		return nil, errors.New("只有「让别人听懂我」能对熟人说话")
+		return nil, errors.New("只有「麦克风」流水线能对配对的节点说话")
 	}
 	if cfg.Kind == Listen && cfg.Program == "" {
 		return nil, errors.New("请先选择要抓的程序")
@@ -170,7 +170,7 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 		cfg.Source = ""
 	}
 	m, err := Pick(models, cfg.Model, cfg.Source, cfg.Target, cfg.Audio, LanguageName)
-	inRate := 16000 // 只给熟人用、本机又没有模型时按 16 kHz 采集，每一路按对方要的再转
+	inRate := 16000 // 只给配对的节点用、本机又没有模型时按 16 kHz 采集，每一路按对方要的再转
 	var profile string
 	switch {
 	case err == nil:
@@ -183,7 +183,7 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 	case local:
 		return nil, err
 	default:
-		m = Model{} // 只给熟人用：本机没有能用的模型也可以，看对方允不允许用他的额度
+		m = Model{} // 只给配对的节点用：本机没有能用的模型也可以，看对方允不允许用他的额度
 	}
 
 	p := &Pipeline{cfg: cfg, t: t, cb: cb, model: m, profile: profile, frames: make(chan []byte, 64), inRate: inRate,
@@ -191,12 +191,12 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 
 	if cfg.Audio {
 		out := cfg.Output
-		name := "Vox 译音"
+		name := "Vox 声音输出"
 		if cfg.Kind == Speak {
 			if out, err = sys.VirtualMic(); err != nil {
 				return nil, err
 			}
-			name = "Vox 译音 → 虚拟麦克风"
+			name = "Vox 声音输出 → 虚拟麦克风"
 		}
 		if p.player, err = sys.Play(out, outRate(t, profile), name); err != nil {
 			return nil, err
@@ -258,7 +258,7 @@ func Start(sys *audio.System, t *engine.Tenant, models []Model, cfg Config, cb C
 	return p, nil
 }
 
-// outRate 是模型出的译音的采样率（开着译音时 specOf 已经确认它声明了）。
+// outRate 是模型出的译音的采样率（开着声音输出时 specOf 已经确认它声明了）。
 func outRate(t *engine.Tenant, profile string) int {
 	for _, pi := range t.Profiles() {
 		if pi.Name == profile && pi.Spec != nil && pi.Spec.AudioOut != nil {
@@ -276,7 +276,7 @@ func capture(c *audio.Capture, err error) (Source, error) {
 	return c, nil
 }
 
-// specOf 取模型的能力声明：输入总要 PCM16；audio（开着译音）时输出也要 PCM16。
+// specOf 取模型的能力声明：输入总要 PCM16；audio（开着声音输出）时输出也要 PCM16。
 func specOf(t *engine.Tenant, profile string, audio bool) (contract.Spec, error) {
 	for _, pi := range t.Profiles() {
 		if pi.Name == profile {
@@ -341,7 +341,7 @@ func (p *Pipeline) status(state string, detail string) {
 	p.emit()
 }
 
-// emit 报当前状态（流水线本身 + 熟人那几路）。
+// emit 报当前状态（流水线本身 + 配对节点那几路）。
 func (p *Pipeline) emit() {
 	if p.cb.Status == nil {
 		return
@@ -372,7 +372,7 @@ const (
 
 func (p *Pipeline) run(ctx context.Context, profile string) {
 	defer func() {
-		// 不论是被 Stop 还是自己出错退出，都在这里放掉音频资源：先停熟人那几路和采集，再关播放。
+		// 不论是被 Stop 还是自己出错退出，都在这里放掉音频资源：先停配对节点那几路和采集，再关播放。
 		p.stopPeers()
 		p.capture.Close()
 		if p.player != nil {
@@ -439,7 +439,7 @@ func (p *Pipeline) run(ctx context.Context, profile string) {
 
 var errAudioGaveUp = errors.New("pipeline: audio did not recover")
 
-// runPeers 是只给熟人用的流水线：本机不开会话，麦克风的声音分给每一路熟人。
+// runPeers 是只给配对的节点用的流水线：本机不开会话，麦克风的声音分给每一路配对的节点。
 func (p *Pipeline) runPeers(ctx context.Context) {
 	defer func() {
 		p.stopPeers()
@@ -463,7 +463,7 @@ func (p *Pipeline) runPeers(ctx context.Context) {
 			p.status(StateError, p.errAudioLost().Error())
 			return
 		case why := <-p.allPeersDown:
-			p.status(StateError, "对熟人说话都断了："+why)
+			p.status(StateError, "对配对的节点说话都断了："+why)
 			return
 		case pcm := <-p.frames:
 			lastAudio = time.Now()
@@ -501,7 +501,7 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 	}
 	defer sess.Cancel()
 	// 先订阅再 Start，保证不漏掉第一帧。音频按 Realtime（跟不上就丢旧的），字幕/控制按 Reliable。
-	// 关掉译音时不订阅音频（模型不能只出文字时照样会出，直接丢掉）。
+	// 关掉声音输出时不订阅音频（模型不能只出文字时照样会出，直接丢掉）。
 	var audioC <-chan contract.Frame
 	if p.player != nil {
 		audioSub := sess.Subscribe(queue.Realtime, 256, contract.KindAudio)
@@ -553,7 +553,7 @@ func (p *Pipeline) session(ctx context.Context, profile string, params json.RawM
 				return ready, sess.Err()
 			}
 			if f.Kind == contract.KindText {
-				p.fanout(f) // 熟人那几路只转字幕（Relay）
+				p.fanout(f) // 配对节点那几路只转字幕（Relay）
 			}
 			switch {
 			case f.IsControl(contract.CtlReady):

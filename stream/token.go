@@ -534,7 +534,7 @@ type VerifyOptions struct {
 	Now time.Time
 	// Skew：允许的时钟偏差，两台机器的时间总有差。零值用 DefaultSkew。
 	Skew time.Duration
-	// Revoked：某一层是否已被撤销；nil 表示不查（只有签发方或它托付的中继知道撤销名单）。
+	// Revoked：某一层是否已被撤销；nil 表示不查（只有签发方或它托付的服务器上的节点知道撤销名单）。
 	Revoked func(TokenID) bool
 }
 
