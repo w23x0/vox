@@ -579,7 +579,7 @@ func (tc *txConn) worker(ctx context.Context, model string, rate int, jobs <-cha
 		case <-ctx.Done():
 			return
 		case j := <-jobs:
-			res := transcribeClip(ctx, tc.tenant, model, rate, j)
+			res := transcribeClip(ctx, tc.tenant, model, rtRate, rate, j)
 			select {
 			case results <- res:
 			case <-ctx.Done():
@@ -589,9 +589,15 @@ func (tc *txConn) worker(ctx context.Context, model string, rate int, jobs <-cha
 	}
 }
 
-// transcribeClip 用一次 Unary 调用识别一段 24 kHz PCM16 音频。
-func transcribeClip(ctx context.Context, t *engine.Tenant, model string, rate int, j txJob) txResult {
-	res := txResult{item: j.item, secs: float64(len(j.pcm)/2) / rtRate}
+// transcribeClip 用一次 Unary 调用识别一段 from Hz 的单声道 PCM16 音频，重采样到模型要的 to Hz 送进去。
+// 转写会话的手动模式（from = 24 kHz）和 /v1/audio/transcriptions（from = 上传文件的采样率）共用。
+func transcribeClip(ctx context.Context, t *engine.Tenant, model string, from, to int, j txJob) txResult {
+	res := txResult{item: j.item, secs: float64(len(j.pcm)/2) / float64(from)}
+	rs, err := resample.New(from, to, 1)
+	if err != nil {
+		res.err = fmt.Errorf("%w: %v", contract.ErrBadInput, err)
+		return res
+	}
 	sess, err := t.Open(ctx, engine.OpenOptions{Profile: model, Mode: contract.Unary, Params: j.params})
 	if err != nil {
 		res.err = err
@@ -600,12 +606,12 @@ func transcribeClip(ctx context.Context, t *engine.Tenant, model string, rate in
 	defer sess.Cancel()
 	sub := sess.Subscribe(queue.Reliable, rtOtherBuf, contract.KindText, contract.KindControl)
 	sess.Start()
-	rs, _ := resample.New(rtRate, rate, 1)
+	chunkLen := from / 10 * 2 // 100 ms 一帧
 	var seq, ts uint64
-	for off := 0; off < len(j.pcm) && err == nil; off += rtChunk {
-		chunk := j.pcm[off:min(off+rtChunk, len(j.pcm))]
+	for off := 0; off < len(j.pcm) && err == nil; off += chunkLen {
+		chunk := j.pcm[off:min(off+chunkLen, len(j.pcm))]
 		seq++
-		f := contract.Frame{Kind: contract.KindAudio, Seq: seq, TS: int64(ts * 1_000_000 / rtRate), Codec: contract.CodecPCM16, Data: pcmBytes(rs.Process(nil, samples(chunk)))}
+		f := contract.Frame{Kind: contract.KindAudio, Seq: seq, TS: int64(ts * 1_000_000 / uint64(from)), Codec: contract.CodecPCM16, Data: pcmBytes(rs.Process(nil, samples(chunk)))}
 		ts += uint64(len(chunk) / 2)
 		err = sess.Send(sess.Context(), f)
 	}

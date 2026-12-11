@@ -13,6 +13,15 @@ type AudioFormat struct {
 // 调用方据此准备采集参数、选择播放格式，而不是把"阿里云要 16k、出 24k"硬编码在应用里。
 type Spec struct {
 	Modes []Mode `json:"modes"`
+	// Description 是这个模型能做什么的中文说明（输入输出、调用方式、语种、功能和限制），给 App 用户和插件作者看。
+	// driver 从自己的已知模型表（KnownModel.Description，见 channel.go）里取，只写一处；表里没有的模型留空。
+	// 只给人看：程序挑模型、校验参数看下面的结构化字段。
+	Description string `json:"description,omitempty"`
+	// Input / Output 是模型收、出哪几大类帧（text / audio / image），空 = 没声明。
+	// 合成语音、生成图片这类没有专门能力结构体的模型，调用方靠它（加上 Modes、AudioIn / AudioOut）认出来，
+	// 约定见 ability.go。具体音频格式仍以 AudioIn / AudioOut 为准。
+	Input  []Kind `json:"input_kinds,omitempty"`
+	Output []Kind `json:"output_kinds,omitempty"`
 	// LiveTranslate 非 nil 表示能做实时语音翻译（见 ability.go）。调用方按「能做什么」挑模型，不按厂商名挑。
 	LiveTranslate *LiveTranslate `json:"live_translate,omitempty"`
 	// Transcribe 非 nil 表示能做语音识别（转写，见 ability.go）。

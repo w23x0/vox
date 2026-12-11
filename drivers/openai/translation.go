@@ -67,7 +67,10 @@ type translationModel struct {
 
 func (m *translationModel) Spec() contract.Spec {
 	return contract.Spec{
-		Modes: []contract.Mode{contract.Duplex},
+		Modes:       []contract.Mode{contract.Duplex},
+		Description: contract.DescribeKnown(knownModels, m.cfg.Model),
+		Input:       []contract.Kind{contract.KindAudio},
+		Output:      []contract.Kind{contract.KindAudio, contract.KindText},
 		// 文档没给目标语种表（Targets 留空 = 没有官方语种表），源语种总是自动识别。
 		LiveTranslate: &contract.LiveTranslate{AutoSource: true},
 		AudioIn:       &contract.AudioFormat{Codec: contract.CodecPCM16, Rate: rtRate, Channels: 1},

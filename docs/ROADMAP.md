@@ -41,6 +41,7 @@
 **Core**
 - 契约、引擎、兼容接口、三家 driver 已有。阿里云 livetranslate 真测过；OpenAI / Gemini driver、兼容接口其余成功路径和计费只对照文档 / SDK 或用 `echo` 验证过。阿里云账号只用免费额度（2026-12-11 实测）：`qwen3.8-livetranslate` 和 `qwen-audio-3.1-asr-flash` 能用；`qwen3.5-livetranslate` 免费额度用完；`qwen3-asr-flash`（含 `-realtime`）报 `Arrearage`。
 - 语音识别是和实时翻译平级的能力（`contract.Transcribe`：可指定的语种、能否自动识别、能否自己分说话人、自定义词上限），插件经 `/v1/models` 按能力挑、经 `/v1/realtime?intent=transcription` 调。**真测过的只有阿里云 `qwen-audio-3.1-asr-flash`**（整段、手动提交，含语种提示、热词、分说话人的请求形状；分说话人只用单人音频试过）；阿里云其余识别模型、Gemini Transcribe Live 1（实时）和 Transcribe 1（整段，Interactions API）**仅对照文档，未真测**。
+- 每个模型带一段中文说明（`KnownModel.Description` → `Spec.Description`，经 `/v1/models` 的 `description` 和设置页给出），`Spec` 另声明收发的帧大类（`input_kinds` / `output_kinds`）。合成语音、生图定了调用约定（`contract/ability.go`），兼容接口新加 `/v1/audio/transcriptions`（只收 WAV）、`/v1/audio/speech`（只出 wav / pcm）、`/v1/images/generations`（只回 `b64_json`）。**三家 driver 还没有合成语音、生图模型；这三个接口只用 echo 和官方 openai SDK（3.66）验过。**
 - 驱动支持自定义地址（本地服务可不填密钥、反代路径前缀保留、第三方兼容地址不按 OpenAI 计价，缺省的 `OPENAI_API_KEY` 只发给官方地址）；改配置用 `Tenant.Replace` 整体替换，不打断进行中的会话。只用本地假服务和单测验证过。
 
 **Linux 桌面外壳（原型；下面各项都只有编译、vet、单测和本机回环验证，界面没在真桌面上看过）**
@@ -84,6 +85,9 @@
 7. 语音识别的统一参数：词表是字符串数组（阿里云要「词 → 权重」，一律给文档建议的起调权重 4）；分说话人的结果每段另发一条原文字幕，`Caption` 加 `speaker` 字段原样带厂商的标签（阿里云是 0、1…，Google 是 spk:0 之类）；语种和分说话人同时给、词表超上限都报错（阿里云开分说话人时语种提示不生效）。
 8. 内置渠道模板加了识别模型（阿里云 `qwen-audio-3.1-asr-flash`、`qwen-audio-3.1-asr-flash-streaming`，Gemini 两个 Transcribe 1），只影响新建的渠道；已有渠道要用户自己加模型名。Gemini 整段转写发 `store: false`，不让录音转写留在 Google 服务端。
 9. 兼容接口 `/v1/models`（OpenAI 格式）列出全部模型，带 `modes`、`live_translate`、`transcribe` 能力，让插件按能力挑；Anthropic 格式只列能经 `/v1/messages` 做文本对话的。原来只列文本模型，是按「主要做翻译 / 文本」的老思路定的。
+10. 模型说明只写一处：driver 已知模型表的 `KnownModel.Description`，打开模型时填进 `Spec.Description`，`/v1/models` 和设置页都从这里拿；手填的模型名没有说明。`Spec` 另加 `Input` / `Output`（收发的帧大类，JSON 是 `input_kinds` / `output_kinds`），合成语音、生图模型靠它和 `AudioOut` 认，不加能力结构体。
+11. 合成语音约定：Unary 和 / 或 ServerStream，收文字帧，出音频帧 + turn_end，统一参数 `voice`、`language`、`format`、`sample_rate`、`instructions`、`speed`。生图约定：Unary，收文字（可加参考图帧），每张图一个 `KindImage` 帧（png / jpeg / webp 完整文件）+ turn_end，统一参数 `size`（`宽x高`）、`n`、`format`；改写后的提示词放在图片帧前的文字帧里。其余厂商参数照厂商的名字透传。
+12. 兼容接口新加 OpenAI 格式的 `/v1/audio/transcriptions`、`/v1/audio/speech`、`/v1/images/generations`，算不算进「兼容接口稳定性」的承诺要用户定。转写只收 WAV（没有纯 Go 的 mp3 / ogg 解码），`prompt` 和带时间戳的格式报错，`keywords` 当词表；合成语音的 `response_format` 必填、只出 wav / pcm（OpenAI 缺省 mp3，Vox 没有编码器，不悄悄换格式）；生图只回 `b64_json`。三个接口都另收 `?params=` 放厂商参数。
 
 ---
 

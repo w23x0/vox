@@ -5,6 +5,8 @@
 // 高层（engine）和低层（各家厂商 driver）都朝这个中间契约看齐，彼此互不认识。
 package contract
 
+import "fmt"
+
 // Kind 是帧的大类。内核只按 Kind 做路由和排队策略，不解析载荷。
 type Kind uint8
 
@@ -24,6 +26,19 @@ func (k Kind) String() string {
 	return "unknown"
 }
 
+// MarshalText 让 Kind 在 JSON 里显示为名字（Spec.Input / Output）。帧的二进制编码不受影响。
+func (k Kind) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
+
+// UnmarshalText 是 MarshalText 的逆操作（Spec 要跨节点传）。
+func (k *Kind) UnmarshalText(b []byte) error {
+	v, ok := ParseKind(string(b))
+	if !ok {
+		return fmt.Errorf("contract: unknown kind %q", b)
+	}
+	*k = v
+	return nil
+}
+
 // ParseKind 是 String 的逆操作。
 func ParseKind(s string) (Kind, bool) {
 	for k, n := range kindNames {
@@ -39,7 +54,9 @@ const (
 	CodecOpus  = "opus"
 	CodecPCM16 = "pcm16" // 16-bit little-endian PCM
 	CodecText  = "text"  // UTF-8
-	CodecPNG   = "png"
+	CodecPNG   = "png"   // KindImage：一帧一张完整的 PNG 文件
+	CodecJPEG  = "jpeg"  // KindImage：一帧一张完整的 JPEG 文件
+	CodecWebP  = "webp"  // KindImage：一帧一张完整的 WebP 文件
 	CodecJSON  = "json"
 	// CodecCaption：KindText 帧，Data 是 Caption 的 JSON。
 	CodecCaption = "caption"
