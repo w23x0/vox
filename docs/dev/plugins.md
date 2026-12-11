@@ -16,7 +16,7 @@
 | `POST /v1/plugin/captions` | 推字幕：一条快照或一个数组，要么全收要么全不收（204 / 400） |
 | `GET /v1/plugin/input`（WebSocket） | 当流水线的声音输入，`?name=` 必填 |
 | `GET /captions` | 本机字幕页（不要令牌，见下） |
-| `/v1/plugin/pairing/…` | 熟人配对插件向外壳要的能力（见「熟人配对」） |
+| `/v1/plugin/pairing/…` | 配对插件向外壳要的能力（见「配对」） |
 
 调模型直接用兼容接口（[compat.md](compat.md)）：文字 `/v1/chat/completions`；实时语音 `/v1/realtime`（含转写会话 `?intent=transcription`）、`/v1/realtime/translations`；整段转写 `/v1/audio/transcriptions`（上传 WAV）；合成语音 `/v1/audio/speech`；生图 `/v1/images/generations`。模型名用 `GET /v1/models` 列：列出全部模型，带 `description`（这个模型能做什么的中文说明）、`modes`、`input_kinds` / `output_kinds` 和 `live_translate` / `transcribe` 等能力，按需求挑。对话接口里的图片输入还不支持，会明确报错。
 
@@ -33,7 +33,7 @@
 
 - `caption` 就是 [captionfeed v1](captionfeed.md) 的快照加一个 `type`。`t` 是外壳启动以来的毫秒数。同一 `stream` + `id` + `role` 后一条覆盖前一条。
 - `display` 是所有显示出口共用的样式（悬浮窗、本机字幕页画的都是它），`hidden` 是外壳当前不显示的路（悬浮字幕没勾「我说的也显示」时是 `speak`）。要画字幕的插件照它过滤；只转发文字的插件（VRChat）可以不管。
-- 外壳自己的路：`listen` = 「听懂别人」，`speak` = 「让别人听懂我」，`pairing` = 熟人对本机说的话（带 `speaker`）。
+- 外壳自己的路：`listen` = 程序声音那条流水线，`speak` = 麦克风那条，`pairing` = 配对节点对本机说的话（带 `speaker`）。
 - 跟不上（缓冲满）会被断开（关闭码 1013），重连即可。
 
 ### 字幕：推送
@@ -51,7 +51,7 @@ curl -s localhost:8080/v1/plugin/captions -H "Authorization: Bearer $VOX_TOKEN" 
 
 ### 声音输入
 
-插件连上 `/v1/plugin/input?name=游戏语音` 后，「听懂别人」的程序下拉框和「让别人听懂我」的麦克风下拉框里多出「插件：游戏语音」。选了它的流水线开始时外壳发：
+插件连上 `/v1/plugin/input?name=游戏语音` 后，`listen` 流水线的程序下拉框和 `speak` 流水线的麦克风下拉框里多出「插件：游戏语音」。选了它的流水线开始时外壳发：
 
 ```json
 {"type":"start","codec":"pcm16","rate":16000,"channels":1}
@@ -85,7 +85,7 @@ curl -s localhost:8080/v1/plugin/captions -H "Authorization: Bearer $VOX_TOKEN" 
 
 ### 自带设置页
 
-表单渲染不了的界面（配对码、熟人列表这类）由插件自己做：清单里写 `"page": "/"`（以 `/` 开头的路径），外壳启动插件时多给两个环境变量：
+表单渲染不了的界面（配对码、配对列表这类）由插件自己做：清单里写 `"page": "/"`（以 `/` 开头的路径），外壳启动插件时多给两个环境变量：
 
 - `VOX_PLUGIN_PAGE_ADDR`：外壳挑好的本机空闲地址（`127.0.0.1:端口`），插件在这里提供页面；
 - `VOX_PLUGIN_PAGE_KEY`：这次启动的 key。
@@ -94,7 +94,7 @@ curl -s localhost:8080/v1/plugin/captions -H "Authorization: Bearer $VOX_TOKEN" 
 
 安装：设置页「插件」里填文件夹的完整路径，或一个 `.zip` / `.tar.gz` 的地址（清单在压缩包根上，或在唯一的顶层文件夹里）。装进 `$XDG_DATA_HOME/vox/plugins/<id>/`（缺省 `~/.local/share/vox/plugins/`），同 id 的会被替换。随 App 附带的插件在 App 可执行文件旁边的 `plugins/` 里（`plugins/build.sh <目录>` 编），同 id 时用户装的优先。
 
-最小的独立插件（Go，订阅「让别人听懂我」的定稿译文打印出来）：
+最小的独立插件（Go，订阅 `speak` 流水线的定稿译文打印出来）：
 
 ```go
 u := os.Getenv("VOX_URL") + "/v1/plugin/captions?name=打印&stream=speak&token=" + url.QueryEscape(os.Getenv("VOX_TOKEN"))
@@ -110,22 +110,22 @@ for err == nil {
 
 完整的例子（重连、设置、退出时收尾）见 `plugins/vrchat/main.go`；带自带设置页的例子见 `plugins/pairing`。
 
-## 熟人配对（0.1 experimental）
+## 配对（0.1 experimental）
 
-熟人配对插件（`plugins/pairing`）向外壳要的能力。机器身份、凭证、连接、短期令牌都在外壳里（`app/pairing`，见 [auth.md](auth.md#桌面-app熟人配对)），这些端点只收发配对码、名单和开关，不给出任何凭证或密钥。成功都回最新状态（同 `GET`），失败回 400 和给人看的原因；不认识的字段报 400。
+配对插件（`plugins/pairing`）向外壳要的能力。机器身份、凭证、连接、短期令牌都在外壳里（`app/pairing`，见 [auth.md](auth.md#桌面-app配对)），这些端点只收发配对码、名单和开关，不给出任何凭证或密钥。成功都回最新状态（同 `GET`），失败回 400 和给人看的原因；不认识的字段报 400。
 
 | 路由 | 做什么 |
 |---|---|
-| `GET /v1/plugin/pairing` | 状态：本机配对码、节点入口开没开、写进配对码的地址、熟人列表（每人的允许开关、正在对本机说话的连接数、本机是不是正在对 TA 说话和走法） |
+| `GET /v1/plugin/pairing` | 状态：本机配对码、节点入口开没开、写进配对码的地址、配对列表（每个节点的允许开关、正在对本机说话的连接数、本机是不是正在对 TA 说话和走法） |
 | `GET /v1/plugin/pairing/hold`（WebSocket） | 连着期间节点入口开着。插件在跑时一直连着，插件停了、崩了，连接一断入口就关、进来的连接断开 |
 | `PUT /v1/plugin/pairing/config` | `{"port":8787,"public":"主机:端口","rendezvous":"wss://…/v1/node/signal","rendezvous_token":"…"}`：端口、公网地址、牵线节点和它的凭证（凭证只写；空 = 不改，`rendezvous` 置空时一起清掉） |
-| `POST /v1/plugin/pairing/friends` | `{"code":"vox-pair1:…","name":"可选"}`：按对方配对码加熟人；已经在名单里就更新地址和凭证 |
+| `POST /v1/plugin/pairing/friends` | `{"code":"vox-pair1:…","name":"可选"}`：按对方配对码加入配对名单；已经在名单里就更新地址和凭证 |
 | `PATCH /v1/plugin/pairing/friends/{id}` | `{"name":…,"allow_token":…,"allow_own":…}`：改名字和两个允许开关（用 TA 的令牌替 TA 调 / 用我的额度替 TA 调） |
 | `DELETE /v1/plugin/pairing/friends/{id}` | 移出名单，立即断开 |
 | `POST /v1/plugin/pairing/friends/{id}/talk` | 开始对 TA 说话 |
 | `DELETE /v1/plugin/pairing/friends/{id}/talk` | 停止对 TA 说话 |
 
-「对某人说话」是「让别人听懂我」这条流水线的一个输出：流水线在跑就多加这一路；没在跑就只为熟人开它（麦克风、模型、源语种用存的设置，不开虚拟麦克风和本机字幕）。流水线还开着本机要模型结果的输出（虚拟麦克风、本机字幕）时，熟人这几路只能走「自己调」，把本机会话的字幕原样转过去（同一句话不调两次模型），字幕是这条流水线的目标语种；只给熟人用时每一路按延迟自动选，译成对方要的语种。熟人对本机说的话进字幕总线的 `pairing` 这一路（外壳自己的路，插件只能订阅），`speaker` 是熟人的名字，句子 `id` 前面加了对方身份的前 8 位。
+「对某人说话」是 `speak` 流水线的一个输出：流水线在跑就多加这一路；没在跑就只为配对节点开它（麦克风、模型、源语种用存的设置，不开虚拟麦克风和本机字幕）。流水线还开着本机要模型结果的输出（虚拟麦克风、本机字幕）时，配对节点这几路只能走「自己调」，把本机会话的字幕原样转过去（同一句话不调两次模型），字幕是这条流水线的目标语种；只给配对节点用时每一路按延迟自动选，译成对方要的语种。配对节点对本机说的话进字幕总线的 `pairing` 这一路（外壳自己的路，插件只能订阅），`speaker` 是对方的名字，句子 `id` 前面加了对方身份的前 8 位。
 
 ## 寄生插件
 

@@ -1,4 +1,4 @@
-// Package openai 对接 OpenAI。不依赖 openai-go，只用 net/http 和 WebSocket（理由见 ROADMAP P2 第 8 项）。
+// Package openai 对接 OpenAI。不依赖 openai-go，只用 net/http 和 WebSocket。
 //
 // **仅对照官方文档 / SDK，未真测**：我们没有 OpenAI 密钥。协议对照 openai-python 3.65.0（录下的握手和消息在
 // testdata/sdk_*.json，录制脚本 drivers/testdata/sdk_capture.py）和 developers.openai.com 的 API 参考里的事件样例。

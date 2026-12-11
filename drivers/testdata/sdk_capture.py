@@ -1,6 +1,6 @@
 """把官方 SDK 指向本地假服务器，录下它真正发出的握手和消息，给 Go 测试做对照。不需要任何厂商密钥。
 
-我们没有 OpenAI / Google 的密钥，driver 没法真调用验证（见 docs/ROADMAP.md「没有密钥的厂商怎么验证」）。
+我们没有 OpenAI / Google 的密钥，driver 没法真调用验证。
 这里录下的是厂商自己发布的 SDK 的行为：URL、查询参数、鉴权头、每条客户端消息的 JSON。
 drivers/openai 和 drivers/gemini 的测试让我们的 driver 连同样的假服务器，逐项和这些录音比对。
 

@@ -4,7 +4,7 @@ package dashscope
 //
 //	SDK = dashscope-sdk-python v2.1.5（commit 6ecd574）
 //
-// 唯一一次真调用是阿里云欠费账号回的 Arrearage，见 ROADMAP「已知问题」与提交说明，不在单测里。
+// 唯一一次真调用是阿里云欠费账号回的 Arrearage（见提交说明），不在单测里。
 
 import (
 	"context"

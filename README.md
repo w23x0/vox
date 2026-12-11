@@ -1,65 +1,65 @@
 # Vox
 
-用 Go 编写的**模型调用底座**和**网络底座**，加各系统的本机客户端：统一对接各家模型，能做什么由接的模型决定，并负责用户节点、中继和模型服务商之间的连接。同一颗内核既可以作为库进程内嵌入桌面客户端，也可以直接部署为多租户中继服务。
+用 Go 编写的**模型调用底座**和**网络底座**：统一对接各家模型，能做什么由接的模型决定；节点和节点之间、节点和模型服务商之间的信息流（文字、声音、图片……）也由它负责。同一颗内核既可以作为库嵌进用户电脑上的客户端，也可以部署在服务器上（多租户）。
 
-> **当前处于早期开发阶段**：核心引擎、兼容与流式网关、插件体系及 Linux 桌面原型已落地，细节与验证现状见下方说明。
+> **早期开发阶段**：内核、兼容与流式网关、插件接口和 Linux 桌面原型已经有了，验证到什么程度见下方「当前状态」。
 
 ---
 
 ## 架构概览
 
-Vox 按「**内核 → 客户端外壳 → 插件**」三层划分：
-
-- **Core（内核）**：负责模型会话、帧流转、多租户、协议网关与节点互通。不接触具体硬件，跨平台，进程内调用与网络接口保持一致。
-- **客户端外壳（Shell）**：负责具体操作系统的音频采集、虚拟麦克风、悬浮字幕、系统托盘、全局热键与钥匙串。**外壳对接系统**；目前有 Linux 桌面原型（`app/`，Wails v3 + React 19 + shadcn/ui）。
-- **插件（Plugins）**：**插件对接第三方软件与扩展能力**，和外壳之间通过本机接口交换信息流。同时支持由外壳托管启停的独立插件，以及寄生在第三方软件里的插件（如 OBS 浏览器源、社区客户端插件）。
+- **内核（Core）**：模型会话、帧、多租户、网关、节点之间的连接。不碰硬件，进程内调用和网络接口一致。
+- **客户端外壳**：对接操作系统——音频采集、虚拟麦克风、悬浮字幕、托盘、全局热键、密钥存放。目前只有 Linux 桌面原型（`app/`，Wails v3 + React 19 + shadcn/ui）。
+- **插件**：对接第三方软件，和外壳之间经本机接口交换信息流。既支持外壳托管启停的独立插件，也支持寄生在别的软件里的插件。
 
 ---
 
-## 核心能力
+## 功能
 
-### 实时语音翻译桌面端（Linux 原型）
+### Linux 桌面外壳（原型）
 
-- **两条独立流水线**
-  - **听懂别人**：按程序抓音（浏览器、游戏、聊天软件等），译音播到耳机 / 默认输出设备，字幕同步显示在主窗口与悬浮字幕中。
-  - **让别人听懂我**：采集麦克风声音，将译音输出到「Vox 虚拟麦克风」（在 Discord 等任意软件中选作输入设备即可，对方无需安装 Vox），并支持输出到字幕或熟人配对。
-  - 每条流水线的**字幕**与**译音**均可独立开关；只开字幕时，支持仅出文本的模型不会额外请求语音输出。
-- **渠道 → 模型两层配置**：支持同协议配置多个渠道、自定义反代或本地服务地址、手填模型名；API Key 存入系统钥匙串（Secret Service：KWallet / GNOME Keyring）。
-- **悬浮字幕与本地字幕页**：桌面悬浮窗基于 `gtk-layer-shell`（置顶、鼠标点穿、不抢焦点），样式在「设置 → 悬浮字幕」中实时调整；本机同时提供 `/captions` 字幕页供 OBS 浏览器源等外部承载方使用，两者共用同一套前端字幕引擎。
-- **后台常驻**：关闭主窗口仅隐藏到系统托盘，悬浮字幕、全局热键与本机接口继续运行；设置保存在 `~/.config/vox/app-settings.json`。
+- **流水线**：一个输入（程序声音 / 麦克风）+ 一个模型 + 若干输出（悬浮字幕 / 耳机 / 虚拟麦克风）。现在存好了两条：`listen`（按程序抓音 → 字幕、耳机）和 `speak`（麦克风 → 虚拟麦克风、字幕；在任何能选麦克风的软件里选「Vox 虚拟麦克风」即可，对方不用装 Vox）。每个输出可单独开关；只开字幕时，能只出文字的模型不额外生成语音。
+- **渠道 → 模型**：同一协议可配多个渠道、自定义反代或本地地址、手填模型名；密钥目前存在系统钥匙串（Secret Service）。
+- **悬浮字幕与本机字幕页**：悬浮窗基于 `gtk-layer-shell`（置顶、点穿、不抢焦点）；本机 `/captions` 字幕页给 OBS 浏览器源等使用。两者共用 `app/frontend/src/caption` 的显示引擎，样式数据在 `app/captionstyle`。
+- **后台常驻**：关主窗口只隐藏到托盘，悬浮字幕、全局热键、本机接口照常运行；设置存在 `~/.config/vox/app-settings.json`。
 
-### 插件体系
+### 插件
 
-随桌面 App 附带两个独立插件（默认不启用，可在「设置 → 插件」中开启）：
+随 App 附带两个独立插件，默认不启用（「设置 → 插件」里打开）：
 
-- **`vrchat`**：将「让别人听懂我」的译文发送到 VRChat 聊天框。
-- **`pairing`（熟人配对）**：两台 Vox 互贴配对码后互通，一方说话、另一方看字。会话开始时按实测延迟选择由哪一端调用模型；支持说话人签发短期令牌（谁说话谁出钱）或经对方允许使用对方额度代调。
+- **`vrchat`**：把 `speak` 流水线的译文发到 VRChat 聊天框。
+- **`pairing`**：两台 Vox 节点互贴配对码后直接互通，一方说话、另一方看字。会话开始时按实测延迟决定由哪一端调模型；用说话方签的短期令牌付费，或经对方允许用对方的额度。
 
-外壳也支持从本地目录或 `.zip` / `.tar.gz` 地址安装其他独立插件，并支持在设置页内嵌插件自带的设置界面。插件开发文档见 [docs/dev/plugins.md](docs/dev/plugins.md)。
+外壳也能从本地目录或 `.zip` / `.tar.gz` 地址安装其他独立插件，并在设置页里内嵌插件自带的设置界面。见 [docs/dev/plugins.md](docs/dev/plugins.md)。
 
-### 模型调用内核与兼容网关
+### 内核与网关
 
-- **稳定兼容接口**：支持 OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，以及字幕快照格式 `captionfeed v1`。新加的 OpenAI 格式 `/v1/audio/transcriptions`（整段转写，WAV）、`/v1/audio/speech`（合成语音）、`/v1/images/generations`（生图）只用 echo 验过，是否纳入稳定承诺待定。`/v1/models` 带每个模型的中文说明。现有 SDK 修改 `base_url` 即可接入。
-- **自有流式网关（`0.1 experimental`）**：提供 HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，支持旁听已有会话）与 WebRTC（边界上完成 Opus ⇄ PCM16 转码与纯 Go 流式重采样）。
-- **多租户与节点网络**：支持通过配置文件划分多租户与会话上限（`X-Vox-Tenant`），内置 Ed25519 机器身份、能力凭证、撤销名单与节点协议（`talk` / 信令牵线），便于自建中继节点以减少跨地域绕路延迟。
+- **兼容接口**：OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`、`/v1/audio/transcriptions`、`/v1/audio/speech`、`/v1/images/generations`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，现有 SDK 改 `base_url` 即可接入；字幕快照格式 `captionfeed v1`。
+- **自家流式网关（`0.1 experimental`）**：HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，可旁听已有会话）、WebRTC（Opus ⇄ PCM16、纯 Go 流式重采样）。
+- **多租户与节点**：配置文件划分租户与会话上限（`X-Vox-Tenant`）；Ed25519 机器身份、能力凭证、撤销名单、节点协议（`talk` / 信令牵线）。
 
 ---
 
-## 当前状态与支持范围
+## 当前状态
 
-项目坚持诚实区分「真测过」与「仅编译 / 单测 / 对照文档验证」：
+「真测过」= 用真密钥调过真上游；其余只有编译、vet、单测、本机回环，或对照厂商官方 SDK 发出的字节和文档样例。
 
-| 类别 | 项目 | 当前状态 |
-|---|---|---|
-| **模型驱动** | 阿里云百炼（`dashscope`） | OpenAI 兼容文本与 `livetranslate` 实时翻译**已真测**；仅出文本模式与语音识别（ASR）仅对照文档，未真测 |
-| **模型驱动** | OpenAI（`openai`） | Chat / Realtime / Realtime Translation **仅对照官方文档与 SDK**，未真测 |
-| **模型驱动** | Gemini Live（`gemini`） | 实时对话与翻译**仅对照官方文档与 SDK**，未真测 |
-| **模型驱动** | 回环驱动（`echo`） | 内置调试驱动，无需任何密钥即可验证完整链路 |
-| **运行平台** | 内核（`cmd/vox`） | 纯 Go 跨平台；WebRTC 音频依赖 `libopus`（可用 `CGO_ENABLED=0` 或 `-tags noopus` 构建，此时仅保留 DataChannel） |
-| **运行平台** | Linux 桌面外壳（`app/`） | **原型阶段**。依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio；悬浮字幕仅支持带 `wlr-layer-shell` 的 Wayland 桌面（KDE Plasma / Sway / Hyprland / labwc 等，不支持 GNOME / X11）。编译、vet、单测与本机回环已通过；近期界面改动、插件页、本机字幕页、VRChat 与跨机熟人配对尚未在真桌面与真实网络下逐一实测 |
-| **运行平台** | Windows / macOS / 移动端 | 尚未开工 |
+| 项目 | 状态 |
+|---|---|
+| 阿里云（`dashscope`） | **真测过**：OpenAI 兼容文本、`qwen3.8-livetranslate` 实时翻译、`qwen-audio-3.1-asr-flash` 整段识别（手动提交；分说话人只用单人音频试过）。其余识别模型、只出文字的翻译模式、短期令牌仅对照文档。账号只用免费额度（2026-12-11）：`qwen3.5-livetranslate` 额度已用完，`qwen3-asr-flash`（含 `-realtime`）报 `Arrearage` |
+| OpenAI（`openai`）/ Gemini（`gemini`） | 实时对话、实时翻译、识别、短期令牌**都仅对照文档 / SDK，未真测** |
+| `echo` | 内置调试驱动，不需要密钥 |
+| 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条。三家 driver 都还没有合成语音、生图模型，`/v1/audio/speech`、`/v1/images/generations` 只对 echo 有用 |
+| 自定义渠道地址 | 只用本地假服务和单测验过 |
+| Linux 桌面外壳 | 原型。依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio；悬浮字幕只支持带 `wlr-layer-shell` 的 Wayland（KDE Plasma / Sway / Hyprland / labwc 等，不支持 GNOME / X11）。只有编译、vet、单测和本机回环，近期界面、插件页、本机字幕页没在真桌面上看过；VRChat 插件没对真 VRChat 发过 |
+| `pairing` 插件 | 只用 echo 和本机回环（两套内核、真插件进程）验过：没跨真机、没调真模型、没测 NAT 和牵线打洞；延迟数据只在内存里 |
+| Windows / macOS / 移动端 | 没开工 |
 
-更多边界、已知限制与待讨论项见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+### 已知限制
+
+- 兼容接口不支持图片输入、工具调用（`tools`）、`/v1/messages/count_tokens`；`/v1/realtime` 对不发 `turn_end` 的 driver 靠 1 秒静默兜底。
+- 没有独立显卡时悬浮窗要关掉 WebKit 硬件加速（自动检测 `/dev/dri/renderD*`，可用 `VOX_OVERLAY_GPU=never` 强制）。
+- 阿里云约 60 秒没识别到说话会被服务端断开，靠自动重连兜底。
 
 ---
 
@@ -129,14 +129,14 @@ wails3 build     # 生成 TS 绑定 → 构建前端 → 编译附带插件到 b
 cd app && go build -o bin/ ./cmd/voxpipe
 set -a; . ../.env; set +a
 ./bin/voxpipe -list                   # 列出正在出声的程序与麦克风
-./bin/voxpipe -listen firefox -to zh  # 听进来
-./bin/voxpipe -speak -to en           # 说出去（默认麦克风 → 虚拟麦克风）
+./bin/voxpipe -listen firefox -to zh  # 程序声音 → 字幕 / 耳机
+./bin/voxpipe -speak -to en           # 默认麦克风 → 虚拟麦克风
 ```
 
 桌面 App 也支持调试参数，例如：
 
 ```sh
-./run.sh -listen <程序ID> -out <输出设备>   # 启动后自动开始「听进来」
+./run.sh -listen <程序ID> -out <输出设备>   # 启动后自动开始 listen 流水线
 ./run.sh -overlay -caption-style style.json # 本次强制开启悬浮字幕并加载临时样式 JSON
 ./run.sh -replay captions.jsonl             # 回放录制的字幕快照，无需音频设备与模型
 ```
@@ -160,16 +160,16 @@ gateway/            网关公共层（线上格式、协议版本、鉴权与租
   ├─ wsgw/          WebSocket 流式与旁听
   ├─ rtcgw/         WebRTC（Pion v4）信令、Opus ⇄ PCM16 与重采样
   ├─ nodegw/        节点入口、放行名单与信令牵线
-  ├─ peergw/        熟人 talk 两端（本机调 / 对方调 / Relay）
+  ├─ peergw/        节点之间 talk 的两端（本机调 / 对方调 / Relay）
   └─ entry/         本机入口组装（令牌与 Origin 校验），cmd/vox 与桌面 App 共用
 media/              音频处理：libopus 封装（cgo，可选）、纯 Go Kaiser 窗 sinc 重采样
 cmd/                命令行入口：vox（内核服务）、voxprobe（冒烟探针）
 
 app/                Linux 桌面外壳（独立 Go 模块，进程内嵌入 Core；Wails v3 + React）
   ├─ audio/         纯 Go Pulse 协议客户端（按程序抓音、播放、虚拟麦克风）
-  ├─ channel/       渠道 → 模型配置与钥匙串密钥管理
-  ├─ pipeline/      翻译流水线与断线重连
-  ├─ pairing/       熟人配对 Core（配对码、名单、节点入口与 talk）
+  ├─ channel/       渠道 → 模型配置与密钥管理
+  ├─ pipeline/      流水线与断线重连
+  ├─ pairing/       配对的内核部分（配对码、名单、节点入口与 talk）
   ├─ captionbus/    外壳唯一字幕总线
   ├─ captionfeed/   字幕快照格式 v1（jsonl 录制与回放）
   ├─ captionstyle/  通用字幕样式数据（JSON）
@@ -180,19 +180,17 @@ app/                Linux 桌面外壳（独立 Go 模块，进程内嵌入 Core
 
 plugins/            随 App 附带的独立插件（plugins/build.sh 编译至 App 旁的 plugins/）
   ├─ vrchat/        VRChat 聊天框转发插件
-  └─ pairing/       熟人配对插件（含自带设置页）
+  └─ pairing/       配对插件（含自带设置页）
 ```
 
 ---
 
-## 文档导航
+## 文档
 
-- [路线图与已定边界](docs/ROADMAP.md) — 项目定位、架构约束、真实现状与待讨论清单
-- [使用场景与延迟分析](docs/SCENARIOS.md) — 本机与跨机用法、网络绕路与延迟分布
-- [开发者文档](docs/dev/README.md) — 接口稳定性承诺与快速上手
+- [开发者文档](docs/dev/README.md)：接口说明与快速上手
   - [兼容接口（OpenAI / Anthropic）](docs/dev/compat.md)
-  - [鉴权与令牌机制](docs/dev/auth.md)
-  - [插件开发指南](docs/dev/plugins.md)
+  - [鉴权与令牌](docs/dev/auth.md)
+  - [插件](docs/dev/plugins.md)
   - [字幕快照格式（captionfeed v1）](docs/dev/captionfeed.md)
-  - [自有网关协议](docs/dev/protocol.md)
-  - [编写模型 Driver](docs/dev/drivers.md)
+  - [自家网关协议](docs/dev/protocol.md)
+  - [编写模型 driver](docs/dev/drivers.md)

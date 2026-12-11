@@ -1,6 +1,6 @@
 package openai
 
-// 没有 OpenAI 密钥，这里的测试是对照验证（ROADMAP「没有密钥的厂商怎么验证」）：
+// 没有 OpenAI 密钥，这里的测试是对照验证（协议对照厂商官方 SDK 发出的字节和官方文档样例）：
 //
 //   - *MatchesSDK：driver 连假服务器，发出的握手和消息逐项和 openai-python 3.65.0 的录音
 //     （testdata/sdk_*.json，drivers/testdata/sdk_capture.py 录制）比；

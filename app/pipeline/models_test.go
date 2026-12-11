@@ -42,7 +42,7 @@ func TestModelsAndPick(t *testing.T) {
 		}
 	}
 	// 文本模型 qwen-flash、识别模型 qwen-audio-3.1-asr-flash 打得开，但不是实时翻译，不列
-	// （流水线怎么用识别模型还没定，见 ROADMAP 待讨论）。
+	// （流水线还不用识别模型）。
 	if strings.Join(names, ",") != live38+","+live35 {
 		t.Fatalf("可用模型不对：%v", names)
 	}

@@ -4,7 +4,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 
 ## 现有 driver 的状态
 
-「真测过」= 用真密钥调过真上游；「仅对照文档」= 没有密钥，协议对照厂商官方 SDK 发出的字节和官方文档样例（见 ROADMAP「没有密钥的厂商怎么验证」）。
+「真测过」= 用真密钥调过真上游；「仅对照文档」= 没有密钥，协议对照厂商官方 SDK 发出的字节和官方文档样例。
 
 | driver | 协议（按模型名分流） | 形态 | 状态 |
 |---|---|---|---|
@@ -24,7 +24,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`，只用于官方地址；自定义地址要密钥须显式写）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model`（不能只出文字，`modality: text` 报错） |
 | `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality`（翻译模型只收 `audio`）；转写模型只收 `source_language`（BCP-47）、`vocabulary`、`diarize`（只有整段的 `gemini-transcribe-1`） |
 
-短期令牌（`contract.TokenIssuer` / `TokenOpener`，给熟人之间「对方调」用，见 [auth.md](auth.md#熟人互相说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
+短期令牌（`contract.TokenIssuer` / `TokenOpener`，给配对节点之间「对方调」用，见 [auth.md](auth.md#节点之间说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
 
 实时翻译能力（`Spec.LiveTranslate`，见 `contract/ability.go`）：统一参数 `target_language`、`source_language`、`modality`。`TextOnly` 表示能只出字幕（`modality: text`，不生成译音、不按语音输出计费），只出字幕时的目标语种表在 `TextTargets`。目前只有 `dashscope` 的 livetranslate 声明（只出文本时多 31 种目标语种，**仅对照文档，未真测**）；`openai` 翻译和 `gemini` 翻译模型文档里没有只出文字的用法，收到 `modality: text` 报 `ErrBadInput`。
 
@@ -41,7 +41,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 各家模型差异很大，按能力分类说不清，所以**每个模型能做什么逐个写一段中文说明**：输入输出、调用方式（Unary / 流式 / Duplex）、语种、值得一提的功能和限制、有没有真测过。给 App 用户（设置页「模型」里每个模型下面那行字）和插件作者（`/v1/models` 的 `description`）看，程序挑模型、校验参数仍看结构化字段。
 
 - **只写一处**：写在 driver 的已知模型表（`Channel().Models` 的 `KnownModel.Description`，各 driver 的 `knownModels`）里；`Spec()` 用 `contract.DescribeKnown(knownModels, 模型名)` 取同一句填进 `Spec.Description`。表里没有的模型（自定义地址上手填的名字）留空。
-- **内置模型表**挑同产品级别最新的模型（ROADMAP「模型表」），每个都要有说明；`gateway/compatgw` 的 `TestKnownModelDescriptions` 检查每个已知模型都有说明、打开后 `Spec.Description` 一致。
+- **内置模型表**挑同产品级别最新的模型，每个都要有说明；`gateway/compatgw` 的 `TestKnownModelDescriptions` 检查每个已知模型都有说明、打开后 `Spec.Description` 一致。
 - `Spec.Input` / `Spec.Output` 声明收、出哪几类帧（`text` / `audio` / `image`），新写的 `Spec()` 都要填：合成语音、生图模型没有能力结构体，网关和插件靠它认。
 
 ## 合成语音与生成图片的约定

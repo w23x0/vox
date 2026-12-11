@@ -88,7 +88,7 @@ type Caveats struct {
 	Kinds []contract.Kind
 	// NotBefore：生效时间；零值表示立即生效。
 	NotBefore time.Time
-	// NotAfter：过期时间。签发根凭证时必填（ROADMAP：凭证带有效期）；往下分时零值表示沿用上一层。
+	// NotAfter：过期时间。签发根凭证时必填（凭证都带有效期）；往下分时零值表示沿用上一层。
 	NotAfter time.Time
 	// Holder：绑定持有者机器的公钥。绑定后，出示凭证还要用这台机器的身份签一个挑战
 	// （HolderProof），凭证泄露了别人也用不了。零值表示沿用上一层（没绑过就是不绑）。

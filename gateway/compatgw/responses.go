@@ -16,7 +16,7 @@ import (
 // 只是提示、不影响输出的字段忽略：user、safety_identifier、prompt_cache_key、service_tier、
 // parallel_tool_calls、stream_options。其余一律 400。
 //
-// 多轮：Vox 不存响应（见 ROADMAP「多轮对话建模」），所以响应里 store 一律是 false。
+// 多轮：Vox 不存响应，所以响应里 store 一律是 false。
 // previous_response_id 照规则映射成 Call.Thread；第一版内核不产生句柄，它总是「找不到」，
 // 回 409 并提示客户端把完整历史放进 input 重发。
 

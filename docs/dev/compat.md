@@ -14,7 +14,7 @@
 | `POST /v1/audio/speech` | OpenAI 合成语音（回 wav / pcm） | `audio.go` |
 | `POST /v1/images/generations` | OpenAI 生图（回 `b64_json`） | `images.go` |
 
-`/v1/audio/*`、`/v1/images/generations` 是 2026-12-11 新加的，照 openai-python 3.66 的类型写、用官方 SDK 打 echo 验过；算不算进「承诺稳定」还要用户确认（见 ROADMAP 待讨论）。
+`/v1/audio/*`、`/v1/images/generations` 是 2026-12-11 新加的，照 openai-python 3.66 的类型写、用官方 SDK 打 echo 验过；算不算进「承诺稳定」还要用户确认。
 
 共同规则：
 

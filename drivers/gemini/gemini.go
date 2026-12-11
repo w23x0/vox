@@ -1,5 +1,5 @@
 // Package gemini 对接 Google Gemini Live API（BidiGenerateContent WebSocket）。
-// 不依赖 google.golang.org/genai，只用 WebSocket（理由见 ROADMAP P2 第 8 项）。
+// 不依赖 google.golang.org/genai，只用 WebSocket。
 //
 // **仅对照官方文档 / SDK，未真测**：我们没有 Google 密钥。协议对照 google-genai（Python）3.7.0
 // （录下的握手和消息在 testdata/sdk_*.json，录制脚本 drivers/testdata/sdk_capture.py）和 ai.google.dev 的文档
