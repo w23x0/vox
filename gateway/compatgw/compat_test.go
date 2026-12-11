@@ -2,6 +2,7 @@ package compatgw
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -207,7 +208,7 @@ func TestHTTP(t *testing.T) {
 		t.Fatalf("chat bad key: %d %v", st, v)
 	}
 
-	// /v1/models：echo 只有基本字段；qwen 带目录信息；只支持 Duplex 的 livetranslate 不列。
+	// /v1/models（OpenAI 格式）列全部：echo 只有基本字段；qwen 带目录信息；livetranslate 带调用方式和翻译能力。
 	st, v = do("GET", "/v1/models", "", bearer...)
 	if st != 200 {
 		t.Fatalf("models: %d %v", st, v)
@@ -217,8 +218,11 @@ func TestHTTP(t *testing.T) {
 		mm := m.(map[string]any)
 		got[mm["id"].(string)] = mm
 	}
-	if _, ok := got["livetranslate"]; ok || len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("models listed: %v", got)
+	}
+	if lt := got["livetranslate"]; lt["live_translate"] == nil || fmt.Sprint(lt["modes"]) != "[duplex]" {
+		t.Fatalf("livetranslate should carry modes and live_translate: %v", lt)
 	}
 	if _, ok := got["echo"]["context_length"]; ok {
 		t.Fatalf("echo should only have basic fields: %v", got["echo"])
@@ -231,8 +235,11 @@ func TestHTTP(t *testing.T) {
 	if st, v = do("GET", "/v1/models/qwen", "", bearer...); st != 200 || v["id"] != "qwen" || v["object"] != "model" {
 		t.Fatalf("model qwen: %d %v", st, v)
 	}
-	if st, v = do("GET", "/v1/models/livetranslate", "", bearer...); st != 404 || errOf(v)["code"] != "model_not_found" {
+	if st, v = do("GET", "/v1/models/livetranslate", "", bearer...); st != 200 || v["id"] != "livetranslate" {
 		t.Fatalf("model livetranslate: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models/nope", "", bearer...); st != 404 || errOf(v)["code"] != "model_not_found" {
+		t.Fatalf("model nope: %d %v", st, v)
 	}
 
 	// Anthropic 格式：带 anthropic-version 头。
@@ -241,6 +248,9 @@ func TestHTTP(t *testing.T) {
 	data, _ := v["data"].([]any)
 	if st != 200 || len(data) != 2 || v["has_more"] != false || v["first_id"] != "echo" || v["last_id"] != "qwen" {
 		t.Fatalf("anthropic models: %d %v", st, v)
+	}
+	if st, v = do("GET", "/v1/models/livetranslate", "", anth...); st != 404 {
+		t.Fatalf("anthropic model livetranslate should be 404: %d %v", st, v)
 	}
 	e, qa := data[0].(map[string]any), data[1].(map[string]any)
 	if e["type"] != "model" || e["display_name"] != "echo" || e["created_at"] != "1970-01-01T00:00:00Z" || e["lifecycle"] != "active" ||

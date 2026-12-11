@@ -18,7 +18,7 @@
 | `GET /captions` | 本机字幕页（不要令牌，见下） |
 | `/v1/plugin/pairing/…` | 熟人配对插件向外壳要的能力（见「熟人配对」） |
 
-调模型（文字、声音）直接用兼容接口：`/v1/chat/completions`、`/v1/audio/transcriptions`、`/v1/realtime` 等（[compat.md](compat.md)），模型名用 `GET /v1/models` 列。图片输入兼容接口还不支持，会明确报错。
+调模型（文字、声音）直接用兼容接口：`/v1/chat/completions`、`/v1/realtime`（含转写会话 `?intent=transcription`）、`/v1/realtime/translations` 等（[compat.md](compat.md)），模型名用 `GET /v1/models` 列（列出全部模型，带 `modes` 和 `live_translate` / `transcribe` 等能力，按能力挑）。图片输入兼容接口还不支持，会明确报错。
 
 浏览器里的 WebSocket 设不了请求头，所以 `/v1/plugin/…` 也接受 `?token=`。
 

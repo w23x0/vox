@@ -32,8 +32,16 @@ import (
 //	pricing             标准价：币种 + 各计价项单价及单位 + 长上下文分档
 //
 // created 用目录里的发布日期，查不到为 0。OpenAI 客户端只读基本四项，多出的字段会被忽略。
-// 只列能做文本调用的 profile：声明了 Unary 或 ServerStream 的，以及没声明能力的（echo 这类，
-// 按约定能用就列出来，让客户端自己试）。只支持 Duplex 的（实时语音翻译）列出来只会让人选错。
+// OpenAI 格式列出全部 profile：Vox 是通用的模型调用底座，插件和外部工具靠这个列表按「能做什么」挑模型
+// （OpenAI 自己的 /v1/models 也列识别、实时等全部模型）。声明了能力的 profile 另带：
+//
+//	modes               能用的调用方式（unary / server_stream / duplex）
+//	live_translate      实时翻译能力（contract.LiveTranslate 原样），经 /v1/realtime/translations 或 /v1/realtime 用
+//	transcribe          语音识别能力（contract.Transcribe 原样），经 /v1/realtime?intent=transcription 用
+//	                    （unary = 手动提交一段识别一段，duplex = 服务端断句边说边出）
+//
+// Anthropic 格式只列能经 /v1/messages 做文本对话的：声明了 Unary 或 ServerStream、又不是语音模型（识别 / 翻译）的，
+// 以及没声明能力的（echo 这类，按约定能用就列出来，让客户端自己试）。
 
 type wireModel struct {
 	ID      string `json:"id"`
@@ -50,6 +58,10 @@ type wireModel struct {
 	OutputModalities []string     `json:"output_modalities,omitempty"`
 	Status           string       `json:"status,omitempty"`
 	Pricing          *wirePricing `json:"pricing,omitempty"`
+
+	Modes         []contract.Mode         `json:"modes,omitempty"`
+	LiveTranslate *contract.LiveTranslate `json:"live_translate,omitempty"`
+	Transcribe    *contract.Transcribe    `json:"transcribe,omitempty"`
 }
 
 type wirePricing struct {
@@ -74,8 +86,8 @@ type wireTier struct {
 // isAnthropic：Anthropic SDK 每个请求都带 anthropic-version，OpenAI 客户端不带。
 func isAnthropic(r *http.Request) bool { return r.Header.Get("anthropic-version") != "" }
 
-// listModels 返回能做文本调用的 profile（按名字排序），带目录信息的填上。
-func (s *server) listModels(r *http.Request) ([]wireModel, error) {
+// listModels 返回 profile（按名字排序），带目录信息的填上。chatOnly = 只要能经 /v1/messages 做文本对话的（Anthropic 格式）。
+func (s *server) listModels(r *http.Request, chatOnly bool) ([]wireModel, error) {
 	t, err := s.resolve(r)
 	if err != nil {
 		return nil, err
@@ -83,10 +95,13 @@ func (s *server) listModels(r *http.Request) ([]wireModel, error) {
 	cat := catalog.Default()
 	data := []wireModel{}
 	for _, p := range t.Profiles() {
-		if p.Spec != nil && !hasTextMode(p.Spec.Modes) {
+		if chatOnly && p.Spec != nil && !isChatModel(p.Spec) {
 			continue
 		}
 		m := wireModel{ID: p.Name, Object: "model", OwnedBy: "vox"}
+		if p.Spec != nil {
+			m.Modes, m.LiveTranslate, m.Transcribe = p.Spec.Modes, p.Spec.LiveTranslate, p.Spec.Transcribe
+		}
 		if p.Spec != nil && p.Spec.Upstream != "" {
 			m.Upstream = p.Spec.Upstream
 			if prov, id, ok := strings.Cut(p.Spec.Upstream, "/"); ok {
@@ -105,7 +120,7 @@ func (s *server) models(w http.ResponseWriter, r *http.Request) {
 		s.anthropicModels(w, r)
 		return
 	}
-	data, err := s.listModels(r)
+	data, err := s.listModels(r, false)
 	if err != nil {
 		failEngine(chatDialect, w, err)
 		return
@@ -122,7 +137,7 @@ func (s *server) model(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	data, err := s.listModels(r)
+	data, err := s.listModels(r, anth)
 	if err != nil {
 		if anth {
 			failEngine(messagesDialect, w, err)
@@ -257,7 +272,7 @@ func (s *server) anthropicModels(w http.ResponseWriter, r *http.Request) {
 		writeAnthropicError(w, http.StatusBadRequest, "", err.Error())
 		return
 	}
-	all, err := s.listModels(r)
+	all, err := s.listModels(r, true)
 	if err != nil {
 		failEngine(messagesDialect, w, err)
 		return
@@ -331,6 +346,11 @@ func wireRates(rates map[catalog.Meter]float64) map[string]wireRate {
 		out[string(m)] = wireRate{Price: v, Per: m.Unit()}
 	}
 	return out
+}
+
+// isChatModel：能做文本对话（Unary / ServerStream），且不是收语音的识别、翻译模型（它们的 Unary 收的是音频）。
+func isChatModel(sp *contract.Spec) bool {
+	return hasTextMode(sp.Modes) && sp.Transcribe == nil && sp.LiveTranslate == nil
 }
 
 func hasTextMode(modes []contract.Mode) bool {

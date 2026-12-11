@@ -11,22 +11,24 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 | `echo` | 回环，不连上游 | 全部 | 测试用，不需要密钥 |
 | `dashscope` | 其他模型名：OpenAI 兼容 chat/completions | Unary / 流式 | **真测过**（qwen-flash + 官方 openai SDK）。错误映射只真测到 `Arrearage`（欠费）；`finish_reason` = length / content_filter 仅对照 SDK |
 | | `*-livetranslate-*`：实时音视频翻译 WebSocket | Duplex | **真测过**（桌面 App M1）。`error` 事件处理、用量字段仅对照 SDK |
-| | 名字带 `asr` 或 `paraformer*`：语音识别，五种接口（兼容 chat、原生同步、run-task WebSocket、Realtime WebSocket、录音文件异步） | Unary；流式两种也能 Duplex | **仅对照文档 / SDK**（dashscope-sdk-python，2026-12 文档），见 `drivers/dashscope/asr.go` 文件头 |
+| | 名字带 `asr` 或 `paraformer*`：语音识别，五种接口（兼容 chat、原生同步、run-task WebSocket、Realtime WebSocket、录音文件异步） | Unary；流式两种也能 Duplex | **只真测过 `qwen-audio-3.1-asr-flash`**（原生同步接口，含语种提示、热词、分说话人，2026-12-11）；其余接口和模型仅对照文档 / SDK，见 `drivers/dashscope/asr.go` 文件头 |
 | `openai` | 其他：Chat Completions；`*realtime*`：GA `/v1/realtime`；`*translate*`：`/v1/realtime/translations` | Unary / 流式；Duplex | **仅对照文档**（openai-python 3.65） |
-| `gemini` | Live API（BidiGenerateContent）；`*translate*` 走翻译配置 | Duplex | **仅对照文档**（google-genai 3.7） |
+| `gemini` | Live API（BidiGenerateContent）；`*translate*` 走翻译配置；`*transcribe*live*` 实时转写；其余 `*transcribe*` 走 Interactions API 整段转写 | Duplex；整段转写 Unary | **仅对照文档**（google-genai 3.7；转写按 2026-12-11 的 ai.google.dev 文档） |
 
 每个 driver 包的文件头写了配置项、调用参数和「没把握」的地方，以那里为准。概要：
 
 | driver | profile 配置 | 调用参数（`params`） |
 |---|---|---|
 | `echo` | 全可选：`audio`（声明一路 PCM 格式，用来测重采样）、`upstream`（声明上游模型，测计费）、`usage`（每次调用上报的固定用量）、`delay_ms`（假装慢路，测选路）、`ready`（Duplex 先发一个 CtlReady，假装实时模型握手，测延迟探测）、`asr`（扮识别模型：只收音频，「文字」是音频时长，测转写入口） | `max_tokens`（Unary / 流式按字符截断） |
-| `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`、`modality`（`text` = 只出文本，不生成译音）；识别：`language`（`source_language` 同义）、`enable_itn` |
+| `dashscope` | `model`（缺省 `qwen-flash`）、`endpoint`、`api_key_env`（缺省 `DASHSCOPE_API_KEY`）、`asr_api`（识别模型名认不出接口时指定：openai / dashscope / ws / realtime / filetrans） | chat：原样合并进请求体；livetranslate：`target_language`、`source_language`、`voice`、`modality`（`text` = 只出文本，不生成译音）；识别：`source_language`（`language` 同义）、`vocabulary`、`diarize`、`enable_itn`（只给 qwen3-asr / filetrans） |
 | `openai` | `model`（必填）、`endpoint`、`api_key_env`（缺省 `OPENAI_API_KEY`，只用于官方地址；自定义地址要密钥须显式写）、`api`（强制 chat / realtime / translation）、`transcription_model` | chat：原样合并；realtime：`voice`、`source_language`、`transcription_model`、`modality`、`instructions`；translation：`target_language`、`transcription_model`（不能只出文字，`modality: text` 报错） |
-| `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality`（翻译模型只收 `audio`） |
+| `gemini` | `model`（必填）、`endpoint`、`api_version`、`api_key_env`（缺省 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）、`translate` | `target_language`、`echo_target_language`、`source_language`、`voice`、`instructions`、`modality`（翻译模型只收 `audio`）；转写模型只收 `source_language`（BCP-47）、`vocabulary`、`diarize`（只有整段的 `gemini-transcribe-1`） |
 
 短期令牌（`contract.TokenIssuer` / `TokenOpener`，给熟人之间「对方调」用，见 [auth.md](auth.md#熟人互相说话talk)）：`openai`（Realtime / 实时翻译的 client secret）、`gemini`（Live 的 ephemeral token）、`dashscope`（只给 livetranslate 签临时 API Key，实时接口收不收文档没写）支持，**都仅对照文档 / SDK，未真测**；`echo` 签假令牌供回环测试。凭令牌打开时只认令牌配置，不读任何本机密钥。
 
 实时翻译能力（`Spec.LiveTranslate`，见 `contract/ability.go`）：统一参数 `target_language`、`source_language`、`modality`。`TextOnly` 表示能只出字幕（`modality: text`，不生成译音、不按语音输出计费），只出字幕时的目标语种表在 `TextTargets`。目前只有 `dashscope` 的 livetranslate 声明（只出文本时多 31 种目标语种，**仅对照文档，未真测**）；`openai` 翻译和 `gemini` 翻译模型文档里没有只出文字的用法，收到 `modality: text` 报 `ErrBadInput`。
+
+语音识别能力（`Spec.Transcribe`，见 `contract/ability.go`）：统一参数 `source_language`、`vocabulary`（自定义词，最多 `Vocabulary` 个）、`diarize`（模型自己分说话人，结果每段另发一条带 `Caption.Speaker` 的定稿原文字幕）。声明的有：`dashscope` 的识别模型（`qwen-audio-3.1-asr-flash` 语种表 + 热词 2000 + 分说话人，真测过；`qwen-audio-3.x` 流式 / 3.0 照文档写语种表和热词；其余只声明「语种当提示、不给就自动」）、`gemini` 的 `gemini-transcribe-live-1`（Duplex，词表 1000）和 `gemini-transcribe-1`（Unary，词表 1000 + 分说话人，**都仅对照文档，未真测**）、`echo` 的 `asr` 模式。
 
 密钥只按环境变量名引用，配置文件里不写明文（`api_key` 字段只给进程内嵌入用，桌面 App 从系统钥匙串取出后传进来）。
 

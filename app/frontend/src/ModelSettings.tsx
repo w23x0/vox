@@ -90,7 +90,9 @@ function abilities(spec?: Spec | null): string[] {
   const out: string[] = [];
   const modes = spec.modes ?? [];
   if (spec.live_translate) out.push("实时翻译");
-  if (modes.includes("unary") || modes.includes("stream")) out.push("文本（本机接口可调）");
+  // 识别模型只在本机接口（/v1/realtime?intent=transcription）给插件用，流水线不选它们
+  if (spec.transcribe) out.push(modes.includes("duplex") ? "实时语音识别（本机接口可调）" : "语音识别（本机接口可调）");
+  else if (modes.includes("unary") || modes.includes("stream")) out.push("文本（本机接口可调）");
   else if (!spec.live_translate && modes.includes("duplex")) out.push("实时语音");
   return out;
 }

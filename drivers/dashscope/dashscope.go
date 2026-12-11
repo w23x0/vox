@@ -3,7 +3,7 @@
 // 同一个 driver 按模型名分流：
 //
 //	*-livetranslate-*        实时音视频翻译，WebSocket Realtime API，Duplex（见 livetranslate.go）
-//	名字带 asr / paraformer  语音识别，五种接口按模型名分（见 asr.go，仅对照文档 / SDK，未真测）
+//	名字带 asr / paraformer  语音识别，五种接口按模型名分（见 asr.go；只真测过 qwen-audio-3.1-asr-flash，其余仅对照文档 / SDK）
 //	其他                     OpenAI 兼容 chat/completions，Unary / SSE 流式（见 chat.go）
 //
 // profile 配置（全部可选）：

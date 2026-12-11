@@ -39,7 +39,7 @@ Vox 按「**内核 → 客户端外壳 → 插件**」三层划分：
 
 ### 模型调用内核与兼容网关
 
-- **稳定兼容接口**：支持 OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、`/v1/audio/transcriptions`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，以及字幕快照格式 `captionfeed v1`。现有 SDK 修改 `base_url` 即可接入。
+- **稳定兼容接口**：支持 OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，以及字幕快照格式 `captionfeed v1`。现有 SDK 修改 `base_url` 即可接入。
 - **自有流式网关（`0.1 experimental`）**：提供 HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，支持旁听已有会话）与 WebRTC（边界上完成 Opus ⇄ PCM16 转码与纯 Go 流式重采样）。
 - **多租户与节点网络**：支持通过配置文件划分多租户与会话上限（`X-Vox-Tenant`），内置 Ed25519 机器身份、能力凭证、撤销名单与节点协议（`talk` / 信令牵线），便于自建中继节点以减少跨地域绕路延迟。
 

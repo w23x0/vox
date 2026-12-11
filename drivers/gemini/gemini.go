@@ -6,10 +6,12 @@
 // （https://ai.google.dev/api/live.md.txt、https://ai.google.dev/gemini-api/docs/live-api/live-translate.md.txt，2026-12-06 取）。
 // 拿到密钥后第一件事是真跑一次，核对 live.go 顶部列的「没把握」各项，以及 errors.go 的错误归类（尤其是关闭码）。
 //
-// 两种模型走同一个协议，只差 setup 里的几项：
+// 按模型名分：
 //
-//	*translate*   实时翻译（gemini-4-live-translate 等）：generationConfig.translationConfig，只收音频
-//	其他          实时对话（gemini-3.1-flash-live-preview、gemini-4-live 等）
+//	*translate*        实时翻译（gemini-4-live-translate 等）：Live API，generationConfig.translationConfig，只收音频
+//	*transcribe*live*  实时转写（gemini-transcribe-live-1 等）：Live API，只开 inputAudioTranscription，只收音频（见 transcribe.go）
+//	*transcribe*       整段转写（gemini-transcribe-1 等）：Interactions API（POST /{api_version}/interactions），Unary（见 interactions.go）
+//	其他               实时对话（gemini-3.1-flash-live-preview、gemini-4-live 等）：Live API
 //
 // profile 配置：
 //
@@ -107,6 +109,12 @@ func (Driver) Open(raw json.RawMessage) (contract.Model, error) {
 	translate := strings.Contains(c.Model, "translate")
 	if c.Translate != nil {
 		translate = *c.Translate
+	}
+	if !translate && strings.Contains(c.Model, "transcribe") {
+		if !strings.Contains(c.Model, "live") {
+			return newBatchModel(c, key), nil
+		}
+		return &liveModel{cfg: c, key: key, transcribe: true}, nil
 	}
 	return &liveModel{cfg: c, key: key, translate: translate}, nil
 }

@@ -2,6 +2,7 @@ package dashscope
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/w23x0/Vox/contract"
@@ -65,11 +66,11 @@ func TestRegionBothRejectReturnsAuth(t *testing.T) {
 	}
 }
 
-// 内置渠道模板里的已知模型：实时翻译两个声明了各自的语种能力，地址留空时按密钥自动识别地域。
+// 内置渠道模板里的已知模型：实时翻译两个声明了各自的语种能力，识别两个声明了识别能力，地址留空时按密钥自动识别地域。
 func TestChannelModelsDeclareLiveTranslate(t *testing.T) {
 	d := Driver{}
 	info := d.Channel()
-	if info.KeyEnv != "DASHSCOPE_API_KEY" || len(info.APIs) != 0 || len(info.Models) != 3 {
+	if info.KeyEnv != "DASHSCOPE_API_KEY" || len(info.APIs) != 0 || len(info.Models) != 5 {
 		t.Fatalf("channel %+v", info)
 	}
 	specs := map[string]contract.Spec{}
@@ -98,8 +99,20 @@ func TestChannelModelsDeclareLiveTranslate(t *testing.T) {
 	if specs["qwen3.8-livetranslate-flash-realtime"].Upstream != "alibaba-cn/qwen3.8-livetranslate-flash-realtime" {
 		t.Errorf("地域没试出来前按北京站查价：%s", specs["qwen3.8-livetranslate-flash-realtime"].Upstream)
 	}
-	if specs[defaultModel].LiveTranslate != nil {
-		t.Errorf("文本模型不该声明实时翻译")
+	if specs[defaultModel].LiveTranslate != nil || specs[defaultModel].Transcribe != nil {
+		t.Errorf("文本模型不该声明实时翻译或识别")
+	}
+	whole, live := specs["qwen-audio-3.1-asr-flash"], specs["qwen-audio-3.1-asr-flash-streaming"]
+	if whole.Transcribe == nil || !whole.Transcribe.Diarize || !whole.Transcribe.CanLanguage("tr") || whole.Transcribe.Vocabulary != 2000 ||
+		len(whole.Modes) != 1 || whole.Modes[0] != contract.Unary || whole.LiveTranslate != nil {
+		t.Errorf("整段识别：%+v %+v", whole, whole.Transcribe)
+	}
+	if live.Transcribe == nil || live.Transcribe.Diarize || live.Transcribe.CanLanguage("tr") || !live.Transcribe.CanLanguage("") ||
+		!slices.Contains(live.Modes, contract.Duplex) {
+		t.Errorf("流式识别：%+v %+v", live, live.Transcribe)
+	}
+	if specs["qwen3.8-livetranslate-flash-realtime"].Transcribe != nil {
+		t.Error("实时翻译模型不声明识别能力")
 	}
 	if _, err := d.ChannelConfig(contract.ChannelModel{Model: "qwen-flash", API: "chat"}); err == nil {
 		t.Error("百炼没有可选的接口类型，给了 api 应报错")

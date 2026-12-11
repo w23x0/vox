@@ -51,3 +51,27 @@ func TestLiveTranslateCan(t *testing.T) {
 		t.Error("TextTargets 为空时只出字幕也按 Targets")
 	}
 }
+
+func TestTranscribeCanLanguage(t *testing.T) {
+	list := &Transcribe{Languages: []string{"zh", "en"}, AutoLanguage: true}
+	any := &Transcribe{AnyLanguage: true}
+	var none *Transcribe
+	for _, c := range []struct {
+		name string
+		tr   *Transcribe
+		lang string
+		want bool
+	}{
+		{"自动", list, "", true},
+		{"auto 也算自动", list, "auto", true},
+		{"表里有", list, "en", true},
+		{"表里没有", list, "ja", false},
+		{"任意代码", any, "xx", true},
+		{"不能自动", any, "", false},
+		{"nil", none, "", false},
+	} {
+		if got := c.tr.CanLanguage(c.lang); got != c.want {
+			t.Errorf("%s: CanLanguage(%q) = %v", c.name, c.lang, got)
+		}
+	}
+}

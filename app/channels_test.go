@@ -148,8 +148,8 @@ func TestChannelsUnavailable(t *testing.T) {
 	}
 }
 
-// 本机接口列出所有已配、能做文本的模型（实时翻译模型不列）：App 开着时外部工具能用。
-func TestAPIListsTextModels(t *testing.T) {
+// 本机接口列出全部已配模型（文本、识别、实时翻译）：App 开着时插件和外部工具按能力挑。
+func TestAPIListsAllModels(t *testing.T) {
 	s := newChannelService(t, channel.Defaults())
 	if _, err := s.SetChannelKey("dashscope", "sk-test"); err != nil {
 		t.Fatal(err)
@@ -180,7 +180,9 @@ func TestAPIListsTextModels(t *testing.T) {
 	for _, m := range out.Data {
 		ids = append(ids, m.ID)
 	}
-	if !slices.Contains(ids, "dashscope/qwen-flash") || !slices.Contains(ids, "ollama/qwen3:8b") || slices.Contains(ids, "dashscope/qwen3.8-livetranslate-flash-realtime") {
+	// 本机接口列出全部已配模型（文本、识别、实时翻译），插件按能力挑
+	if !slices.Contains(ids, "dashscope/qwen-flash") || !slices.Contains(ids, "ollama/qwen3:8b") ||
+		!slices.Contains(ids, "dashscope/qwen3.8-livetranslate-flash-realtime") || !slices.Contains(ids, "dashscope/qwen-audio-3.1-asr-flash") {
 		t.Fatalf("/v1/models：%v", ids)
 	}
 }
