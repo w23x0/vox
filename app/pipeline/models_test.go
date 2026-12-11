@@ -41,7 +41,8 @@ func TestModelsAndPick(t *testing.T) {
 			t.Fatalf("%s：应带上语种能力和渠道名：%+v", m.Name, m)
 		}
 	}
-	// 文本模型 qwen-flash 打得开，但不是实时翻译，不列。
+	// 文本模型 qwen-flash、识别模型 qwen-audio-3.1-asr-flash 打得开，但不是实时翻译，不列
+	// （流水线怎么用识别模型还没定，见 ROADMAP 待讨论）。
 	if strings.Join(names, ",") != live38+","+live35 {
 		t.Fatalf("可用模型不对：%v", names)
 	}

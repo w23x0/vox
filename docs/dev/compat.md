@@ -141,7 +141,9 @@ print()
 
 ## /v1/models
 
-OpenAI 列表格式，`id` 是 profile 名，`owned_by` 是 `vox`。只列能做文本调用的 profile（声明了 Unary / ServerStream 的，以及没声明能力的，如 echo）；只支持 Duplex 的实时翻译 profile 不列。
+OpenAI 列表格式，`id` 是 profile 名，`owned_by` 是 `vox`。列能做文本调用的 profile（声明了 Unary / ServerStream 的，以及没声明能力的，如 echo），和声明了语音识别（`Spec.Transcribe`）的 profile（哪怕只能 Duplex）；其余只支持 Duplex 的（实时翻译）不列。
+
+识别模型多给两项，插件据此挑模型、填参数，再经 [转写会话](#realtime-转写会话v1realtimeintenttranscription) 调用：`transcribe`（`contract.Transcribe` 原样：`languages`、`any_language`、`auto_language`、`diarize`、`vocabulary`）、`modes`（`unary` = 手动提交一段识别一段，`duplex` = 服务端断句）。统一参数 `source_language`、`vocabulary`（字符串数组）、`diarize` 经 `?params=` 传，模型不支持的会报错。
 
 profile 声明了上游模型（`Spec.Upstream`）且模型目录里查得到时，多给：`upstream`、`name`、`context_length`、`max_input_tokens`、`max_output_tokens`、`input_modalities`、`output_modalities`、`status`、`pricing`（`currency` + 各计价项 `{price, per}` + 长上下文分档 `tiers`）；`created` 是发布日期。官方客户端只读基本四项，多出的字段会被忽略。注意 `input_modalities` 是上游模型的能力，兼容接口目前只传文本。
 
@@ -230,7 +232,9 @@ asyncio.run(main())
 
 **用量**：`.completed` 的 `usage` 在 driver 报了 token 时是 `{type: tokens}`，否则 `{type: duration}`（driver 报的输入音频秒数，没报就按送进去的音频算）。识别失败发 `.failed`，连接不断。
 
-不支持（回 error）：`prompt` / `keywords` / `languages` / `delay`、logprobs、降噪、关掉 transcription、VAD 调参、VAD 模式下的 commit / clear、`response.*` / `conversation.*` 等其他事件。脚本：`gateway/compatgw/testdata/transcription_sdk.py`（官方 Python SDK 打 echo 的 `asr` 模式）。
+不支持（回 error）：`prompt` / `keywords` / `languages` / `delay`、logprobs、降噪、关掉 transcription、VAD 调参、VAD 模式下的 commit / clear、`response.*` / `conversation.*` 等其他事件。词表、分说话人走 `?params=`（见 [/v1/models](#v1models)）；分说话人的逐段标签只在 driver 的原文字幕（`Caption.Speaker`）里，OpenAI 事件里没有对应字段，转写会话只给全文。脚本：`gateway/compatgw/testdata/transcription_sdk.py`（官方 Python SDK 打 echo 的 `asr` 模式）。
+
+真测：`qwen-audio-3.1-asr-flash`（手动提交）跑通过一次，`gateway/compatgw/live_dashscope_test.go`（默认跳过，`VOX_LIVE_DASHSCOPE=1` 才跑）。
 
 ## Realtime Translation（`/v1/realtime/translations`）
 
