@@ -247,6 +247,12 @@ func TestModelsListTranscribe(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, m := range v.Data {
+		if m.ID == "translate" { // 翻译模型照样列（OpenAI 格式列全部），但不带识别能力
+			if m.Transcribe != nil {
+				t.Errorf("translate: should not declare transcribe: %+v", m.Transcribe)
+			}
+			continue
+		}
 		if m.Transcribe == nil {
 			t.Errorf("%s: no transcribe ability", m.ID)
 			continue

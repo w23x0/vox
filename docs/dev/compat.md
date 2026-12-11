@@ -141,9 +141,9 @@ print()
 
 ## /v1/models
 
-OpenAI 列表格式，`id` 是 profile 名，`owned_by` 是 `vox`。列能做文本调用的 profile（声明了 Unary / ServerStream 的，以及没声明能力的，如 echo），和声明了语音识别（`Spec.Transcribe`）的 profile（哪怕只能 Duplex）；其余只支持 Duplex 的（实时翻译）不列。
+OpenAI 列表格式，`id` 是 profile 名，`owned_by` 是 `vox`。**列出全部 profile**（文本、识别、实时翻译、实时对话……），插件和外部工具按能力挑。
 
-识别模型多给两项，插件据此挑模型、填参数，再经 [转写会话](#realtime-转写会话v1realtimeintenttranscription) 调用：`transcribe`（`contract.Transcribe` 原样：`languages`、`any_language`、`auto_language`、`diarize`、`vocabulary`）、`modes`（`unary` = 手动提交一段识别一段，`duplex` = 服务端断句）。统一参数 `source_language`、`vocabulary`（字符串数组）、`diarize` 经 `?params=` 传，模型不支持的会报错。
+声明了能力的 profile 多给几项，插件据此挑模型、填参数：`modes`（能用的调用方式：`unary` / `server_stream` / `duplex`）；`live_translate`（`contract.LiveTranslate` 原样，经 `/v1/realtime/translations` 或 `/v1/realtime` 调）；`transcribe`（`contract.Transcribe` 原样：`languages`、`any_language`、`auto_language`、`diarize`、`vocabulary`，经 [转写会话](#realtime-转写会话v1realtimeintenttranscription) 调，`unary` = 手动提交一段识别一段，`duplex` = 服务端断句）。统一参数 `source_language`、`vocabulary`（字符串数组）、`diarize` 经 `?params=` 传，模型不支持的会报错。
 
 profile 声明了上游模型（`Spec.Upstream`）且模型目录里查得到时，多给：`upstream`、`name`、`context_length`、`max_input_tokens`、`max_output_tokens`、`input_modalities`、`output_modalities`、`status`、`pricing`（`currency` + 各计价项 `{price, per}` + 长上下文分档 `tiers`）；`created` 是发布日期。官方客户端只读基本四项，多出的字段会被忽略。注意 `input_modalities` 是上游模型的能力，兼容接口目前只传文本。
 
@@ -155,7 +155,7 @@ curl -s localhost:8080/v1/models -H "Authorization: Bearer $VOX_TOKEN"
 
 ### Anthropic 格式
 
-请求带 `anthropic-version` 头（Anthropic SDK 每个请求都带）时，`/v1/models` 和 `/v1/models/{id}` 回 Anthropic 格式，错误也是 Anthropic 格式。列的是同一批 profile，按名字排序。
+请求带 `anthropic-version` 头（Anthropic SDK 每个请求都带）时，`/v1/models` 和 `/v1/models/{id}` 回 Anthropic 格式，错误也是 Anthropic 格式。只列能经 `/v1/messages` 做文本对话的 profile（声明了 Unary / ServerStream、又不是识别 / 翻译这类收语音的模型，以及没声明能力的，如 echo），按名字排序；其余回 404。
 
 每项：`type: "model"`、`id`（profile 名）、`display_name`（目录里的展示名，查不到用 profile 名）、`created_at`（发布日期，查不到是 `1970-01-01T00:00:00Z`）、`lifecycle`（目录标了 deprecated 的是 `deprecated`，其余 `active`），目录里查得到时还有 `max_input_tokens`（上下文窗口）、`max_tokens`（单次最大输出）。`capabilities` 不给（那是 Anthropic 自家功能的清单）；`deprecated_at`、`retires_at`、`line` 是 null。价格等 Vox 附加字段只在 OpenAI 格式里有。
 
