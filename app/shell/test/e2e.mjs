@@ -1,0 +1,284 @@
+// 两套外壳的端到端测试，只在 test/sandbox.sh 建的私有沙盒里跑（自己检查，不在沙盒外就拒绝运行）。
+// 起无头 sway 当桌面、test/sni 当托盘面板，然后真的启动外壳、真的点托盘菜单和界面控件、真的关窗，看：
+// 托盘注册、后台启动不开窗、托盘打开 / 退出、开机自启项的添加与取消、关窗后常驻、同一外壳和跨外壳的单实例唤起、
+// 没有托盘时关窗即退出、被 SIGTERM / SIGKILL 后不留子进程。顺便记下启动时间和内存（PSS）。
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import readline from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+
+if (!fs.existsSync("/lab/test/e2e.mjs") || process.env.HOME !== "/tmp/home") {
+  console.error("只能在 test/sandbox.sh 建的沙盒里跑");
+  process.exit(2);
+}
+
+const RUN = process.env.XDG_RUNTIME_DIR;
+const AUTOSTART = `${process.env.XDG_CONFIG_HOME}/autostart/vox.desktop`;
+const SHELLS = {
+  wails: { cmd: "/lab/bin/vox-wails", args: [] },
+  electron: { cmd: "/lab/node_modules/electron/dist/electron", args: ["/lab", "--disable-gpu"] },
+};
+const only = process.argv[2]; // 可选：只测一个外壳
+const kinds = only ? [only] : ["wails", "electron"];
+const results = [];
+let failures = 0;
+
+const now = () => performance.now();
+const log = (...a) => console.log(...a);
+
+async function waitFor(test, what, timeout = 15000) {
+  const until = now() + timeout;
+  for (;;) {
+    const v = test();
+    if (v) return v;
+    if (now() > until) throw new Error("超时：" + what);
+    await delay(25);
+  }
+}
+
+function check(ok, what) {
+  if (!ok) throw new Error("不符合预期：" + what);
+}
+
+// ---- 进程 ----
+function procs() {
+  const out = [];
+  for (const id of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(id)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${id}/stat`, "utf8");
+      const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const cmdline = fs.readFileSync(`/proc/${id}/cmdline`, "utf8").replaceAll("\0", " ");
+      out.push({ pid: +id, ppid: +rest[1], state: rest[0], comm: fs.readFileSync(`/proc/${id}/comm`, "utf8").trim(), cmdline });
+    } catch {}
+  }
+  return out;
+}
+const isVox = (p) => p.state !== "Z" && /vox-wails|voxdesktop|electron|WebKit|crashpad/.test(p.comm + " " + p.cmdline.split(" ")[0]);
+const voxProcs = () => procs().filter(isVox);
+function tree(root) {
+  const list = procs(), ids = new Set([root]);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const p of list) if (ids.has(p.ppid) && !ids.has(p.pid)) ids.add(p.pid), (changed = true);
+  }
+  return list.filter((p) => ids.has(p.pid));
+}
+function pss(root) {
+  let total = 0;
+  for (const p of tree(root)) {
+    try {
+      total += Number(fs.readFileSync(`/proc/${p.pid}/smaps_rollup`, "utf8").match(/^Pss:\s+(\d+)/m)[1]);
+    } catch {}
+  }
+  return Math.round(total / 1024);
+}
+
+function launch(kind, extra = []) {
+  const s = SHELLS[kind];
+  const p = spawn(s.cmd, [...s.args, ...extra], { env: { ...process.env, VOX_DESKTOP_E2E: "1" } });
+  const out = [];
+  const keep = (tag) => (line) => out.push(tag + line);
+  readline.createInterface({ input: p.stdout }).on("line", keep(""));
+  readline.createInterface({ input: p.stderr }).on("line", keep("! "));
+  const exited = new Promise((resolve) => p.on("exit", (code, signal) => resolve(code ?? signal)));
+  return {
+    p,
+    out,
+    exited,
+    alive: () => p.exitCode === null && p.signalCode === null,
+    js: (code) => p.stdin.write("js " + code + "\n"),
+    async exit(what, timeout = 10000) {
+      return Promise.race([exited, delay(timeout).then(() => Promise.reject(new Error("超时：" + what)))]);
+    },
+  };
+}
+
+// ---- 桌面（sway）和托盘（sni） ----
+let swaysock;
+function windows() {
+  const t = JSON.parse(execFileSync("swaymsg", ["-s", swaysock, "-t", "get_tree", "-r"], { encoding: "utf8" }));
+  const found = [];
+  (function walk(n) {
+    if (n.pid && n.name === "Vox") found.push(n);
+    for (const c of [...(n.nodes || []), ...(n.floating_nodes || [])]) walk(c);
+  })(t);
+  return found;
+}
+const closeWindow = () => execFileSync("swaymsg", ["-s", swaysock, '[title="^Vox$"] kill']);
+let registered = 0;
+function startWatcher() {
+  const w = spawn("/lab/bin/sni", ["watch"]);
+  readline.createInterface({ input: w.stdout }).on("line", (l) => l.startsWith("registered") && registered++);
+  w.stderr.on("data", (d) => process.stderr.write("sni: " + d));
+  return w;
+}
+const trayClick = (label) => execFileSync("/lab/bin/sni", ["click", label], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+
+async function noLeftovers(what) {
+  await waitFor(() => voxProcs().length === 0, what + "后没有残留进程（还在：" + voxProcs().map((p) => p.comm).join(",") + "）", 8000);
+}
+
+// ---- 场景 ----
+async function withTray(kind, other) {
+  const r = { kind };
+  const before = registered;
+  let t = now();
+  const a = launch(kind, ["--background"]);
+  try {
+    await waitFor(() => registered > before, "托盘图标登记");
+    r.trayMs = Math.round(now() - t);
+    await delay(1000);
+    check(windows().length === 0, "--background 且有托盘时不开窗口");
+    r.trayPss = pss(a.p.pid);
+
+    t = now();
+    trayClick("打开 Vox");
+    await waitFor(() => windows().length === 1, "托盘「打开 Vox」开出窗口");
+    r.openMs = Math.round(now() - t);
+    await delay(800);
+    r.windowPss = pss(a.p.pid);
+
+    // 点界面上真实的「登录时自动启动」复选框。
+    const box = "document.getElementById('autostart')";
+    await waitFor(() => (a.js(`${box}.disabled || ${box}.click()`), delay(300).then(() => fs.existsSync(AUTOSTART))), "界面打开开机自启");
+    await delay(300);
+    const entry = fs.readFileSync(AUTOSTART, "utf8");
+    check(entry.includes(`X-Vox-Shell=${kind}`) && entry.includes(SHELLS[kind].cmd) && entry.includes("--background"), "自启项指向当前外壳：\n" + entry);
+    a.js(`${box}.click()`);
+    await waitFor(() => !fs.existsSync(AUTOSTART), "界面关掉开机自启");
+
+    closeWindow();
+    await waitFor(() => windows().length === 0, "关窗");
+    await delay(1500);
+    check(a.alive(), "有托盘时关窗后进程还在");
+    const children = tree(a.p.pid).filter((p) => /WebKitWebProces|--type=renderer/.test(p.comm + " " + p.cmdline));
+    check(children.length === 0, "关窗后渲染进程已退出（还在：" + children.map((p) => p.pid).join(",") + "）");
+    r.closedPss = pss(a.p.pid);
+
+    for (const k of [kind, other]) {
+      if (!k) continue;
+      t = now();
+      const b = launch(k);
+      const code = await b.exit(`再次启动 ${k}`);
+      check(code === 0, `再次启动的 ${k} 应当正常退出，实际 ${code}\n${b.out.join("\n")}`);
+      await waitFor(() => windows().length === 1, `再次启动 ${k} 唤起常驻的窗口`);
+      r[`raise_${k}Ms`] = Math.round(now() - t);
+      check(windows()[0].pid === a.p.pid || tree(a.p.pid).some((p) => p.pid === windows()[0].pid), "唤起的是常驻的那个");
+      closeWindow();
+      await waitFor(() => windows().length === 0, "关窗");
+    }
+
+    trayClick("退出");
+    const code = await a.exit("托盘「退出」");
+    check(code === 0, "托盘退出后退出码 0，实际 " + code);
+    await noLeftovers("托盘退出");
+    check(!fs.existsSync(`${RUN}/vox/desktop.sock`), "退出后单实例套接字已删除");
+    log(`  ok  ${kind} 有托盘：登记托盘、后台启动不开窗、托盘打开、自启开 / 关、关窗常驻、单实例唤起、托盘退出`);
+    results.push(r);
+  } catch (e) {
+    a.p.kill("SIGKILL");
+    throw Object.assign(e, { out: a.out });
+  }
+}
+
+async function withoutTray(kind) {
+  const a = launch(kind, ["--background"]);
+  try {
+    await waitFor(() => windows().length === 1, "没有托盘时 --background 也开窗口");
+    closeWindow();
+    const code = await a.exit("没有托盘时关窗即退出");
+    check(code === 0, "退出码 0，实际 " + code);
+    await noLeftovers("关窗退出");
+
+    for (const sig of ["SIGTERM", "SIGKILL"]) {
+      const b = launch(kind);
+      await waitFor(() => windows().length === 1, "开窗口");
+      b.p.kill(sig);
+      await b.exited;
+      await noLeftovers(sig);
+    }
+    // 面板比 Vox 晚起（登录自启时常见）：面板出现后要补登记图标，之后关窗留在托盘。
+    const c = launch(kind);
+    await waitFor(() => windows().length === 1, "开窗口");
+    const before = registered;
+    const watcher = startWatcher();
+    try {
+      await waitFor(() => registered > before, "面板后出现时补登记托盘图标");
+      await delay(500);
+      closeWindow();
+      await waitFor(() => windows().length === 0, "关窗");
+      await delay(1000);
+      check(c.alive(), "面板出现后关窗应当留在托盘");
+      trayClick("退出");
+      check((await c.exit("托盘「退出」")) === 0, "退出码 0");
+      await noLeftovers("托盘退出");
+    } finally {
+      watcher.kill();
+      c.p.kill("SIGKILL");
+    }
+    log(`  ok  ${kind} 无托盘：后台启动也开窗、关窗即退出；SIGTERM / SIGKILL 后无残留；面板后出现时补登记托盘`);
+  } catch (e) {
+    a.p.kill("SIGKILL");
+    throw Object.assign(e, { out: a.out });
+  }
+}
+
+async function step(name, fn) {
+  try {
+    await fn();
+  } catch (e) {
+    failures++;
+    console.error(`  FAIL ${name}：${e.message}`);
+    if (e.out?.length) console.error("  外壳输出：\n    " + e.out.slice(-30).join("\n    "));
+    for (const p of voxProcs()) {
+      try {
+        process.kill(p.pid, "SIGKILL");
+      } catch {}
+    }
+    await delay(500);
+  }
+}
+
+async function main() {
+  const sway = spawn("sway", ["-c", "/lab/test/sway.conf"], { stdio: ["ignore", "ignore", "pipe"] });
+  let swayErr = "";
+  sway.stderr.on("data", (d) => (swayErr += d));
+  try {
+    await waitFor(() => fs.readdirSync(RUN).find((s) => /^wayland-\d+$/.test(s)), "sway 启动");
+  } catch (e) {
+    console.error(swayErr.slice(-2000));
+    throw e;
+  }
+  process.env.WAYLAND_DISPLAY = fs.readdirSync(RUN).find((s) => /^wayland-\d+$/.test(s));
+  swaysock = await waitFor(() => fs.readdirSync(RUN).find((s) => /^sway-ipc\..*\.sock$/.test(s)), "sway IPC");
+  swaysock = `${RUN}/${swaysock}`;
+
+  const watcher = startWatcher();
+  await delay(300);
+  for (const k of kinds) await step(`${k} 有托盘`, () => withTray(k, kinds.find((o) => o !== k)));
+  watcher.kill();
+  await delay(500);
+  for (const k of kinds) await step(`${k} 无托盘`, () => withoutTray(k));
+  await step("不改配置", async () => {
+    // 普通运行不该往配置目录写东西：只允许留下（已经清空的）autostart 目录。
+    const dir = process.env.XDG_CONFIG_HOME;
+    const left = fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter((f) => f !== "autostart") : [];
+    check(left.length === 0, "配置目录里多了：" + left.join(", "));
+    log("  ok  配置目录除了自启项（已删）外没有写入任何东西");
+  });
+
+  log("\n启动到托盘登记 / 托盘点开到出窗口 / 唤起（毫秒）；只有托盘 / 开着窗口 / 关窗后的内存（PSS，MiB）");
+  for (const r of results) log("  " + JSON.stringify(r));
+  sway.kill();
+  if (failures) throw new Error(`${failures} 组失败`);
+  log("\n全部通过");
+}
+
+main().then(
+  () => process.exit(0),
+  (e) => {
+    console.error(e.message);
+    process.exit(1);
+  },
+);
