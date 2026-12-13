@@ -84,9 +84,12 @@ func TestStoreSaveInvalid(t *testing.T) {
 // 坏文件：读报错（不当成第一次），写也拒绝，文件原样保留。
 func TestStoreBrokenFilesAreKept(t *testing.T) {
 	for name, content := range map[string]string{
-		"JSON 坏了": "{",
-		"内容不合法":   `{"channels":[{"id":"a/b","name":"A","driver":"openai","models":[]}]}`,
-		"协议没编进来":  `{"channels":[{"id":"a","name":"A","driver":"nope","models":[]}]}`,
+		"JSON 坏了":    "{",
+		"顶层为空":       "null",
+		"缺少渠道列表":     `{}`,
+		"渠道列表为 null": `{"channels":null}`,
+		"内容不合法":      `{"channels":[{"id":"a/b","name":"A","driver":"openai","models":[]}]}`,
+		"协议没编进来":     `{"channels":[{"id":"a","name":"A","driver":"nope","models":[]}]}`,
 	} {
 		s := NewStore(t.TempDir())
 		path := filepath.Join(s.Dir(), channelsFile)
@@ -104,24 +107,24 @@ func TestStoreBrokenFilesAreKept(t *testing.T) {
 		}
 	}
 
-	s := NewStore(t.TempDir())
-	path := filepath.Join(s.Dir(), keysFile)
-	const bad = `{"ds": "sk-secret-123"` // 缺右括号
-	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := s.Keys()
-	if err == nil {
-		t.Fatal("坏密钥文件应报错")
-	}
-	if strings.Contains(err.Error(), "sk-secret") {
-		t.Fatalf("报错里不该带密钥：%v", err)
-	}
-	if err := s.SetKey("ds", "new"); err == nil {
-		t.Fatal("SetKey 应拒绝覆盖坏密钥文件")
-	}
-	if b, _ := os.ReadFile(path); string(b) != bad {
-		t.Fatalf("坏密钥文件被改了：%s", b)
+	for _, bad := range []string{`{"ds": "sk-secret-123"`, `null`, `{"ds":null}`, `{"":"sk-secret-123"}`} {
+		s := NewStore(t.TempDir())
+		path := filepath.Join(s.Dir(), keysFile)
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.Keys()
+		if err == nil {
+			t.Errorf("坏密钥文件应报错：%s", bad)
+		} else if strings.Contains(err.Error(), "sk-secret") {
+			t.Fatalf("报错里不该带密钥：%v", err)
+		}
+		if err := s.SetKey("ds", "new"); err == nil {
+			t.Fatal("SetKey 应拒绝覆盖坏密钥文件")
+		}
+		if b, _ := os.ReadFile(path); string(b) != bad {
+			t.Fatalf("坏密钥文件被改了：%s", b)
+		}
 	}
 }
 

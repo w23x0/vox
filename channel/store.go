@@ -78,7 +78,7 @@ func (s *Store) load() ([]Channel, bool, error) {
 		return nil, false, fmt.Errorf("渠道文件 %s 内容损坏（没有改动它，请修好或挪走）：%w", path, err)
 	}
 	if f.Channels == nil {
-		f.Channels = []Channel{}
+		return nil, false, fmt.Errorf("渠道文件 %s 缺少 channels 数组（空列表请写 []）", path)
 	}
 	for i := range f.Channels {
 		f.Channels[i] = f.Channels[i].Normalize()
@@ -138,10 +138,15 @@ func (s *Store) keys() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys := map[string]string{}
-	if err := json.Unmarshal(b, &keys); err != nil {
+	var keys map[string]string
+	if err := json.Unmarshal(b, &keys); err != nil || keys == nil {
 		// 不带 err 原文：JSON 错误信息里可能夹着密钥片段
 		return nil, fmt.Errorf("密钥文件 %s 格式不对（没有改动它，请修好或挪走）", path)
+	}
+	for id, key := range keys {
+		if id == "" || key == "" {
+			return nil, fmt.Errorf("密钥文件 %s 中的渠道 ID 或密钥为空（没有改动它，请修好或挪走）", path)
+		}
 	}
 	return keys, nil
 }
