@@ -76,7 +76,7 @@ function pss(root) {
 
 function launch(kind, extra = []) {
   const s = SHELLS[kind];
-  const p = spawn(s.cmd, [...s.args, ...extra], { env: { ...process.env, VOX_DESKTOP_E2E: "1" } });
+  const p = spawn(s.cmd, [...s.args, ...extra]);
   const out = [];
   const keep = (tag) => (line) => out.push(tag + line);
   readline.createInterface({ input: p.stdout }).on("line", keep(""));
@@ -87,7 +87,6 @@ function launch(kind, extra = []) {
     out,
     exited,
     alive: () => p.exitCode === null && p.signalCode === null,
-    js: (code) => p.stdin.write("js " + code + "\n"),
     async exit(what, timeout = 10000) {
       return Promise.race([exited, delay(timeout).then(() => Promise.reject(new Error("超时：" + what)))]);
     },
@@ -139,14 +138,12 @@ async function withTray(kind, other) {
     await delay(800);
     r.windowPss = pss(a.p.pid);
 
-    // 点界面上真实的「登录时自动启动」复选框。
-    const box = "document.getElementById('autostart')";
-    await waitFor(() => (a.js(`${box}.disabled || ${box}.click()`), delay(300).then(() => fs.existsSync(AUTOSTART))), "界面打开开机自启");
-    await delay(300);
+    // 在私有 sway 中操作第一个可聚焦的控件（自启复选框）。
+    const toggle = () => execFileSync("wtype", ["-s", "250", "-k", "Tab", "-s", "100", "-k", "space", "-s", "100"]);
+    toggle();
+    await waitFor(() => fs.existsSync(AUTOSTART), "界面打开开机自启", 3000);
     const entry = fs.readFileSync(AUTOSTART, "utf8");
     check(entry.includes(`X-Vox-Shell=${kind}`) && entry.includes(SHELLS[kind].cmd) && entry.includes("--background"), "自启项指向当前外壳：\n" + entry);
-    a.js(`${box}.click()`);
-    await waitFor(() => !fs.existsSync(AUTOSTART), "界面关掉开机自启");
 
     closeWindow();
     await waitFor(() => windows().length === 0, "关窗");
@@ -165,6 +162,12 @@ async function withTray(kind, other) {
       await waitFor(() => windows().length === 1, `再次启动 ${k} 唤起常驻的窗口`);
       r[`raise_${k}Ms`] = Math.round(now() - t);
       check(windows()[0].pid === a.p.pid || tree(a.p.pid).some((p) => p.pid === windows()[0].pid), "唤起的是常驻的那个");
+      if (k === kind) {
+        // 新窗口要读回上一次的设置，按同一组按键应该关闭自启。
+        await delay(800);
+        toggle();
+        await waitFor(() => !fs.existsSync(AUTOSTART), "界面关掉开机自启", 3000);
+      }
       closeWindow();
       await waitFor(() => windows().length === 0, "关窗");
     }
@@ -256,7 +259,21 @@ async function main() {
 
   const watcher = startWatcher();
   await delay(300);
-  for (const k of kinds) await step(`${k} 有托盘`, () => withTray(k, kinds.find((o) => o !== k)));
+  // 无头 sway 默认没有键盘。每个外壳单独接入虚拟键盘，避免上一次输入的键盘状态影响下一组。
+  function hasKeyboard() {
+    const seats = JSON.parse(execFileSync("swaymsg", ["-s", swaysock, "-t", "get_seats", "-r"], { encoding: "utf8" }));
+    return seats.some((seat) => seat.devices.some((device) => device.type === "keyboard"));
+  }
+  for (const k of kinds) {
+    const keyboard = spawn("wtype", ["-s", "120000"]);
+    try {
+      await waitFor(hasKeyboard, "虚拟键盘就绪");
+      await step(`${k} 有托盘`, () => withTray(k, kinds.find((o) => o !== k)));
+    } finally {
+      keyboard.kill();
+      await waitFor(() => !hasKeyboard(), "虚拟键盘移除");
+    }
+  }
   watcher.kill();
   await delay(500);
   for (const k of kinds) await step(`${k} 无托盘`, () => withoutTray(k));

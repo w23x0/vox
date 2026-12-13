@@ -1,6 +1,6 @@
 # Vox 桌面客户端（Linux）：共用前端 + 两套外壳。依赖：Go、Node 22+ / npm、gcc、pkg-config、
 # GTK3 与 WebKitGTK 4.1 开发包（Debian/Ubuntu：libgtk-3-dev libwebkit2gtk-4.1-dev，只有 Wails 外壳要）。
-# 隔离测试另需 bwrap、dbus-run-session、sway、swaymsg。产物都在 bin/、frontend/dist/、node_modules/，不入库。
+# 隔离测试另需 bwrap、dbus-run-session、sway、swaymsg、wtype。产物都在 bin/、frontend/dist/、node_modules/，不入库。
 .PHONY: all frontend wails electron check test-sandbox run-wails run-electron clean
 
 all: wails electron
@@ -18,6 +18,7 @@ wails: frontend
 
 # Electron 外壳：electron 跑 electron/main.cjs，它再起 Go 子进程 bin/voxdesktop。
 electron: frontend
+	node -e "require('electron')"
 	cd .. && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o shell/bin/voxdesktop ./cmd/voxdesktop
 
 bin/sni: test/sni/main.go

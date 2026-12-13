@@ -44,7 +44,8 @@ host.on("error", (err) => {
   console.error("voxdesktop 起不来：", err.message);
   app.exit(1);
 });
-host.on("exit", (code, signal) => {
+// 等输出管道读完，避免把已经发出 running 的第二个实例当作异常退出。
+host.on("close", (code, signal) => {
   if (!quitting) {
     console.error(`voxdesktop 意外退出（${code ?? signal}），Vox 退出`);
     app.exit(1);
@@ -117,9 +118,6 @@ function open() {
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true },
   });
   w.setMenu(null);
-  w.on("close", () => {
-    if (!quitting && trayAvailable === false) quit();
-  });
   w.on("closed", () => {
     if (win === w) win = null;
   });
@@ -140,8 +138,10 @@ ipcMain.handle("vox:call", (_event, method, params) => {
   return call(String(method), params);
 });
 
-// 关掉最后一个窗口不退出：是否退出由上面 close 里的策略决定。
-app.on("window-all-closed", () => {});
+// 等窗口销毁后再退出，避免在 close 事件里再次请求关闭同一个窗口。
+app.on("window-all-closed", () => {
+  if (!quitting && !trayAvailable) quit();
+});
 app.on("before-quit", () => {
   quitting = true;
 });
@@ -167,11 +167,4 @@ function createTray() {
 Promise.all([app.whenReady(), ready]).then(([, msg]) => {
   createTray();
   if (msg.show) open();
-
-  // 只给隔离测试（app/shell/test）用：从标准输入读「js <代码>」在窗口里执行，借此点界面上真实的控件。
-  if (process.env.VOX_DESKTOP_E2E === "1") {
-    readline.createInterface({ input: process.stdin }).on("line", (line) => {
-      if (line.startsWith("js ") && win) win.webContents.executeJavaScript(line.slice(3)).catch(() => {});
-    });
-  }
 });

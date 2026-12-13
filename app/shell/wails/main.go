@@ -9,7 +9,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 
@@ -133,15 +131,6 @@ func run() error {
 				open()
 			}
 		}()
-		if os.Getenv("VOX_DESKTOP_E2E") == "1" {
-			go e2e(func(js string) {
-				mu.Lock()
-				defer mu.Unlock()
-				if win != nil {
-					win.ExecJS(js)
-				}
-			})
-		}
 	})
 
 	sig := make(chan os.Signal, 1)
@@ -151,15 +140,4 @@ func run() error {
 		app.Quit()
 	}()
 	return app.Run()
-}
-
-// e2e 只给隔离测试（app/shell/test）用：VOX_DESKTOP_E2E=1 时从标准输入读「js <代码>」在窗口里执行，
-// 测试借此点界面上真实的控件。正常运行不读标准输入。
-func e2e(exec func(string)) {
-	in := bufio.NewScanner(os.Stdin)
-	for in.Scan() {
-		if js, ok := strings.CutPrefix(in.Text(), "js "); ok {
-			exec(js)
-		}
-	}
 }

@@ -90,13 +90,15 @@ async function main() {
 
   const box = $("autostart") as HTMLInputElement;
   box.addEventListener("change", () => {
+    const enabled = box.checked;
     box.disabled = true;
     bridge
-      .call("setAutostart", { enabled: box.checked })
+      .call("setAutostart", { enabled })
       .then((s) => render(s as State))
       .catch((e) => {
+        box.checked = !enabled;
+        box.disabled = false;
         showError(e);
-        refresh();
       });
   });
   $("quit").addEventListener("click", () => bridge.call("quit").catch(showError));

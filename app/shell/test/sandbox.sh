@@ -7,6 +7,7 @@
 # 仓库只读挂到 /lab，测试不会改到仓库，也碰不到用户真实的配置、自启项和桌面会话。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[ -x /usr/bin/wtype ] || { echo "隔离测试需要 wtype 虚拟键盘" >&2; exit 1; }
 for f in bin/vox-wails bin/voxdesktop bin/sni frontend/dist/index.html node_modules/electron/dist/electron; do
   [ -e "$f" ] || { echo "缺少 $f，先运行 make" >&2; exit 1; }
 done

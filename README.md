@@ -110,7 +110,7 @@ make all            # npm ci、构建界面，再编出 bin/vox-wails 和 bin/vo
 ./bin/vox-wails     # Wails 外壳（单个可执行文件）
 npx electron .      # Electron 外壳
 make check          # TypeScript 类型检查 + go vet
-make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway）
+make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway、wtype）
 ```
 
 - 加 `--background` 启动（开机自启项就是这么启动的）：有托盘时只进托盘，没有托盘时照常开窗口。
