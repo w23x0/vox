@@ -44,7 +44,7 @@ driver 把一家厂商的模型接进统一契约（`contract`）。编译期注
 type Driver interface{ Open(config json.RawMessage) (Model, error) } // 解析 profile 配置，启动时调用一次
 type Model interface{ Run(ctx context.Context, call Call) error }      // 一次交互；可被多个会话并发调用
 type Describer interface{ Spec() Spec }                                // 可选：声明形态、音频格式、上游模型
-type Channeler interface {                                             // 可选：能当「渠道」用（app/channel）
+type Channeler interface {                                             // 可选：能当「渠道」用（channel 包）
 	Channel() ChannelInfo                                         // 名字、官方地址、可选接口类型、已知模型
 	ChannelConfig(ChannelModel) (json.RawMessage, error)          // 把地址 + 密钥 + 模型名拼成自己的配置
 }

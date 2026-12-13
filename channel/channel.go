@@ -1,9 +1,8 @@
-// Package channel 是模型配置：渠道（协议 + 地址 + 密钥）→ 模型。
+// Package channel 是客户端的模型配置：渠道（协议 + 地址 + 密钥）→ 模型。各系统的客户端外壳和 voxpipe
+// 都通过它读写配置，不各自实现一份。
 //
-// 旧原型：为桌面 App 的设置页写的（App 已删，现在只有 voxpipe 用）。用到时按新设计重构。
-//
-// 一个渠道 = 一个协议（driver）+ 地址（空 = 官方地址）+ 一把密钥（可选，不在这里）
-// + 一组模型名。同一个协议可以配多个渠道（不同地址、不同账号）。
+// 一个渠道 = 一个协议（driver）+ 地址（空 = 官方地址）+ 一把密钥（可选，存在另一个文件里，见 store.go）
+// + 一组模型名（可以手填任何名字）。同一个协议可以配多个渠道（不同地址、不同账号）。
 //
 // 每个「渠道 × 模型」变成租户里的一个 profile，名字是 "<渠道 ID>/<模型名>"。本机接口的 /v1/models 和外部工具
 // 靠这个名字调用，所以渠道 ID 建好后不变；改名字只改给人看的 Name。
@@ -86,7 +85,6 @@ func FromTemplate(p Protocol) Channel {
 }
 
 // Defaults 是第一次启动（还没有渠道文件）时的渠道：每个内置协议按模板建一个，ID 就是 driver 名。
-// ID 和老版本按厂商存的钥匙串条目 "<厂商>-api-key" 对得上，搬密钥时原来填过的直接接上。
 func Defaults() []Channel {
 	var out []Channel
 	for _, p := range Protocols() {
@@ -99,22 +97,6 @@ func Defaults() []Channel {
 
 // ProfileName 是「渠道 × 模型」在租户里的 profile 名，也是通过本机接口调用时的模型名。
 func ProfileName(channelID, model string) string { return channelID + "/" + model }
-
-// oldPresets 是旧版 4 个固定预设的 profile 名 → 对应的内置渠道模型（迁移用户原来选的模型）。
-var oldPresets = map[string]string{
-	"dashscope/livetranslate":     "dashscope/qwen3.8-livetranslate-flash-realtime",
-	"dashscope/livetranslate-src": "dashscope/qwen3.5-livetranslate-flash-realtime",
-	"openai/translate":            "openai/gpt-realtime-translate",
-	"gemini/translate":            "gemini/gemini-4-live-translate",
-}
-
-// MigrateModel 把旧版预设的 profile 名换成对应的内置渠道模型；别的名字原样返回。
-func MigrateModel(name string) string {
-	if n, ok := oldPresets[name]; ok {
-		return n
-	}
-	return name
-}
 
 // NewID 给新渠道起 ID：名字里的英文、数字（如「Ollama 本机」→ ollama），取不出来就用 driver 名；
 // 被占了就加 -2、-3……。

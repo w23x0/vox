@@ -109,6 +109,7 @@ queue/              单个接收方的有界帧队列：Reliable（背压）/ Re
 hub/                一对多扇出分发：各订阅者独立队列与策略，支持按 Kind 过滤
 engine/             租户与会话生命周期、选路、超时、会话上限、用量/延迟钩子
 transcribe/         给客户端用：一段 WAV 录音 → 全文（语音输入）
+channel/            给客户端用：渠道（协议、地址、密钥）→ 模型的配置读写（密钥存 0600 文件）
 drivers/            模型驱动：echo、dashscope、openai、gemini
 stream/             机器身份（Ed25519）、能力凭证、撤销名单、Conn 抽象（WS / WebRTC）
 node/               节点协议（握手、talk）与信令牵线
@@ -127,7 +128,6 @@ cmd/                命令行入口：vox（底座库作为服务运行）、vox
 app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ audio/         纯 Go Pulse 协议客户端（按程序抓音、播放、虚拟麦克风）
   ├─ shortcuts/     全局热键（xdg-desktop-portal）
-  ├─ channel/       渠道 → 模型配置
   ├─ pipeline/      流水线与断线重连
   ├─ captionfeed/   字幕快照格式 v1（jsonl 录制与回放）
   └─ cmd/voxpipe/   命令行流水线

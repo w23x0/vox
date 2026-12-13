@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/w23x0/Vox/app/channel"
+	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 )

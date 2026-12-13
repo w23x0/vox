@@ -24,8 +24,8 @@ import (
 
 	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/app/captionfeed"
-	"github.com/w23x0/Vox/app/channel"
 	"github.com/w23x0/Vox/app/pipeline"
+	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/engine"
 )
 
