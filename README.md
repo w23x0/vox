@@ -31,6 +31,7 @@
 | 阿里云（`dashscope`） | **真测过**：OpenAI 兼容文本、`qwen3.8-livetranslate` 实时翻译、`qwen-audio-3.1-asr-flash` 整段识别（手动提交；分说话人只用单人音频试过）。其余识别模型、只出文字的翻译模式、短期令牌仅对照文档。账号只用免费额度（2026-12-11）：`qwen3.5-livetranslate` 额度已用完，`qwen3-asr-flash`（含 `-realtime`）报 `Arrearage` |
 | OpenAI（`openai`）/ Gemini（`gemini`） | 实时对话、实时翻译、识别、短期令牌**都仅对照文档 / SDK，未真测** |
 | `echo` | 内置调试驱动，不需要密钥 |
+| 整段录音识别（`transcribe`） | 只用本地假的百炼服务和单测验过；经它真调 `qwen-audio-3.1-asr-flash` **还没做**（入口 `TestLiveWAV`，默认跳过） |
 | 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条 |
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
 | 节点之间（`talk`） | 只用 echo 和本机回环验过：没跨真机、没调真模型、没测 NAT 和牵线打洞；延迟数据只在内存里 |
@@ -107,6 +108,7 @@ contract/           统一契约：Frame、Mode、Sink、Model/Driver 接口、�
 queue/              单个接收方的有界帧队列：Reliable（背压）/ Realtime（丢旧帧并计数）
 hub/                一对多扇出分发：各订阅者独立队列与策略，支持按 Kind 过滤
 engine/             租户与会话生命周期、选路、超时、会话上限、用量/延迟钩子
+transcribe/         给客户端用：一段 WAV 录音 → 全文（语音输入）
 drivers/            模型驱动：echo、dashscope、openai、gemini
 stream/             机器身份（Ed25519）、能力凭证、撤销名单、Conn 抽象（WS / WebRTC）
 node/               节点协议（握手、talk）与信令牵线

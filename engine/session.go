@@ -240,6 +240,10 @@ func (s *Session) Send(ctx context.Context, f contract.Frame) error {
 	return s.otherIn.Put(ctx, f)
 }
 
+// InputDropped 返回到目前为止丢掉的输入音频帧数（模型跟不上、音频队列满了丢旧）。
+// 整段提交录音的调用方据此确认一帧都没丢，见 transcribe 包。
+func (s *Session) InputDropped() uint64 { return s.audioIn.Dropped() }
+
 // CloseInput 声明输入结束。模型会看到 In 被关闭。
 func (s *Session) CloseInput() {
 	s.audioIn.Close()
