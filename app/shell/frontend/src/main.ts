@@ -643,6 +643,8 @@ function openEditor(c: Channel | null) {
   $<HTMLInputElement>("ed-endpoint").placeholder = `留空 = 官方地址 ${p?.endpoint ?? ""}`;
   fillModels(driver, c?.models ?? (p?.models ?? []).map((m) => ({ id: m.id, title: m.title })));
   $("ed-delete").hidden = isNew;
+  $("ed-delete").dataset.armed = "";
+  $("ed-delete").textContent = "删除渠道";
   $<HTMLInputElement>("ed-key").value = "";
   $("ed-key-save").hidden = isNew;
   $("ed-key-clear").hidden = isNew;
@@ -695,16 +697,28 @@ function setupModels() {
   });
   $("editor").addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    const draft = editing;
     const ch = editorChannel();
     const key = $<HTMLInputElement>("ed-key").value.trim();
     try {
       const res = await call<{ id: string; state: State }>("saveChannel", { channel: ch });
       render(res.state);
-      if (!ch.id && key) {
-        render(await call("setKey", { id: res.id, key }));
+      if (key) {
+        try {
+          render(await call("setKey", { id: res.id, key }));
+        } catch (err) {
+          // 渠道已写入。重试应当修改它，不能再新增一个同名渠道。
+          const saved = res.state.channels.list.find((c) => c.id === res.id);
+          if (editing === draft && saved && !ch.id) {
+            openEditor(saved);
+            $<HTMLInputElement>("ed-key").value = key;
+          }
+          toast("渠道已保存，密钥未保存：" + message(err), true);
+          return;
+        }
       }
       toast(ch.id ? "渠道已保存" : "渠道已添加");
-      closeEditor();
+      if (editing === draft) closeEditor();
     } catch (e) {
       toast(message(e), true);
     }
@@ -733,7 +747,12 @@ function setupModels() {
     }
     if (await change("setKey", { id: editing!.id, key }, "密钥已保存")) input.value = "";
   });
-  $("ed-key-clear").addEventListener("click", () => change("clearKey", { id: editing!.id }, "密钥已清除"));
+  $("ed-key-clear").addEventListener("click", async () => {
+    const draft = editing!;
+    if (await change("clearKey", { id: draft.id }, "密钥已清除") && editing === draft) {
+      $<HTMLInputElement>("ed-key").value = "";
+    }
+  });
 }
 
 // ---- 常驻 ----
