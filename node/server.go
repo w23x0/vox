@@ -119,8 +119,8 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if err != nil {
 		return nil, err
 	}
-	if scoped(h.Op) {
-		if !tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil {
+	if h.Op != OpTalk {
+		if scoped(h.Op) && (!tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil) {
 			return nil, fmt.Errorf("%w：协作凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
 		}
 		// 由本机签发、本机执行，到期即停，无需为另一台机器预留时钟偏差。
@@ -154,9 +154,9 @@ func (s *ServerConn) Caller() Caller { return s.caller }
 
 func scoped(op string) bool { return op == OpCaption || op == OpTranslate || op == OpPlan }
 
-// ExpiresAt 是本次连接的截止时间。协作凭证严格到期，既有协议沿用握手的时钟容差。
+// ExpiresAt 是本次连接的截止时间。协作与牵线凭证严格到期，talk 沿用握手的时钟容差。
 func (s *ServerConn) ExpiresAt() time.Time {
-	if scoped(s.req.Op) {
+	if s.req.Op != OpTalk {
 		return s.caller.Grant.NotAfter
 	}
 	return s.caller.Grant.NotAfter.Add(stream.DefaultSkew)

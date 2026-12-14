@@ -179,6 +179,7 @@ func run(log *slog.Logger, o options) error {
 
 	var extra []entry.Route
 	var nodeSrv *nodegw.Server
+	var rv *node.Rendezvous
 	var revocations *nodegw.RevocationFile
 	var translationEngine *engine.Engine
 	if o.node || o.signal || o.relay || o.plan || o.translateConfig != "" {
@@ -245,7 +246,7 @@ func run(log *slog.Logger, o options) error {
 			nodeSrv.Talk = viewer.Serve
 		}
 		if o.signal {
-			rv := node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})
+			rv = node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.SignalPath, Handler: nodegw.SignalHandler(rv), Public: true})
 		}
 	}
@@ -279,7 +280,7 @@ func run(log *slog.Logger, o options) error {
 		_ = srv.Shutdown(sctx)
 	}()
 
-	if nodeSrv != nil {
+	if nodeSrv != nil || rv != nil {
 		// 撤销名单改了（vox token revoke）之后，进行中的会话也要断开，不只拦新连接。
 		go func() {
 			t := time.NewTicker(500 * time.Millisecond)
@@ -290,7 +291,14 @@ func run(log *slog.Logger, o options) error {
 					return
 				case <-t.C:
 					revocations.Refresh()
-					if n := nodeSrv.Recheck(); n > 0 {
+					n := 0
+					if nodeSrv != nil {
+						n += nodeSrv.Recheck()
+					}
+					if rv != nil {
+						n += rv.Recheck()
+					}
+					if n > 0 {
 						log.Info("node", "cut_revoked_calls", n)
 					}
 				}

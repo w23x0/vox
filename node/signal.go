@@ -44,9 +44,10 @@ type signalMsg struct {
 type Rendezvous struct {
 	opts AcceptOptions
 
-	mu    sync.Mutex
-	nodes map[string]*registration
-	seq   atomic.Uint64
+	mu     sync.Mutex
+	nodes  map[string]*registration
+	active map[*ServerConn]context.CancelFunc
+	seq    atomic.Uint64
 }
 
 type registration struct {
@@ -58,7 +59,7 @@ type registration struct {
 
 // NewRendezvous 创建牵线服务。o.Identity 是常开节点自己的身份（凭证由它签）。
 func NewRendezvous(o AcceptOptions) *Rendezvous {
-	return &Rendezvous{opts: o, nodes: map[string]*registration{}}
+	return &Rendezvous{opts: o, nodes: map[string]*registration{}, active: make(map[*ServerConn]context.CancelFunc)}
 }
 
 // Online 报告某个节点现在是否挂在这里。
@@ -69,11 +70,50 @@ func (r *Rendezvous) Online(id string) bool {
 	return ok
 }
 
+// Recheck 复查仍在登记或交换连接信息的双方。已建立的直连具有独立的数据权限，
+// 不再经过牵线服务；要停止内容分发，应撤销对应的数据或协商凭证。
+func (r *Rendezvous) Recheck() int {
+	r.mu.Lock()
+	calls := make(map[*ServerConn]context.CancelFunc, len(r.active))
+	for sc, cut := range r.active {
+		calls[sc] = cut
+	}
+	r.mu.Unlock()
+	n := 0
+	for sc, cut := range calls {
+		if r.revoked(sc) {
+			cut()
+			n++
+		}
+	}
+	return n
+}
+
+func (r *Rendezvous) revoked(sc *ServerConn) bool {
+	if r.opts.Revoked != nil {
+		for _, id := range sc.Caller().Grant.IDs {
+			if r.opts.Revoked(id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Serve 处理一条连接（register 或 connect），返回时连接已关闭。
 func (r *Rendezvous) Serve(ctx context.Context, conn stream.Conn) error {
 	sc, err := Accept(ctx, conn, r.opts)
 	if err != nil {
 		return err
+	}
+	ctx, cancel := context.WithDeadline(ctx, sc.ExpiresAt())
+	r.mu.Lock()
+	r.active[sc] = cancel
+	r.mu.Unlock()
+	defer func() { cancel(); r.mu.Lock(); delete(r.active, sc); r.mu.Unlock() }()
+	if r.revoked(sc) {
+		sc.Reject(stream.ErrRevoked)
+		return stream.ErrRevoked
 	}
 	switch sc.Request().Op {
 	case OpRegister:
@@ -89,9 +129,6 @@ func (r *Rendezvous) Serve(ctx context.Context, conn stream.Conn) error {
 func (r *Rendezvous) register(ctx context.Context, sc *ServerConn) error {
 	id := sc.Caller().ID
 	reg := &registration{sc: sc, done: make(chan struct{})}
-	// 凭证到期就断开，被调方得拿新凭证重新挂。
-	ctx, cancel := context.WithDeadline(ctx, sc.Caller().Grant.NotAfter.Add(stream.DefaultSkew))
-	defer cancel()
 	if err := sc.Welcome(ctx, Welcome{}); err != nil {
 		sc.Close()
 		return err
