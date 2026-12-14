@@ -64,14 +64,17 @@ func (s *settingsStore) load() (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	st := DefaultSettings()
+	st := new(DefaultSettings())
 	if err := json.Unmarshal(b, &st); err != nil {
 		return Settings{}, fmt.Errorf("设置文件 %s 内容损坏（没有改动它，请修好或挪走）：%w", s.path, err)
+	}
+	if st == nil {
+		return Settings{}, fmt.Errorf("设置文件 %s 应为对象，不能是 null（没有改动它）", s.path)
 	}
 	if err := st.validate(); err != nil {
 		return Settings{}, fmt.Errorf("设置文件 %s 内容不对（没有改动它，请修好或挪走）：%w", s.path, err)
 	}
-	return st, nil
+	return *st, nil
 }
 
 // update 读 → 改 → 检查 → 写。文件坏了不写。

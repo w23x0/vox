@@ -68,6 +68,7 @@ type DictationResult struct {
 }
 
 type recording struct {
+	gen    uint64
 	source string
 	start  time.Time
 	model  dictModel
@@ -233,30 +234,31 @@ func (c *Core) StartRecording(source string) error {
 		d.mu.Unlock()
 		return nil
 	}
+	r.gen = d.gen
 	d.rec = r // 先占住，录音设备打开期间的「松开」也能找到这段
 	d.level = 0
 	d.mu.Unlock()
 
 	stop, err := c.recorder.Record(m.rate, r.write)
+	// 在同一把锁下把 stop 交给 detach。打开期间已取消的录音由这里单独收尾。
+	d.mu.Lock()
+	if d.rec != r {
+		d.mu.Unlock()
+		if err == nil {
+			_ = stop()
+		}
+		return nil
+	}
 	if err != nil {
-		d.mu.Lock()
 		d.rec = nil
 		d.mu.Unlock()
 		close(r.done)
 		c.fail(err)
 		return err
 	}
-	r.mu.Lock()
 	r.stop = stop
-	r.mu.Unlock()
-	d.mu.Lock()
-	gone := d.rec != r
-	d.mu.Unlock()
-	if gone { // 设备打开得太慢，这期间已经松开 / 取消并放弃了这段：别把录音设备留开着
-		_ = stop()
-		return nil
-	}
 	r.timer = time.AfterFunc(maxRecording, func() { c.stopRecording(r) })
+	d.mu.Unlock()
 	c.dictationChanged()
 	go c.watchLevel(r)
 	return nil
@@ -302,21 +304,10 @@ func (c *Core) detach(want *recording) (*recording, error) {
 	if r.timer != nil {
 		r.timer.Stop()
 	}
-	r.mu.Lock()
-	stop := r.stop
-	r.mu.Unlock()
-	if stop == nil { // 设备还没打开好就松开了：等 StartRecording 打开后再停
-		for i := 0; i < 100 && stop == nil; i++ {
-			time.Sleep(20 * time.Millisecond)
-			r.mu.Lock()
-			stop = r.stop
-			r.mu.Unlock()
-		}
-		if stop == nil {
-			return r, errors.New("录音设备打开太慢")
-		}
+	if r.stop == nil {
+		return r, errors.New("录音结束时设备尚未就绪")
 	}
-	return r, stop()
+	return r, r.stop()
 }
 
 func (c *Core) stopRecording(want *recording) {
@@ -344,16 +335,20 @@ func (c *Core) stopRecording(want *recording) {
 	}
 	d := &c.dict
 	d.mu.Lock()
-	j := &job{gen: d.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
+	if c.closing.Load() || r.gen != d.gen {
+		d.mu.Unlock()
+		return
+	}
 	if d.pending >= maxQueued {
 		d.mu.Unlock()
 		c.fail(errors.New("前面还有好几段在识别，这段没有排上，请稍后再说"))
 		return
 	}
 	d.pending++
+	// 和 Close 在同一把锁下发送，队列容量为 maxQueued。
+	d.jobs <- &job{gen: r.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
 	d.mu.Unlock()
 	c.dictationChanged()
-	d.jobs <- j // 通道容量 = maxQueued，不会卡住
 }
 
 // CancelDictation 丢掉正在录的这段，并取消正在识别和排队中的段。

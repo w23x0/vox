@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +85,61 @@ func (f *fakeRecorder) Record(rate int, onData func([]byte)) (func() error, erro
 }
 
 func (f *fakeRecorder) Close() {}
+
+type delayedRecorder struct {
+	opened chan struct{}
+	finish chan struct{}
+	err    error
+	stops  atomic.Int32
+}
+
+func (r *delayedRecorder) Record(int, func([]byte)) (func() error, error) {
+	close(r.opened)
+	<-r.finish
+	if r.err != nil {
+		return nil, r.err
+	}
+	return func() error {
+		r.stops.Add(1)
+		return nil
+	}, nil
+}
+
+func (r *delayedRecorder) Close() {}
+
+func TestCancelWhileOpeningRecorder(t *testing.T) {
+	noPortal(t)
+	for _, tc := range []struct {
+		name  string
+		err   error
+		stops int32
+	}{{"success", nil, 1}, {"failure", errors.New("设备不可用"), 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			r := &delayedRecorder{opened: make(chan struct{}), finish: make(chan struct{}), err: tc.err}
+			h.core.recorder = r
+			started := make(chan error, 1)
+			go func() { started <- h.core.StartRecording(SourceWindow) }()
+			<-r.opened
+			h.core.dict.mu.Lock()
+			detached := h.core.dict.rec.done
+			h.core.dict.mu.Unlock()
+			go func() {
+				<-detached
+				close(r.finish)
+			}()
+			h.core.CancelDictation()
+			<-started
+			if got := r.stops.Load(); got != tc.stops {
+				t.Fatalf("设备关闭了 %d 次，预期 %d 次", got, tc.stops)
+			}
+			st := h.core.Dictation()
+			if st.State != "idle" || st.Last == nil || st.Last.Message != "已取消" || h.up.count() != 0 {
+				t.Fatalf("取消后状态异常：%+v", st)
+			}
+		})
+	}
+}
 
 func (f *fakeRecorder) count() int {
 	f.mu.Lock()

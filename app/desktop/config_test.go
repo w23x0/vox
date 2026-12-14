@@ -137,15 +137,19 @@ func TestConfigBrokenAndKeys(t *testing.T) {
 
 	// 弄坏设置文件：同样。
 	setPath := filepath.Join(cfg, settingsFile)
-	os.WriteFile(setPath, []byte(`{"output":"loud"}`), 0o600)
-	if st := h.core.State(); st.SettingsError == "" {
-		t.Fatal("坏的设置文件应当报出来")
-	}
-	if err := h.callErr("updateSettings", map[string]any{"output": "paste"}); err == nil {
-		t.Fatal("坏设置文件时不能改")
-	}
-	if b, _ := os.ReadFile(setPath); string(b) != `{"output":"loud"}` {
-		t.Fatalf("坏设置文件被改了：%s", b)
+	for _, bad := range []string{`{"output":"loud"}`, "null"} {
+		if err := os.WriteFile(setPath, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st := h.core.State(); st.SettingsError == "" {
+			t.Fatal("坏的设置文件应当报出来")
+		}
+		if err := h.callErr("updateSettings", map[string]any{"output": "clipboard"}); err == nil {
+			t.Fatal("坏设置文件时不能改")
+		}
+		if b, _ := os.ReadFile(setPath); string(b) != bad {
+			t.Fatalf("坏设置文件被改了：%s", b)
+		}
 	}
 
 	// 密钥文件权限太宽：报出来，不读出密钥。
