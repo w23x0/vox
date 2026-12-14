@@ -39,21 +39,22 @@ func cleanPCM(pcm []byte, rate int) []byte {
 	if n < block {
 		return append([]byte(nil), pcm...)
 	}
-	x := make([]float64, n)
-	for i := range x {
-		x[i] = float64(int16(binary.LittleEndian.Uint16(pcm[2*i:]))) / 32768
+	// 两遍都直接读原始 PCM。20 分钟的 16 kHz 录音无需再分配约 146 MiB 的浮点副本。
+	sample := func(i int) float64 {
+		return float64(int16(binary.LittleEndian.Uint16(pcm[2*i:]))) / 32768
 	}
 
 	// 每 10 ms 一块的电平。
 	nb := (n + block - 1) / block
 	rms := make([]float64, nb)
 	for b := range nb {
-		seg := x[b*block : min(n, (b+1)*block)]
+		begin, end := b*block, min(n, (b+1)*block)
 		var s float64
-		for _, v := range seg {
+		for i := begin; i < end; i++ {
+			v := sample(i)
 			s += v * v
 		}
-		rms[b] = math.Sqrt(s / float64(len(seg)))
+		rms[b] = math.Sqrt(s / float64(end-begin))
 	}
 	// 底噪按最安静的 10% 估；说话的门限比底噪高 10 dB，但不高于 dictate 的 −45 dBFS，也不低于 −55 dBFS。
 	sorted := append([]float64(nil), rms...)
@@ -90,7 +91,15 @@ func cleanPCM(pcm []byte, rate int) []byte {
 			}
 		}
 	}
-	// 增益按 dB 平滑过渡（线性域里从 +30 dB 落回 0 dB 太慢，停顿开头会多抬一截），块内线性插值，不出咔嗒声。
+	// 裁首尾静音，前后各留 trimPadMs。找不到说话就不裁。
+	start, stop := 0, n
+	if first >= 0 {
+		pad := rate * trimPadMs / 1000
+		start = max(0, first*block-pad)
+		stop = min(n, (last+1)*block+pad)
+	}
+	out := make([]byte, 2*(stop-start))
+	// 增益按 dB 平滑过渡，块内线性插值。
 	coef := 1 - math.Exp(-float64(agcBlockMs)/agcSmoothMs)
 	gainDB := 20 * math.Log10(gain)
 	want := func(b int) float64 {
@@ -105,24 +114,13 @@ func cleanPCM(pcm []byte, rate int) []byte {
 		g += (want(b) - g) * coef
 		end := min(n, (b+1)*block)
 		step := (dbToLin(g) - from) / float64(end-b*block)
-		cur := from
-		for i := b * block; i < end; i++ {
+		begin := max(b*block, start)
+		cur := from + float64(begin-b*block)*step
+		for i := begin; i < min(end, stop); i++ {
 			cur += step
-			x[i] = softLimit(x[i] * cur)
+			v := math.Round(softLimit(sample(i)*cur) * 32768)
+			binary.LittleEndian.PutUint16(out[2*(i-start):], uint16(int16(v)))
 		}
-	}
-
-	// 裁首尾静音：从第一块到最后一块说话，前后各留 trimPadMs。找不到说话就不裁（前面已经按峰值排除了没声音的录音）。
-	start, end := 0, n
-	if first >= 0 {
-		pad := rate * trimPadMs / 1000
-		start = max(0, first*block-pad)
-		end = min(n, (last+1)*block+pad)
-	}
-	out := make([]byte, 2*(end-start))
-	for i := start; i < end; i++ {
-		v := math.Round(x[i] * 32768)
-		binary.LittleEndian.PutUint16(out[2*(i-start):], uint16(int16(min(max(v, -32768), 32767))))
 	}
 	return out
 }
@@ -132,5 +130,7 @@ func softLimit(x float64) float64 {
 	if math.Abs(x) <= 0.5 {
 		return x
 	}
-	return agcLimit * math.Tanh(x/agcLimit)
+	// 只压超过 0.5 的部分，让分界处的振幅和斜率都连续。
+	const span = agcLimit - 0.5
+	return math.Copysign(0.5+span*math.Tanh((math.Abs(x)-0.5)/span), x)
 }

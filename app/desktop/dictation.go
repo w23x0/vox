@@ -83,8 +83,6 @@ const (
 	// 累计有声音的帧够 speechToArm 才算「开口说过话」，之前的静音不计（不会一开始就自己结束）。
 	vadFrameMs  = 20
 	speechToArm = 200 * time.Millisecond
-	// 自动结束后这么短时间内再按热键（按一下开始、再按一下结束的用法），当作用户本来想按的「结束」，不开新的一段。
-	autoStopGrace = 1500 * time.Millisecond
 )
 
 // vadThreshold 是一帧（20 ms）均方值的门限：−45 dBFS。
@@ -117,20 +115,21 @@ type DictationResult struct {
 }
 
 type recording struct {
-	id      uint64
-	live    *transcribe.Live // 在 dict.mu 和 r.mu 下接入，之后不变
-	liveErr string           // 想边说边出字但没开成的原因
-	gen     uint64
-	keepGen uint64 // 开始时保留录音的代数：之后清除过就不再保留这段
-	source  string
-	hold    bool // 热键按住说话：松开热键就结束
-	start   time.Time
-	max     time.Duration // 到点自动结束（Settings.MaxSeconds）
-	model   dictModel
-	set     Settings
-	stop    func() error
-	timer   *time.Timer
-	done    chan struct{} // 关闭后电平协程退出
+	id       uint64
+	live     *transcribe.Live // 在 dict.mu 和 r.mu 下接入，之后不变
+	liveErr  string           // 想边说边出字但没开成的原因
+	gen      uint64
+	keepGen  uint64 // 开始时保留录音的代数：之后清除过就不再保留这段
+	source   string
+	hold     bool // 热键按住说话：松开热键就结束
+	start    time.Time
+	max      time.Duration // 到点自动结束（Settings.MaxSeconds）
+	model    dictModel
+	set      Settings
+	stop     func() error
+	stopping bool // 正在关录音设备，受 dict.mu 保护
+	timer    *time.Timer
+	done     chan struct{} // 关闭后电平协程退出
 
 	mu    sync.Mutex
 	pcm   bytes.Buffer
@@ -227,7 +226,6 @@ type dictation struct {
 	preview   string // 边说边出字的预览，属于 previewID 那段录音
 	previewID uint64
 	lives     map[*transcribe.Live]context.CancelFunc // 还开着的实时识别会话（录音中、排队中、识别中）
-	autoStop  time.Time                               // 最近一次自动结束「按一下开始」的热键录音的时间
 }
 
 // dictModel 是这次语音输入用的模型。
@@ -354,12 +352,6 @@ func (c *Core) StartRecording(source string) error {
 		}
 		return nil
 	}
-	if source == SourceHotkey && !d.autoStop.IsZero() && time.Since(d.autoStop) < autoStopGrace {
-		// 刚自动结束了一段（说完静音 / 到了上限），用户这一下本来是想结束它：不再开新的一段。
-		d.autoStop = time.Time{}
-		d.mu.Unlock()
-		return nil
-	}
 	gen := d.gen
 	d.mu.Unlock()
 
@@ -483,7 +475,7 @@ func (c *Core) watchLevel(r *recording) {
 		case <-t.C:
 			l, audible := r.takeLevel()
 			c.dict.mu.Lock()
-			cur := c.dict.rec == r && c.dict.gen == r.gen
+			cur := c.dict.rec == r && !r.stopping && c.dict.gen == r.gen
 			if cur {
 				c.dict.level = l
 				if wantLive && audible && time.Since(r.start) >= minRecording {
@@ -513,20 +505,27 @@ func (c *Core) detach(want *recording) (*recording, error) {
 	d := &c.dict
 	d.mu.Lock()
 	r := d.rec
-	if r == nil || (want != nil && r != want) {
+	if r == nil || r.stopping || (want != nil && r != want) {
 		d.mu.Unlock()
 		return nil, nil
 	}
-	d.rec = nil
-	d.mu.Unlock()
+	// 设备正在关闭时，另一次「结束」仍然指向这一段。关好后马上允许录下一段。
+	r.stopping = true
 	close(r.done)
 	if r.timer != nil {
 		r.timer.Stop()
 	}
 	if r.stop == nil {
+		d.rec = nil // 设备还在打开中，由 StartRecording 负责收尾
+		d.mu.Unlock()
 		return r, errors.New("录音结束时设备尚未就绪")
 	}
-	return r, r.stop()
+	d.mu.Unlock()
+	err := r.stop()
+	d.mu.Lock()
+	d.rec = nil
+	d.mu.Unlock()
+	return r, err
 }
 
 // note 非空 = 自动结束（到了时长上限、说完静音），写进结果里。
@@ -534,11 +533,6 @@ func (c *Core) stopRecording(want *recording, note string) {
 	r, err := c.detach(want)
 	if r == nil {
 		return
-	}
-	if note != "" && r.source == SourceHotkey && !r.hold {
-		c.dict.mu.Lock()
-		c.dict.autoStop = time.Now()
-		c.dict.mu.Unlock()
 	}
 	dur := time.Since(r.start)
 	r.mu.Lock()

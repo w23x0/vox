@@ -480,9 +480,29 @@ async function dictation(kind) {
       await say(800);
       await delay(1500);
       check(history().length === n + 3 && asrLog.length === a1 + 1, "选的设备不在时不该录别的设备去识别");
+
+      // 静音自动结束。先让 quiet.monitor 安静超过设定时长，再播放一秒声音和两秒静音。
+      setSettings({ microphone: "", hotkeyMode: "toggle", silenceStopMs: 1000, output: "history" });
+      const sample = toneWav(3);
+      sample.fill(0, 44 + 16000 * 2);
+      fs.writeFileSync("/tmp/speech-pause.wav", sample);
+      await say(60);
+      await waitFor(() => trayEnabled("结束并识别"), "开启静音自动结束");
+      await delay(1200);
+      check(trayEnabled("结束并识别"), "开口前静音不能结束录音");
+      const speech = daemon("paplay", ["-d", "quiet", "/tmp/speech-pause.wav"]);
+      await waitFor(() => history().length === n + 4, "说完后自动结束，交付一次", 7000);
+      const end = history()[n + 3];
+      check(/静音 1.0 秒，自动结束/.test(end.delivery) && asrLog.length === a1 + 2
+        && asrLog[a1 + 1].bytes < 16000 * 2 * 2, "自动结束并裁剪多余静音：" + JSON.stringify(end));
+      await say(60);
+      await waitFor(() => trayEnabled("结束并识别"), "自动结束后马上按热键能开新的一段", 2500);
+      trayClick("取消录音和识别");
+      await waitFor(() => !trayEnabled("取消录音和识别"), "取消新一段");
+      await waitFor(() => speech.exitCode === 0, "播放合成语音结束");
     } finally {
       pactl("set-default-source", "vt.monitor");
-      setSettings({ microphone: "" });
+      setSettings({ microphone: "", hotkeyMode: "hold", silenceStopMs: 0, output: "paste" });
     }
 
     // 边说边出字（假的实时识别服务）：按住时托盘提示里出预览；松开后只把定稿全文粘进独立的输入框一次。

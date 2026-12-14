@@ -141,6 +141,18 @@ func TestCleanClipping(t *testing.T) {
 	}
 }
 
+func TestLimiterContinuous(t *testing.T) {
+	last := 0.0
+	for i := 0; i <= 2*32768; i++ {
+		x := float64(i) / 32768
+		y := softLimit(x)
+		if y < last || y-last > 1.0001/32768 || y > agcLimit || y != -softLimit(-x) {
+			t.Fatalf("限幅输出在 %.6f 处不连续或超过范围：%.6f → %.6f", x, last, y)
+		}
+		last = y
+	}
+}
+
 // 首尾各 1 秒静音：裁掉，但前后各留 200 ms，开头那段话一个样本也不少。
 func TestCleanTrim(t *testing.T) {
 	speech := tone(1, -20)

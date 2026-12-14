@@ -81,17 +81,14 @@ func TestSilenceAutoStop(t *testing.T) {
 	if d := time.Since(stopped); d < 450*time.Millisecond || d > 1500*time.Millisecond {
 		t.Fatalf("静音 %v 后才结束", d)
 	}
-	// 用户紧接着按热键（本想结束）：不开新的一段。
-	h.core.StartRecording(SourceHotkey)
 	res := h.waitResult(before)
 	if !res.OK || !strings.Contains(res.Message, "说完后静音 0.5 秒，自动结束") || h.up.count() != 1 || h.rec.count() != 1 {
 		t.Fatalf("自动结束：%+v（上游 %d 次，开设备 %d 次）", res, h.up.count(), h.rec.count())
 	}
-	// 过了这一小会儿再按：正常开始。
-	time.Sleep(autoStopGrace)
+	// 结果已经交付，立刻按一次热键也要开始新一段，不能把它当成上一段的「结束」吞掉。
 	h.core.StartRecording(SourceHotkey)
 	if s := h.core.Dictation(); s.State != "recording" {
-		t.Fatalf("过一会儿再按应当开始：%+v", s)
+		t.Fatalf("自动结束后再次按下应该正常开始：%+v", s)
 	}
 	h.core.CancelDictation()
 
@@ -148,7 +145,6 @@ func TestAutoStopRace(t *testing.T) {
 		if n := h.up.count() - calls; n > 1 {
 			t.Fatalf("第 %d 种：识别了 %d 次", i, n)
 		}
-		time.Sleep(autoStopGrace)
 	}
 }
 
@@ -161,7 +157,10 @@ func TestTrayRetry(t *testing.T) {
 	}
 	h.call("updateSettings", map[string]bool{"keepAudio": true})
 	h.up.set(func(u *upstream) {
-		u.reply = func(w http.ResponseWriter) { w.WriteHeader(401); w.Write([]byte(`{"code":"InvalidApiKey","message":"bad"}`)) }
+		u.reply = func(w http.ResponseWriter) {
+			w.WriteHeader(401)
+			w.Write([]byte(`{"code":"InvalidApiKey","message":"bad"}`))
+		}
 	})
 	h.say(SourceHotkey, 400*time.Millisecond)
 	if m := TrayMenuFor(h.core.dictationStatus()); !m.Retry || !m.Start || m.Stop || m.Cancel {
