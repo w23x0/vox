@@ -66,9 +66,10 @@ func collaborationURL(raw string) error {
 	return errors.New("协作连接需要 wss:// 地址，ws:// 只用于本机回环，地址中不能附带凭据")
 }
 
-func cmdTranslate(args []string) error {
+func cmdTranslate(args []string) (result error) {
 	fs := flag.NewFlagSet("vox translate", flag.ContinueOnError)
 	ip := identityFlag(fs)
+	plan := planOptions(fs)
 	address := fs.String("url", "", "代译服务地址 wss://…/v1/node")
 	tokenFile := fs.String("token-file", "", "签发给发声方的 translate 凭证文件")
 	allow := fs.Bool("send-voice", false, "允许发送标准输入的单声道 PCM16 小端原声")
@@ -132,6 +133,16 @@ func cmdTranslate(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if plan.file != "" {
+		agreement, err := plan.start(ctx, *address, o, tr.Route, routing.Translate)
+		if err != nil {
+			return err
+		}
+		defer finishPlan(agreement, &result)
+		ctx = agreement.Context()
+	} else if plan.track != "" {
+		return errors.New("-track 仅与 -plan-file 同时使用")
+	}
 	conn, err := streamws.Dial(ctx, *address)
 	if err != nil {
 		return err

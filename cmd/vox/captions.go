@@ -16,14 +16,16 @@ import (
 
 	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
 // vox captions 只传已生成的译文。凭证限定方向，收端向 stdout 写 JSON 行，发端从 stdin 逐行读。
-func cmdCaptions(args []string) error {
+func cmdCaptions(args []string) (result error) {
 	fs := flag.NewFlagSet("vox captions", flag.ContinueOnError)
 	ip := identityFlag(fs)
+	plan := planOptions(fs)
 	url := fs.String("url", "", "字幕中继地址 ws(s)://…/v1/node")
 	path := fs.String("token-file", "", "服务端给本机签发的 caption 凭证文件")
 	if err := fs.Parse(args); err != nil {
@@ -45,17 +47,41 @@ func cmdCaptions(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	o := node.DialOptions{Identity: id, Token: strings.TrimSpace(string(b))}
+	r, err := captiongw.AuthorizedRoute(o)
+	if err != nil {
+		return err
+	}
+	if plan.file == "" && plan.track != "" {
+		return errors.New("-track 仅与 -plan-file 同时使用")
+	}
+	if plan.file != "" && r.From == id.ID() {
+		agreement, err := plan.start(ctx, *url, o, r, routing.Relay)
+		if err != nil {
+			return err
+		}
+		defer finishPlan(agreement, &result)
+		ctx = agreement.Context()
+	}
 	conn, err := streamws.Dial(ctx, *url)
 	if err != nil {
 		return err
 	}
-	link, err := captiongw.Open(ctx, conn, node.DialOptions{Identity: id, Token: strings.TrimSpace(string(b))})
+	link, err := captiongw.Open(ctx, conn, o)
 	if err != nil {
 		return err
 	}
 	defer link.Close()
 	if !link.Sender() {
 		fmt.Fprintln(os.Stderr, "已订阅译文字幕")
+		if plan.file != "" {
+			agreement, err := plan.start(ctx, *url, o, r, "")
+			if err != nil {
+				return err
+			}
+			defer finishPlan(agreement, &result)
+			ctx = agreement.Context()
+		}
 		enc := json.NewEncoder(os.Stdout)
 		for {
 			c, err := link.Recv(ctx)
