@@ -23,6 +23,59 @@ func TestLocalTranslation(t *testing.T) {
 	f := setup(t)
 	b := f.open(f.b, f.issue(f.route, f.b))
 	a := f.open(f.a, f.issue(f.route, f.a))
+	tenant, calls := dashTranslation(t, f)
+	params, _ := json.Marshal(map[string]string{"target_language": a.Route().Language})
+	s, err := tenant.Open(f.ctx, engine.OpenOptions{Profile: "live", Mode: contract.Duplex, Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := s.Subscribe(queue.Reliable, 16)
+	remote := s.Subscribe(queue.Reliable, 16)
+	s.Start()
+	if err := s.Send(f.ctx, contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{1, 2, 3, 4}}); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseInput()
+	if err := a.Forward(f.ctx, remote); err != nil {
+		t.Fatal(err)
+	}
+	<-s.Done()
+	if err := s.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.End(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var source, audio bool
+	for frame := range local.C() {
+		if frame.Kind == contract.KindAudio {
+			audio = true
+		}
+		if frame.Codec == contract.CodecCaption {
+			var c contract.Caption
+			if err := json.Unmarshal(frame.Data, &c); err != nil {
+				t.Fatal(err)
+			}
+			if c.Role == contract.CaptionSource {
+				source = true
+			}
+		}
+	}
+	if !source || !audio || calls.Load() != 1 {
+		t.Fatalf("source %v, audio %v, upstream connections %d", source, audio, calls.Load())
+	}
+	for i, text := range []string{"See", "See you."} {
+		got, err := b.Recv(f.ctx)
+		want := contract.Caption{Role: contract.CaptionTarget, ID: "t1", Ref: "s1", Text: text, Final: i == 1}
+		if err != nil || got != want {
+			t.Fatalf("B got %+v, %v", got, err)
+		}
+	}
+	f.expectEnd(b, io.EOF)
+	f.expectEnd(a, io.EOF)
+}
+
+func dashTranslation(t *testing.T, f *fixture) (*engine.Tenant, *atomic.Int32) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -75,61 +128,14 @@ func TestLocalTranslation(t *testing.T) {
 			}
 		}
 	}))
-	defer upstream.Close()
+	t.Cleanup(upstream.Close)
 	eng := engine.New(nil)
-	defer eng.Shutdown(context.Background())
+	t.Cleanup(func() { eng.Shutdown(context.Background()) })
 	cfg, _ := json.Marshal(map[string]string{"endpoint": upstream.URL, "model": "qwen3.8-livetranslate-flash-realtime", "api_key": "fake-test-key"})
 	tenant, err := eng.AddTenant(engine.TenantConfig{ID: "A", Profiles: map[string]engine.Profile{"live": {Driver: "dashscope", Config: cfg}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	params, _ := json.Marshal(map[string]string{"target_language": a.Route().Language})
-	s, err := tenant.Open(f.ctx, engine.OpenOptions{Profile: "live", Mode: contract.Duplex, Params: params})
-	if err != nil {
-		t.Fatal(err)
-	}
-	local := s.Subscribe(queue.Reliable, 16)
-	remote := s.Subscribe(queue.Reliable, 16)
-	s.Start()
-	if err := s.Send(f.ctx, contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{1, 2, 3, 4}}); err != nil {
-		t.Fatal(err)
-	}
-	s.CloseInput()
-	if err := a.Forward(f.ctx, remote); err != nil {
-		t.Fatal(err)
-	}
-	<-s.Done()
-	if err := s.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.End(f.ctx); err != nil {
-		t.Fatal(err)
-	}
-	var source, audio bool
-	for frame := range local.C() {
-		if frame.Kind == contract.KindAudio {
-			audio = true
-		}
-		if frame.Codec == contract.CodecCaption {
-			var c contract.Caption
-			if err := json.Unmarshal(frame.Data, &c); err != nil {
-				t.Fatal(err)
-			}
-			if c.Role == contract.CaptionSource {
-				source = true
-			}
-		}
-	}
-	if !source || !audio || calls.Load() != 1 {
-		t.Fatalf("source %v, audio %v, upstream connections %d", source, audio, calls.Load())
-	}
-	for i, text := range []string{"See", "See you."} {
-		got, err := b.Recv(f.ctx)
-		want := contract.Caption{Role: contract.CaptionTarget, ID: "t1", Ref: "s1", Text: text, Final: i == 1}
-		if err != nil || got != want {
-			t.Fatalf("B got %+v, %v", got, err)
-		}
-	}
-	f.expectEnd(b, io.EOF)
-	f.expectEnd(a, io.EOF)
+
+	return tenant, &calls
 }

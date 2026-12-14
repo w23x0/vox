@@ -45,6 +45,9 @@ type Server struct {
 	Talk func(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant) error
 	// Caption 接字幕中继，同样受撤销、到期和 Admit 约束，不需要模型租户。
 	Caption func(ctx context.Context, sc *node.ServerConn) error
+	// Translate 只接获准的原声代译，Plan 只协商。分别启用，互不授予其他操作。
+	Translate func(ctx context.Context, sc *node.ServerConn) error
+	Plan      func(ctx context.Context, sc *node.ServerConn) error
 	// Admit 在握手通过、交给上层之前调用，可以做限流、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的连接会再调一次。
 	Admit func(node.Caller, node.Request) error
@@ -146,6 +149,15 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	}
 	req, caller := sc.Request(), sc.Caller()
 	var ten *engine.Tenant
+	var serve func(context.Context, *node.ServerConn) error
+	switch req.Op {
+	case node.OpCaption:
+		serve = s.Caption
+	case node.OpTranslate:
+		serve = s.Translate
+	case node.OpPlan:
+		serve = s.Plan
+	}
 	switch {
 	case req.Op == node.OpTalk && s.Talk != nil:
 		ten, err = s.tenant()
@@ -153,8 +165,8 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 			sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
 			return err
 		}
-	case req.Op == node.OpCaption && s.Caption != nil:
-		// 转发现成的译文，不查模型配置。
+	case serve != nil:
+		// 各部署独立配置协作权限和代译租户。
 	default:
 		sc.Reject(fmt.Errorf("%w：这里不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
@@ -174,8 +186,8 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		sc.Reject(err)
 		return err
 	}
-	if req.Op == node.OpCaption {
-		return s.Caption(cctx, sc)
+	if serve != nil {
+		return serve(cctx, sc)
 	}
 	return s.Talk(cctx, sc, ten)
 }

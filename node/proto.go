@@ -1,7 +1,7 @@
 // Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后按操作分流：
 //
 //   - talk：两个互相允许的节点之间「起点说话、终点看字」（见 talk.go，上层在 gateway/peergw）；
-//   - caption：指定两端经服务器传译文字幕，复用 talk 的帧和结束消息（gateway/captiongw）；
+//   - caption / translate / plan：指定两端传译文、委托翻译或只协商，权限分别签发（gateway/captiongw）；
 //   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
 //
 // 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket 直连，
@@ -51,10 +51,12 @@ const (
 
 // 操作。
 const (
-	OpRegister = "register"
-	OpConnect  = "connect"
-	OpTalk     = "talk"
-	OpCaption  = "caption"
+	OpRegister  = "register"
+	OpConnect   = "connect"
+	OpTalk      = "talk"
+	OpCaption   = "caption"
+	OpTranslate = "translate"
+	OpPlan      = "plan"
 )
 
 const challengeSize = 32
@@ -83,7 +85,7 @@ type Welcome struct {
 	NotAfter int64 `json:"not_after"` // 凭证到期（unix 秒）；到期服务端断开
 	// Proof 是节点用自己的身份对这次握手的签名（见 transcript），证明调用方连到的就是凭证里那个节点。
 	Proof []byte `json:"proof"`
-	// Talk 只在 talk 时有，内容由上层定义（gateway/peergw）。
+	// Talk 是业务层的握手回复。
 	Talk json.RawMessage `json:"talk,omitempty"`
 }
 
@@ -136,6 +138,7 @@ type wireError struct {
 var (
 	ErrBadRequest = errors.New("node: 请求格式不对")
 	ErrDenied     = errors.New("node: 对方拒绝了这次请求")
+	ErrLimit      = errors.New("node: 服务用量或并发已达上限")
 	ErrNoRoute    = errors.New("node: 对方没有能用的路线")
 	ErrOffline    = errors.New("node: 要连的节点不在线")
 	ErrClosed     = errors.New("node: 连接已断开")
@@ -157,6 +160,7 @@ var errorCodes = []struct {
 	{"holder", stream.ErrHolder},
 	{"bad_request", ErrBadRequest},
 	{"denied", ErrDenied},
+	{"limit", ErrLimit},
 	{"no_route", ErrNoRoute},
 	{"offline", ErrOffline},
 	{"unsupported", contract.ErrUnsupported},

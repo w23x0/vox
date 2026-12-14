@@ -92,10 +92,10 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	switch h.Op {
 	case OpTalk:
 		need = stream.RightTalk
-	case OpCaption:
-		need = stream.RightCaption
+	case OpCaption, OpTranslate, OpPlan:
+		need = map[string]stream.Rights{OpCaption: stream.RightCaption, OpTranslate: stream.RightTranslate, OpPlan: stream.RightPlan}[h.Op]
 		if h.Target != "" || len(h.Params) != 0 {
-			return nil, fmt.Errorf("%w：字幕中继的收发范围由凭证指定", ErrBadRequest)
+			return nil, fmt.Errorf("%w：协作的收发范围由凭证指定", ErrBadRequest)
 		}
 	case OpRegister:
 		need = stream.RightSignal
@@ -119,9 +119,9 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if err != nil {
 		return nil, err
 	}
-	if h.Op == OpCaption {
+	if scoped(h.Op) {
 		if !tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil {
-			return nil, fmt.Errorf("%w：字幕凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
+			return nil, fmt.Errorf("%w：协作凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
 		}
 		// 由本机签发、本机执行，到期即停，无需为另一台机器预留时钟偏差。
 		if !at.Before(grant.NotAfter) {
@@ -152,9 +152,11 @@ func (s *ServerConn) Request() Request { return s.req }
 // Caller 返回验证过的调用方。
 func (s *ServerConn) Caller() Caller { return s.caller }
 
-// ExpiresAt 是本次连接的截止时间。字幕凭证严格到期，既有协议沿用握手的时钟容差。
+func scoped(op string) bool { return op == OpCaption || op == OpTranslate || op == OpPlan }
+
+// ExpiresAt 是本次连接的截止时间。协作凭证严格到期，既有协议沿用握手的时钟容差。
 func (s *ServerConn) ExpiresAt() time.Time {
-	if s.req.Op == OpCaption {
+	if scoped(s.req.Op) {
 		return s.caller.Grant.NotAfter
 	}
 	return s.caller.Grant.NotAfter.Add(stream.DefaultSkew)

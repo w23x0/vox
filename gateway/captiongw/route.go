@@ -1,5 +1,5 @@
-// Package captiongw 通过节点协议把已有的译文字幕从一台机器转发到指定的另一台。
-// 服务器签发每个方向的权限，不接触模型，也不依赖游戏账号、邀请方式或桌面环境。
+// Package captiongw 通过节点协议协商并转发译文。原声代译另行配置和授权。
+// 服务器签发每个方向的权限，不依赖游戏账号、邀请方式或桌面环境。
 package captiongw
 
 import (
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 )
 
@@ -47,6 +48,10 @@ func (r Route) validate() error {
 // Issue 给这一路的发送方或接收方签发一张专用凭证。两端分别签发，能单独撤销。
 // 所有字段都不含斜线，组合后小于 Scope 单项的 255 字节。对端不能在握手时另指定接收者。
 func (r Route) Issue(server *stream.Identity, holder string, expires time.Time) (*stream.Token, error) {
+	return r.issue(server, holder, expires, stream.RightCaption, contract.KindText, "")
+}
+
+func (r Route) issue(server *stream.Identity, holder string, expires time.Time, right stream.Rights, kind contract.Kind, extra string) (*stream.Token, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
 	}
@@ -55,9 +60,13 @@ func (r Route) Issue(server *stream.Identity, holder string, expires time.Time) 
 	}
 	pub, _ := stream.ParseID(holder)
 	scope := strings.Join([]string{r.Session, strings.ToLower(r.Language), r.From, r.To}, "/")
+	scopes := []string{scope}
+	if extra != "" {
+		scopes = append(scopes, extra)
+	}
 	t, err := stream.Issue(server, stream.NodeAddr(server.PublicKey()), stream.Caveats{
-		Rights: stream.RightCaption, Holder: pub, NotAfter: expires,
-		Scope: []string{scope}, Kinds: []contract.Kind{contract.KindText},
+		Rights: right, Holder: pub, NotAfter: expires,
+		Scope: scopes, Kinds: []contract.Kind{kind},
 	})
 	if err != nil {
 		return nil, err
@@ -72,7 +81,11 @@ func routeFor(g *stream.Grant, id string) (Route, error) {
 		stream.EncodeID(g.Holder) != id {
 		return Route{}, stream.ErrForbidden
 	}
-	p := strings.Split(scope[0], "/")
+	return parseRoute(scope[0], id)
+}
+
+func parseRoute(scope, id string) (Route, error) {
+	p := strings.Split(scope, "/")
 	if len(p) != 4 {
 		return Route{}, stream.ErrForbidden
 	}
@@ -84,4 +97,47 @@ func routeFor(g *stream.Grant, id string) (Route, error) {
 		return Route{}, stream.ErrHolder
 	}
 	return r, nil
+}
+
+// Translation 限定谁向哪个模型发送原声、谁付费、把结果交给谁。
+// Profile 是部署者给单个模型的名字，不能在连接上改用其他模型或额度。
+type Translation struct {
+	Route
+	Profile string
+	Payment routing.Payment
+}
+
+var profileName = regexp.MustCompile("^[a-zA-Z0-9_./:-]{1,160}$")
+
+func (t Translation) validModel() bool {
+	return profileName.MatchString(t.Profile) && (t.Payment == routing.Service || t.Payment == routing.Delegated)
+}
+
+// Issue 只给原声所有者签发。接收端仍使用单独的字幕凭证。
+func (t Translation) Issue(server *stream.Identity, expires time.Time) (*stream.Token, error) {
+	if !t.validModel() {
+		return nil, stream.ErrForbidden
+	}
+	return t.Route.issue(server, t.From, expires, stream.RightTranslate, contract.KindAudio, "!model/"+string(t.Payment)+"/"+t.Profile)
+}
+
+func translationFor(g *stream.Grant, id string) (Translation, error) {
+	scope := g.Scope()
+	if len(scope) != 2 || g.Rights != stream.RightTranslate || !g.AllowsKind(contract.KindAudio) || stream.EncodeID(g.Holder) != id {
+		return Translation{}, stream.ErrForbidden
+	}
+	// Scope 按字节排序，"!model/" 在任何合法会话名之前。
+	m := strings.SplitN(scope[0], "/", 3)
+	if len(m) != 3 || m[0] != "!model" {
+		return Translation{}, stream.ErrForbidden
+	}
+	r, err := parseRoute(scope[1], id)
+	if err != nil {
+		return Translation{}, err
+	}
+	t := Translation{Route: r, Profile: m[2], Payment: routing.Payment(m[1])}
+	if !t.validModel() || id != t.From {
+		return Translation{}, stream.ErrForbidden
+	}
+	return t, nil
 }

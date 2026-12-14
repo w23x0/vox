@@ -106,3 +106,31 @@ func TestOpenTokenRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegationRequiresMatchingRestrictedModel(t *testing.T) {
+	target := contract.TranslationTarget{Driver: "gemini", Model: "gemini-4-live-translate", Endpoint: defaultEndpoint, APIVersion: defaultAPIVersion}
+	driver := Driver{}
+	original := tokenConfig{Model: target.Model, Endpoint: target.Endpoint, APIVersion: target.APIVersion, Translate: true, Token: "auth_tokens/one"}
+	for _, change := range []func(*tokenConfig){
+		func(c *tokenConfig) { c.Model = "other-live-translate" },
+		func(c *tokenConfig) { c.Translate = false },
+		func(c *tokenConfig) { c.Transcribe = true },
+		func(c *tokenConfig) { c.APIVersion = "v1alpha" },
+		func(c *tokenConfig) { c.Endpoint = "https://other.invalid" },
+		func(c *tokenConfig) { c.Token = "long-key" },
+		func(c *tokenConfig) { c.Token = "auth_tokens/" },
+		func(c *tokenConfig) { c.Token = "auth_tokens/a\rb" },
+	} {
+		cfg := original
+		change(&cfg)
+		raw, _ := json.Marshal(cfg)
+		if value, err := driver.ExportTranslationToken(target, raw); err == nil || value != "" {
+			t.Fatalf("unrestricted grant exported")
+		}
+	}
+	for _, token := range []string{"", "long-key", "auth_tokens/", "auth_tokens/a\n"} {
+		if _, err := driver.ImportTranslationToken(target, token); err == nil {
+			t.Fatal("unexpected grant accepted")
+		}
+	}
+}

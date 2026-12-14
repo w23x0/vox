@@ -30,6 +30,9 @@ type OpenOptions struct {
 	Thread string
 	// Caller 原样记进 SessionInfo.Caller。
 	Caller string
+	// ReliableAudio 在模型跟不上时反压输入，不丢旧帧。使用方须并发读取输出，
+	// 否则两头的队列都满时可能互相等待。缺省仍按实时采集丢旧。
+	ReliableAudio bool
 }
 
 // Session 是一次交互。生命周期：Open → (Subscribe…) → Start → 结束（Done 关闭）。
@@ -47,7 +50,7 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// 输入按 Kind 分两条队列：音频走 Realtime（模型跟不上就丢旧帧），
+	// 输入按 Kind 分两条队列：音频默认走 Realtime（模型跟不上就丢旧帧），
 	// 文本/控制走 Reliable（打断信号一个都不能丢），再由 pump 合并成模型看到的一个 In。
 	audioIn *queue.Queue
 	otherIn *queue.Queue
@@ -156,6 +159,10 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 	}
 	stopGraft := context.AfterFunc(t.ctx, cancelBase)
 
+	audioPolicy := queue.Realtime
+	if o.ReliableAudio {
+		audioPolicy = queue.Reliable
+	}
 	s := &Session{
 		t:      t,
 		model:  model,
@@ -174,7 +181,7 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 			cancelT()
 			cancelBase()
 		},
-		audioIn: queue.New(queue.Realtime, audioInSize),
+		audioIn: queue.New(audioPolicy, audioInSize),
 		otherIn: queue.New(queue.Reliable, otherInSize),
 		out:     hub.New(),
 		done:    make(chan struct{}),
@@ -228,7 +235,7 @@ func (s *Session) Subscribe(p queue.Policy, size int, kinds ...contract.Kind) *h
 	return s.out.Subscribe(p, size, kinds...)
 }
 
-// Send 送入一帧输入。音频不会阻塞（满了丢旧）；文本/控制在模型跟不上时阻塞（背压）。
+// Send 送入一帧输入。音频默认不阻塞（满了丢旧，ReliableAudio 时等待）；文本/控制在模型跟不上时阻塞（背压）。
 func (s *Session) Send(ctx context.Context, f contract.Frame) error {
 	s.framesIn.Add(1)
 	if s.firstIn.Load() == 0 {

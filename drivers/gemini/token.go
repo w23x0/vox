@@ -108,3 +108,54 @@ func (Driver) OpenToken(raw json.RawMessage) (contract.Model, error) {
 	}
 	return &liveModel{cfg: c, translate: tc.Translate, transcribe: tc.Transcribe, token: tc.Token}, nil
 }
+
+// 代译只开放独立的翻译模型，使用上面的单次、锁模型的 Live 令牌。
+// 令牌本身是厂商的不透明字符串，最终由厂商核验。仅按文档和本地模拟上游验证。
+func translationModel(t contract.TranslationTarget) (*liveModel, error) {
+	if t.Driver != "gemini" || !strings.Contains(t.Model, "-live-translate") || strings.ContainsAny(t.Model, "/\\?# \t\r\n") || (t.APIVersion != "v1beta" && t.APIVersion != "v1alpha") {
+		return nil, contract.ErrNoToken
+	}
+	if _, err := tokenx.Endpoint(t.Endpoint); err != nil {
+		return nil, contract.ErrNoToken
+	}
+	return &liveModel{cfg: config{Model: t.Model, Endpoint: t.Endpoint, APIVersion: t.APIVersion}, translate: true}, nil
+}
+func (Driver) TranslationSpec(t contract.TranslationTarget) (contract.Spec, error) {
+	m, err := translationModel(t)
+	if err != nil {
+		return contract.Spec{}, err
+	}
+	return m.Spec(), nil
+}
+
+func validGrant(s string) bool {
+	if !strings.HasPrefix(s, tokenPrefix) || len(s) <= len(tokenPrefix) || len(s) > 8192 {
+		return false
+	}
+	for i := range s {
+		if s[i] < 33 || s[i] > 126 {
+			return false
+		}
+	}
+	return true
+}
+
+func (Driver) ExportTranslationToken(t contract.TranslationTarget, raw json.RawMessage) (string, error) {
+	if _, err := translationModel(t); err != nil {
+		return "", err
+	}
+	var c tokenConfig
+	if tokenx.Strict(raw, &c) != nil || !c.Translate || c.Transcribe || c.Model != t.Model || c.Endpoint != t.Endpoint || c.APIVersion != t.APIVersion || !validGrant(c.Token) {
+		return "", contract.ErrNoToken
+	}
+	return c.Token, nil
+}
+
+func (Driver) ImportTranslationToken(t contract.TranslationTarget, token string) (contract.Model, error) {
+	m, err := translationModel(t)
+	if err != nil || !validGrant(token) {
+		return nil, contract.ErrNoToken
+	}
+	m.token = token
+	return m, nil
+}

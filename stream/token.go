@@ -34,9 +34,13 @@ const (
 	RightSignal
 	// RightCaption：经这个节点中继特定的一路译文，收发方向由 Scope 和持有者共同限定。
 	RightCaption
+	// RightTranslate：把原声送给本节点，按凭证指定的模型和额度翻译成字幕。
+	RightTranslate
+	// RightPlan：只协商一路翻译需求，不授予收发正文或调用模型的权限。
+	RightPlan
 
 	// rightsIssuable 是现在能签发的权限；rightsAll 还包括保留位（解析和叠加时接受）。
-	rightsIssuable = RightTalk | RightSignal | RightCaption
+	rightsIssuable = RightTalk | RightSignal | RightCaption | RightTranslate | RightPlan
 	rightsAll      = rightsIssuable | rightReservedSubscribe | rightReservedCall
 )
 
@@ -56,6 +60,12 @@ func (r Rights) String() string {
 	}
 	if r&RightCaption != 0 {
 		s = append(s, "caption")
+	}
+	if r&RightTranslate != 0 {
+		s = append(s, "translate")
+	}
+	if r&RightPlan != 0 {
+		s = append(s, "plan")
 	}
 	if len(s) == 0 {
 		return "none"

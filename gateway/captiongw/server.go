@@ -51,6 +51,15 @@ func (s *Server) join(ctx context.Context, sc *node.ServerConn, r Route, send bo
 
 // Serve 接在 nodegw.Server 的 Caption 上。每条连接都经过握手、撤销和到期检查。
 func (s *Server) Serve(ctx context.Context, sc *node.ServerConn) error {
+	return s.serve(ctx, sc, true)
+}
+
+// Receive 只接受字幕接收端，给只开放代译、未开放字幕中继的部署使用。
+func (s *Server) Receive(ctx context.Context, sc *node.ServerConn) error {
+	return s.serve(ctx, sc, false)
+}
+
+func (s *Server) serve(ctx context.Context, sc *node.ServerConn, allowRelay bool) error {
 	c := sc.Caller()
 	r, err := routeFor(c.Grant, c.ID)
 	if err != nil {
@@ -58,6 +67,10 @@ func (s *Server) Serve(ctx context.Context, sc *node.ServerConn) error {
 		return err
 	}
 	send := c.ID == r.From
+	if send && !allowRelay {
+		sc.Reject(node.ErrDenied)
+		return node.ErrDenied
+	}
 	dst, err := s.join(ctx, sc, r, send)
 	if err != nil {
 		sc.Reject(err)
