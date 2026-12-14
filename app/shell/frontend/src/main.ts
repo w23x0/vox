@@ -94,6 +94,7 @@ interface Check {
 interface Diagnosis {
   checks: Check[];
   model?: string;
+  target?: string;
 }
 interface ModelTest {
   ok: boolean;
@@ -933,7 +934,16 @@ function renderApp(s: State) {
 
 // ---- 自检 ----
 const checkMark: Record<string, string> = { ok: "✓", warn: "!", error: "✗" };
+let testTarget: string | undefined;
+function resetDiagnosis() {
+  testTarget = undefined;
+  $<HTMLButtonElement>("model-test").disabled = true;
+  $("model-test-note").textContent = "请先点「检查」确认要测试的模型。";
+  $("model-test-result").hidden = true;
+  $("checks").hidden = true;
+}
 async function diagnose() {
+  resetDiagnosis();
   let d: Diagnosis;
   try {
     d = await call<Diagnosis>("diagnose");
@@ -954,13 +964,16 @@ async function diagnose() {
     ),
   );
   const btn = $<HTMLButtonElement>("model-test");
-  btn.disabled = !d.model;
+  testTarget = d.target;
+  btn.disabled = !testTarget;
   $("model-test-note").textContent = d.model
-    ? `点了才发：给 ${d.model} 发一段 1 秒的合成测试音（不是你的录音），会真的调用服务商、可能计费；不记历史、不粘贴。`
+    ? `点击后会向 ${d.model} 发送 1 秒合成音，服务商可能计费。不会录音、写入历史或粘贴文字。`
     : "现在没有能测试的识别模型（见上面「识别模型」一项）。";
 }
 
 async function testModel() {
+  const target = testTarget;
+  if (!target) return;
   const btn = $<HTMLButtonElement>("model-test");
   const out = $("model-test-result");
   btn.disabled = true;
@@ -968,14 +981,17 @@ async function testModel() {
   out.className = "note";
   out.textContent = "正在测试…";
   try {
-    const r = await call<ModelTest>("testModel");
+    const r = await call<ModelTest>("testModel", { target });
+    if (target !== testTarget) return;
     out.textContent = r.message + (r.ok && r.text ? `（返回：${r.text}）` : "");
     out.className = "note " + (r.ok ? "ok" : "error");
   } catch (e) {
+    if (target !== testTarget) return;
     out.textContent = message(e);
     out.className = "note error";
+    testTarget = undefined;
   } finally {
-    btn.disabled = false;
+    btn.disabled = !testTarget;
   }
 }
 
@@ -993,6 +1009,8 @@ function setupApp() {
 
 // ---- 总的 ----
 function render(s: State) {
+  if (state && (state.settings.model !== s.settings.model || state.settings.language !== s.settings.language ||
+    JSON.stringify(state.channels) !== JSON.stringify(s.channels))) resetDiagnosis();
   state = s;
   renderDictation(s.dictation);
   renderHotkey(s.hotkey, s.settings);

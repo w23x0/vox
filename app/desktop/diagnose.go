@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/channel"
+	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/transcribe"
 )
 
@@ -34,7 +36,12 @@ type Check struct {
 type Diagnosis struct {
 	Checks []Check `json:"checks"`
 	// Model 是识别通路测试会调用的模型（显示名）；空 = 现在没有能测的模型（原因在检查项里）。
-	Model string `json:"model,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Target string `json:"target,omitempty"` // 绑定检查时的渠道版本和所选模型，供测试按钮原样传回
+}
+
+func testTarget(b *built, st Settings) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(b.stamp+"\x00"+st.Model+"\x00"+st.Language)))
 }
 
 // Diagnose 逐项检查。列麦克风要连音频服务，所以不放进 State，界面点「自检」时才调。
@@ -51,6 +58,7 @@ func (c *Core) Diagnose() Diagnosis {
 
 	// 识别模型和密钥：pickModel 的检查和真正录音时一样（模型选了没有、渠道还在不在、密钥填了没有、语种支不支持）。
 	if serr == nil {
+		b := c.current()
 		if m, err := c.pickModel(st); err != nil {
 			hint := "到「语音输入」选一个识别模型"
 			if strings.Contains(err.Error(), "密钥") {
@@ -59,11 +67,12 @@ func (c *Core) Diagnose() Diagnosis {
 			add("识别模型", "error", err.Error(), hint)
 		} else {
 			d.Model = m.label
+			d.Target = testTarget(b, st)
 			mode := "整段识别"
 			if m.realtime && st.Streaming {
 				mode = "边说边出字"
 			}
-			add("识别模型", "ok", m.label+"（"+mode+"），密钥已配置", "")
+			add("识别模型", "ok", m.label+"（"+mode+"），本地配置可用", "")
 		}
 	}
 
@@ -143,7 +152,7 @@ const modelTestWait = time.Minute
 
 // TestModel 发 1 秒合成的正弦音给现在选的识别模型（整段识别），看通路通不通。会调用服务商、可能计费，只在用户点了按钮时调。
 // 不记历史、不粘贴、不碰剪贴板和保留的录音；同一时刻只测一次。
-func (c *Core) TestModel() (ModelTest, error) {
+func (c *Core) TestModel(target string) (ModelTest, error) {
 	if !c.testing.CompareAndSwap(false, true) {
 		return ModelTest{}, errors.New("上一次测试还没结束")
 	}
@@ -152,25 +161,50 @@ func (c *Core) TestModel() (ModelTest, error) {
 	if err != nil {
 		return ModelTest{}, err
 	}
+	b := c.current()
+	configChanged := errors.New("识别配置已变化，请重新点「检查」确认要测试的模型")
+	if target != testTarget(b, st) {
+		return ModelTest{}, configChanged
+	}
 	m, err := c.pickModel(st)
 	if err != nil {
 		return ModelTest{}, err
 	}
+	// 测试可能计费。固定本次检查的模型、地址和密钥，避免临发请求时读到刚换上的配置。
+	// 单次测试用独立租户，不阻塞用户编辑渠道。保留本次密钥用于过滤服务商回显。
+	keys, err := c.store.Keys()
+	if err != nil {
+		return ModelTest{}, err
+	}
+	if c.current() != b {
+		return ModelTest{}, configChanged
+	}
+	profiles, _ := channel.Build(b.chs, keys)
+	profile, ok := profiles[m.profile]
+	if !ok {
+		return ModelTest{}, configChanged
+	}
+	tenant, err := c.eng.AddTenant(engine.TenantConfig{ID: "model-test", Profiles: map[string]engine.Profile{m.profile: profile}})
+	if err != nil {
+		return ModelTest{}, err
+	}
+	defer tenant.Close()
+	redact := modelRedactor(keys)
 	ctx, cancel := context.WithTimeout(c.ctx, modelTestWait)
 	defer cancel()
 	begin := time.Now()
-	res, err := transcribe.WAV(ctx, c.currentTenant(), m.profile, wavFile(testTone(m.rate), m.rate), transcribe.Options{Language: st.Language})
+	res, err := transcribe.WAV(ctx, tenant, m.profile, wavFile(testTone(m.rate), m.rate), transcribe.Options{Language: st.Language})
 	t := ModelTest{Model: m.label, LatencyMs: time.Since(begin).Milliseconds()}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			t.Message = "等了 1 分钟没有结果，请检查网络，或换一个模型"
 		} else {
-			t.Message = c.redact(explainTranscribeError(err))
+			t.Message = redact(explainTranscribeError(err))
 		}
 		return t, nil
 	}
 	t.OK = true
-	t.Text = c.redact(res.Text)
+	t.Text = redact(res.Text)
 	t.Message = fmt.Sprintf("通路正常：%s 用 %.1f 秒返回了结果（测试音是正弦波，识别出的文字没有意义）", m.label, float64(t.LatencyMs)/1000)
 	return t, nil
 }
@@ -185,23 +219,24 @@ func testTone(rate int) []byte {
 	return b
 }
 
-// redact 把报错里出现的密钥原文（应用里填的、环境变量里的）换掉，免得服务商回显密钥时显示在界面上。
-func (c *Core) redact(s string) string {
+// modelRedactor 使用请求发出时的密钥，返回之前清除或更换密钥也不会漏掉。
+func modelRedactor(m map[string]string) func(string) string {
 	var keys []string
-	if m, err := c.store.Keys(); err == nil {
-		for _, k := range m {
-			keys = append(keys, k)
-		}
+	for _, k := range m {
+		keys = append(keys, k)
 	}
 	for _, p := range channel.Protocols() {
 		if p.KeyEnv != "" {
 			keys = append(keys, os.Getenv(p.KeyEnv))
 		}
 	}
-	for _, k := range keys {
-		if len(k) >= 4 {
-			s = strings.ReplaceAll(s, k, "***")
+	slices.SortFunc(keys, func(a, b string) int { return len(b) - len(a) })
+	return func(s string) string {
+		for _, k := range keys {
+			if k != "" {
+				s = strings.ReplaceAll(s, k, "***")
+			}
 		}
+		return s
 	}
-	return s
 }

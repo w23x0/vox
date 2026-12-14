@@ -78,7 +78,8 @@ func TestModelTest(t *testing.T) {
 	h := newHarness(t)
 	h.call("updateSettings", map[string]bool{"keepAudio": true})
 	h.tools.take()
-	r := h.call("testModel", nil).(ModelTest)
+	args := map[string]string{"target": h.core.Diagnose().Target}
+	r := h.call("testModel", args).(ModelTest)
 	if !r.OK || r.Text != "你好，世界。" || !strings.Contains(r.Message, "通路正常") || h.up.count() != 1 {
 		t.Fatalf("测试：%+v", r)
 	}
@@ -102,7 +103,7 @@ func TestModelTest(t *testing.T) {
 			io.WriteString(w, `{"code":"InvalidApiKey","message":"Invalid API-key provided: sk-test-123"}`)
 		}
 	})
-	r = h.call("testModel", nil).(ModelTest)
+	r = h.call("testModel", args).(ModelTest)
 	if r.OK || strings.Contains(r.Message, "sk-test-123") || !strings.Contains(r.Message, "***") || !strings.Contains(r.Message, "密钥") {
 		t.Fatalf("失败：%+v", r)
 	}
@@ -111,12 +112,42 @@ func TestModelTest(t *testing.T) {
 	}
 	// 同一时刻只测一次。
 	h.core.testing.Store(true)
-	if err := h.callErr("testModel", nil); err == nil {
+	if err := h.callErr("testModel", args); err == nil {
 		t.Fatal("正在测时应当拒绝")
 	}
 	h.core.testing.Store(false)
 	// 参数多了报错，不悄悄忽略。
 	if err := h.callErr("testModel", map[string]any{"model": "x"}); err == nil {
 		t.Fatal("多余参数应当报错")
+	}
+}
+
+func TestModelTestChecksSelectionAndKeepsKeyPrivate(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	args := map[string]string{"target": h.core.Diagnose().Target}
+	if h.callErr("testModel", nil) == nil {
+		t.Fatal("没有检查测试目标就调用了模型")
+	}
+	h.call("updateSettings", map[string]string{"language": "zh"})
+	if h.callErr("testModel", args) == nil || h.up.count() != 0 {
+		t.Fatal("不能带着旧界面的确认调用已变更的配置")
+	}
+	args["target"] = h.core.Diagnose().Target
+	h.up.set(func(u *upstream) {
+		u.reply = func(w http.ResponseWriter) {
+			if err := h.core.SetKey(h.channel, "another-fake-key"); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(401)
+			io.WriteString(w, `{"code":"InvalidApiKey","message":"sk-test-123"}`)
+		}
+	})
+	r := h.call("testModel", args).(ModelTest)
+	if r.OK || strings.Contains(r.Message, "sk-test-123") || !strings.Contains(r.Message, "***") {
+		t.Fatal("测试期间更换密钥也应遮住服务商回显的旧密钥")
+	}
+	if h.callErr("testModel", args) == nil || h.up.count() != 1 {
+		t.Fatal("不能用旧检查结果测试新密钥")
 	}
 }

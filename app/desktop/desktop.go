@@ -505,10 +505,13 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.Diagnose(), nil
 	case "testModel":
 		// 会调用服务商、可能计费：只由界面上用户点的按钮发起。
-		if err := decode(params, &struct{}{}); err != nil {
+		var p struct {
+			Target string `json:"target"`
+		}
+		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return c.TestModel()
+		return c.TestModel(p.Target)
 	case "microphones":
 		if err := decode(params, &struct{}{}); err != nil {
 			return nil, err
