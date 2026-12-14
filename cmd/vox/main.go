@@ -78,6 +78,7 @@ type options struct {
 
 	identity, revocations string
 	node, signal, relay   bool
+	translateConfig       string
 	register, registerTok string
 
 	peerLang, peerOwn string
@@ -111,6 +112,7 @@ func main() {
 	flag.StringVar(&o.revocations, "revocations", "", "撤销名单文件（vox token revoke 写的）；缺省和身份文件同目录的 revoked")
 	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：对方节点凭本机签的 talk 凭证连进来（-peer-* 决定怎么处理）；用 -tenant 租户的模型")
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
+	flag.StringVar(&o.translateConfig, "translate-config", "", "代译专用的模型和限额配置 JSON。未指定时关闭代译")
 	flag.BoolVar(&o.relay, "relay", false, "开 /v1/node 的译文字幕中继，凭本机签发的 caption 凭证收发")
 	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等对方节点点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
@@ -146,7 +148,7 @@ func run(log *slog.Logger, o options) error {
 	// 只打印路径：日志常被贴到 issue 里，令牌本身不能进日志。
 	log.Info("auth", "token_file", tokenFile, "allowed_origins", origins)
 
-	tenants, rtcCfg, err := loadConfig(cfgPath)
+	tenants, rtcCfg, err := loadGatewayConfig(cfgPath, o.translateConfig == "")
 	if err != nil {
 		return err
 	}
@@ -175,7 +177,8 @@ func run(log *slog.Logger, o options) error {
 	var extra []entry.Route
 	var nodeSrv *nodegw.Server
 	var revocations *nodegw.RevocationFile
-	if o.node || o.signal || o.relay {
+	var translationEngine *engine.Engine
+	if o.node || o.signal || o.relay || o.translateConfig != "" {
 		id, idPath, err := loadIdentity(o.identity)
 		if err != nil {
 			return err
@@ -186,12 +189,26 @@ func run(log *slog.Logger, o options) error {
 		revocations = nodegw.NewRevocationFile(o.revocations)
 		revoked := revocations.Revoked
 		log.Info("node identity", "id", id.ID(), "revocations", o.revocations)
-		if o.node || o.relay {
+		if o.node || o.relay || o.translateConfig != "" {
 			nodeSrv = &nodegw.Server{Identity: id, Revoked: revoked}
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
+		relay := new(captiongw.Server)
+		if o.translateConfig != "" {
+			var translator *captiongw.Translator
+			translator, translationEngine, err = loadTranslation(o.translateConfig, relay, log)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				_ = translationEngine.Shutdown(ctx)
+			}()
+			nodeSrv.Translate = translator.Serve
+			nodeSrv.Caption = relay.Receive
+		}
 		if o.relay {
-			relay := new(captiongw.Server)
 			nodeSrv.Caption = relay.Serve
 		}
 		if o.node {
@@ -245,6 +262,11 @@ func run(log *slog.Logger, o options) error {
 		defer cancel()
 		// 先关引擎：所有会话取消，WebSocket/WebRTC 这类被 hijack、srv.Shutdown 管不到的连接随之结束；
 		// 再让 HTTP 服务器优雅退出。
+		if translationEngine != nil {
+			if err := translationEngine.Shutdown(sctx); err != nil {
+				log.Warn("translation shutdown", "err", err)
+			}
+		}
 		if err := eng.Shutdown(sctx); err != nil {
 			log.Warn("engine shutdown", "err", err)
 		}
@@ -299,6 +321,11 @@ func run(log *slog.Logger, o options) error {
 }
 
 func loadConfig(path string) ([]engine.TenantConfig, rtcgw.Config, error) {
+	return loadGatewayConfig(path, true)
+}
+
+// 代译使用独立配置，避免通用网关自动拿同一个环境变量开放第二条调用入口。
+func loadGatewayConfig(path string, useEnvironment bool) ([]engine.TenantConfig, rtcgw.Config, error) {
 	if path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -314,7 +341,7 @@ func loadConfig(path string) ([]engine.TenantConfig, rtcgw.Config, error) {
 		return f.Tenants, f.WebRTC, nil
 	}
 	local := engine.TenantConfig{ID: "local", Profiles: map[string]engine.Profile{"echo": {Driver: "echo"}}}
-	if os.Getenv("DASHSCOPE_API_KEY") != "" {
+	if useEnvironment && os.Getenv("DASHSCOPE_API_KEY") != "" {
 		local.Profiles["qwen"] = engine.Profile{Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen-flash"}`)}
 		local.Profiles["livetranslate"] = engine.Profile{Driver: "dashscope", Config: json.RawMessage(`{"model":"qwen3.8-livetranslate-flash-realtime"}`)}
 	}

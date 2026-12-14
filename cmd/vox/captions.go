@@ -32,6 +32,9 @@ func cmdCaptions(args []string) error {
 	if fs.NArg() != 0 || *url == "" || *path == "" {
 		return errors.New("用法：vox captions -url ws(s)://…/v1/node -token-file 文件")
 	}
+	if err := collaborationURL(*url); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(*path)
 	if err != nil {
 		return err

@@ -11,6 +11,7 @@ import (
 
 	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/nodegw"
+	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 )
 
@@ -34,6 +35,8 @@ func subcommand(args []string) (handled bool, err error) {
 		return true, cmdID(args[1:])
 	case "speak":
 		return true, cmdSpeak(args[1:])
+	case "translate":
+		return true, cmdTranslate(args[1:])
 	case "captions":
 		return true, cmdCaptions(args[1:])
 	case "token":
@@ -91,7 +94,9 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）")
+	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）、translate（代译）")
+	model := fs.String("model", "", "代译服务允许的模型名")
+	pay := fs.String("pay", "", "代译额度来源 service（服务方）或 delegated（受限用户授权）")
 	session := fs.String("session", "", "字幕中继会话名")
 	lang := fs.String("lang", "", "译文字幕目标语言")
 	from := fs.String("from", "", "给字幕接收方签发时指定发送方机器 ID")
@@ -109,7 +114,10 @@ func cmdIssue(args []string) error {
 		return err
 	}
 	c := stream.Caveats{NotAfter: time.Now().Add(*ttl)}
-	if *rights == "caption" {
+	if *rights != "translate" && (*model != "" || *pay != "") {
+		return errors.New("-model 和 -pay 仅适用于 -rights translate")
+	}
+	if *rights == "caption" || *rights == "translate" {
 		if *holder == "" || (*from == "") == (*to == "") {
 			return errors.New("字幕凭证需要 -holder，发送方用 -to，接收方用 -from")
 		}
@@ -119,7 +127,16 @@ func cmdIssue(args []string) error {
 		} else {
 			r.To = *holder
 		}
-		tok, err := r.Issue(id, *holder, c.NotAfter)
+		var tok *stream.Token
+		if *rights == "translate" {
+			if *from != "" || *model == "" || *pay == "" {
+				return errors.New("代译凭证需要 -holder、-to、-model 和 -pay")
+			}
+			tr := captiongw.Translation{Route: r, Profile: *model, Payment: routing.Payment(*pay)}
+			tok, err = tr.Issue(id, c.NotAfter)
+		} else {
+			tok, err = r.Issue(id, *holder, c.NotAfter)
+		}
 		if err != nil {
 			return err
 		}
@@ -127,7 +144,7 @@ func cmdIssue(args []string) error {
 		return nil
 	}
 	if *from != "" || *to != "" || *session != "" || *lang != "" {
-		return errors.New("-from、-to、-session 和 -lang 仅适用于 -rights caption")
+		return errors.New("-from、-to、-session 和 -lang 仅适用于 -rights caption 或 translate")
 	}
 	for _, r := range strings.Split(*rights, ",") {
 		switch strings.TrimSpace(r) {
@@ -136,7 +153,7 @@ func cmdIssue(args []string) error {
 		case "signal":
 			c.Rights |= stream.RightSignal
 		default:
-			return fmt.Errorf("未知权限 %q（talk / signal，caption 需单独签发）", r)
+			return fmt.Errorf("未知权限 %q（talk / signal，caption / translate 需单独签发）", r)
 		}
 	}
 	if *holder != "" {
