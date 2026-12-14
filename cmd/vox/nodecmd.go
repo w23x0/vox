@@ -94,7 +94,7 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）、translate（代译）")
+	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）、translate（代译）、plan（协商）")
 	model := fs.String("model", "", "代译服务允许的模型名")
 	pay := fs.String("pay", "", "代译额度来源 service（服务方）或 delegated（受限用户授权）")
 	session := fs.String("session", "", "字幕中继会话名")
@@ -117,7 +117,7 @@ func cmdIssue(args []string) error {
 	if *rights != "translate" && (*model != "" || *pay != "") {
 		return errors.New("-model 和 -pay 仅适用于 -rights translate")
 	}
-	if *rights == "caption" || *rights == "translate" {
+	if *rights == "caption" || *rights == "translate" || *rights == "plan" {
 		if *holder == "" || (*from == "") == (*to == "") {
 			return errors.New("字幕凭证需要 -holder，发送方用 -to，接收方用 -from")
 		}
@@ -128,7 +128,13 @@ func cmdIssue(args []string) error {
 			r.To = *holder
 		}
 		var tok *stream.Token
-		if *rights == "translate" {
+		if *rights == "plan" {
+			if *lang != "" {
+				return errors.New("协商凭证不指定语种，接收方连接时再选")
+			}
+			pair := captiongw.Pair{Session: r.Session, From: r.From, To: r.To}
+			tok, err = pair.Issue(id, *holder, c.NotAfter)
+		} else if *rights == "translate" {
 			if *from != "" || *model == "" || *pay == "" {
 				return errors.New("代译凭证需要 -holder、-to、-model 和 -pay")
 			}
@@ -144,7 +150,7 @@ func cmdIssue(args []string) error {
 		return nil
 	}
 	if *from != "" || *to != "" || *session != "" || *lang != "" {
-		return errors.New("-from、-to、-session 和 -lang 仅适用于 -rights caption 或 translate")
+		return errors.New("-from、-to、-session 和 -lang 需指定相应的 caption、translate 或 plan 权限")
 	}
 	for _, r := range strings.Split(*rights, ",") {
 		switch strings.TrimSpace(r) {
@@ -153,7 +159,7 @@ func cmdIssue(args []string) error {
 		case "signal":
 			c.Rights |= stream.RightSignal
 		default:
-			return fmt.Errorf("未知权限 %q（talk / signal，caption / translate 需单独签发）", r)
+			return fmt.Errorf("未知权限 %q（talk / signal，caption / translate / plan 需单独签发）", r)
 		}
 	}
 	if *holder != "" {

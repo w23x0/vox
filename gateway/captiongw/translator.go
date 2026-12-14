@@ -130,6 +130,7 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	sess, err := c.open(ctx, delegated)
 	if err != nil {
 		return nil, node.ErrNoRoute
@@ -139,12 +140,14 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 	c.budget.calls++
 	start := c.budget.samples
 	sess.Start()
+	var elapsed routing.Timing
 	output := make(chan error, 1)
 	outCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer sub.Close()
+		var sentence string
 		for f := range sub.C() {
 			if f.Codec != contract.CodecCaption {
 				continue
@@ -164,6 +167,12 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 			if outCtx.Err() != nil || c.dst.ctx.Err() != nil {
 				output <- node.ErrOffline
 				return
+			}
+			if sentence == "" {
+				sentence = cap.ID
+			}
+			if cap.ID == sentence {
+				elapsed.Observe(cap, time.Since(started))
 			}
 			f.Data, _ = json.Marshal(cap)
 			send, cancel := context.WithTimeout(outCtx, 5*time.Second)
@@ -191,6 +200,9 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 	}
 	if (err == nil || err == node.ErrNoRoute) && sess.Err() != nil && !errors.Is(sess.Err(), context.Canceled) {
 		err = modelError(sess.Err())
+	}
+	if err == nil {
+		c.owner.observe(c.tr, elapsed)
 	}
 	u, ok := sess.Usage()
 	if c.owner.report != nil {
@@ -261,11 +273,7 @@ func (c *translationCall) validate(m node.TalkMsg) error {
 }
 
 func (c *translationCall) open(ctx context.Context, delegated contract.Model) (*engine.Session, error) {
-	p := map[string]string{"target_language": c.tr.Language}
-	if c.model.spec.LiveTranslate.TextOnly {
-		p["modality"] = "text"
-	}
-	params, _ := json.Marshal(p)
+	params := translationParams(c.tr.Language, c.model.spec.LiveTranslate)
 	opt := engine.OpenOptions{Profile: c.tr.Profile, Caller: c.tr.From, Mode: contract.Duplex, Params: params, ReliableAudio: true}
 	var s *engine.Session
 	var err error

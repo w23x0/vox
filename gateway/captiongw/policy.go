@@ -37,14 +37,15 @@ type TranslationUsage struct {
 // Translator 与字幕中继共用同一个接收端登记表，保证同一路只能有一个发送端。
 // 使用独立租户，避免把厂商错误和原始业务数据交给对外网关的日志。
 type Translator struct {
-	server *Server
-	tenant *engine.Tenant
-	policy TranslationPolicy
-	models map[modelKey]modelConfig
-	report func(TranslationUsage)
-	mu     sync.Mutex
-	active int
-	used   map[stream.TokenID]*budget
+	server    *Server
+	tenant    *engine.Tenant
+	policy    TranslationPolicy
+	models    map[modelKey]modelConfig
+	report    func(TranslationUsage)
+	mu        sync.Mutex
+	active    int
+	used      map[stream.TokenID]*budget
+	latencies map[modelKey]modelSample
 }
 type modelKey struct {
 	profile string
@@ -142,4 +143,40 @@ func (t *Translator) release(b *budget) {
 	defer t.mu.Unlock()
 	b.busy = false
 	t.active--
+}
+
+// available 只查看额度，不预扣。真正接收原声前还要原子地申请名额。
+func (t *Translator) available(id stream.TokenID, rate int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	b := t.used[id]
+	return t.active < t.policy.MaxConcurrent && (b == nil || (!b.busy && b.calls < t.policy.MaxCalls && b.samples < int64(rate)*int64(t.policy.MaxAudioSeconds)))
+}
+
+// 每个获准模型只留最近一次成功会话第一句的出字耗时，不存语句 ID、身份或正文。
+type modelSample struct {
+	at      time.Time
+	elapsed routing.Timing
+}
+
+func (t *Translator) observe(tr Translation, elapsed routing.Timing) {
+	if !elapsed.First.Known() {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.latencies == nil {
+		t.latencies = make(map[modelKey]modelSample)
+	}
+	t.latencies[modelKey{tr.Profile, tr.Payment}] = modelSample{at: time.Now(), elapsed: elapsed}
+}
+
+func (t *Translator) timing(tr Translation) routing.Timing {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m := t.latencies[modelKey{tr.Profile, tr.Payment}]
+	if time.Since(m.at) > 10*time.Minute {
+		return routing.Timing{}
+	}
+	return m.elapsed
 }

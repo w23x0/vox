@@ -20,11 +20,12 @@ type Link struct {
 	conn   *node.TalkConn
 	route  Route
 	sender bool
+	server string // 通过节点握手验证的对端身份
 }
 
 // Open 使用服务端签给本机的凭证连接。失败时关闭 conn。
 func Open(ctx context.Context, conn stream.Conn, o node.DialOptions) (*Link, error) {
-	r, err := localRoute(o)
+	r, err := AuthorizedRoute(o)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -33,10 +34,12 @@ func Open(ctx context.Context, conn stream.Conn, o node.DialOptions) (*Link, err
 	if err != nil {
 		return nil, err
 	}
-	return &Link{conn: call.Talk(), route: r, sender: o.Identity.ID() == r.From}, nil
+	tok, _ := stream.ParseToken(o.Token)
+	return &Link{conn: call.Talk(), route: r, sender: o.Identity.ID() == r.From, server: stream.EncodeID(tok.Addr().Owner)}, nil
 }
 
-func localRoute(o node.DialOptions) (Route, error) {
+// AuthorizedRoute 在连接前核对本机的字幕范围和方向。
+func AuthorizedRoute(o node.DialOptions) (Route, error) {
 	if o.Identity == nil {
 		return Route{}, stream.ErrHolderMissing
 	}

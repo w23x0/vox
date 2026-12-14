@@ -106,7 +106,7 @@ func (s *Server) Recheck() int {
 	s.mu.Unlock()
 	n := 0
 	for _, c := range calls {
-		if err := s.allowed(c.caller, c.req); err != nil {
+		if err := s.Check(c.caller, c.req); err != nil {
 			c.cut(err)
 			n++
 		}
@@ -114,7 +114,8 @@ func (s *Server) Recheck() int {
 	return n
 }
 
-func (s *Server) allowed(c node.Caller, req node.Request) error {
+// Check 复查已验过签名和持有者的凭证是否仍准许这次操作。协商阶段和真正接入时共用。
+func (s *Server) Check(c node.Caller, req node.Request) error {
 	if s.Revoked != nil && c.Grant != nil {
 		for _, id := range c.Grant.IDs {
 			if s.Revoked(id) {
@@ -182,7 +183,7 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	s.track(live)
 	defer s.untrack(live)
 	// 先登记再检查：主人在这之后改规则，Recheck 一定能看到这条。
-	if err := s.allowed(caller, req); err != nil {
+	if err := s.Check(caller, req); err != nil {
 		sc.Reject(err)
 		return err
 	}

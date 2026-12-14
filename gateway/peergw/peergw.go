@@ -32,9 +32,7 @@
 //	        A → B 文字帧（Hello.Text 时）；A → B done{error, usage}
 //
 // 属于自家协议，版本见 node.ProtoVersion。
-//
-// 旧原型：按旧的「一方说话、另一方看字」的配对功能写的，只能传语音进、字幕出，还不是通用的节点间信息流。
-// 用到时按新设计重构。
+// 多方协商、按权限代译和仅中继字幕由 gateway/captiongw 负责，两者共用 routing 选路。
 package peergw
 
 import (

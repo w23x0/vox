@@ -15,6 +15,7 @@ import (
 type Server struct {
 	mu      sync.Mutex
 	waiting map[Route]*receiver
+	plans   map[Route]*permission // 非 nil 时只接受已协商通过的发送端
 }
 
 type receiver struct {
@@ -32,6 +33,12 @@ func (s *Server) join(ctx context.Context, sc *node.ServerConn, r Route, send bo
 	if send {
 		if dst == nil || dst.ctx.Err() != nil {
 			return nil, node.ErrOffline
+		}
+		if s.plans != nil {
+			permit := s.plans[r]
+			if permit == nil || permit.ctx.Err() != nil || permit.dst != dst || permit.id != sc.Caller().Grant.IDs[0] {
+				return nil, node.ErrDenied
+			}
 		}
 		if !dst.claimed {
 			dst.claimed = true

@@ -21,7 +21,9 @@ type Delay struct {
 }
 
 func (d Delay) Known() bool { return d.Basis == Measured || d.Basis == Estimated }
-func (d Delay) valid() bool { return d == (Delay{}) || (d.Known() && d.Duration >= 0) }
+
+// Valid 允许未知、非负实测和非负估算。
+func (d Delay) Valid() bool { return d == (Delay{}) || (d.Known() && d.Duration >= 0) }
 func (d Delay) String() string {
 	if !d.Known() {
 		return "未知"
@@ -38,8 +40,9 @@ type Timing struct {
 	Final Delay
 }
 
-func (t Timing) valid() bool {
-	return t.First.valid() && t.Final.valid() && (!t.First.Known() || !t.Final.Known() || t.First.Duration <= t.Final.Duration)
+// Valid 排除负耗时和定稿早于首条的记录。
+func (t Timing) Valid() bool {
+	return t.First.Valid() && t.Final.Valid() && (!t.First.Known() || !t.Final.Known() || t.First.Duration <= t.Final.Duration)
 }
 
 func (t Timing) plus(h Delay) Timing {

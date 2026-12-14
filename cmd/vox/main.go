@@ -26,6 +26,8 @@
 //
 //	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的 talk 凭证的节点可以连进来（见下面的 -peer-*）
 //	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
+//	vox -plan                                     # 单开只协商，不提供字幕或原声通道
+//	vox -translate-config translate.json          # 指定代译模型、额度来源和限额
 //	vox -relay                                    # 开 /v1/node 的字幕中继，仅限持相应凭证的两端
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
@@ -76,10 +78,10 @@ type options struct {
 	addr, cfgPath, defTenant, tokenFile string
 	origins, iceURLs                    []string
 
-	identity, revocations string
-	node, signal, relay   bool
-	translateConfig       string
-	register, registerTok string
+	identity, revocations     string
+	node, signal, relay, plan bool
+	translateConfig           string
+	register, registerTok     string
 
 	peerLang, peerOwn string
 	peerToken         bool
@@ -113,6 +115,7 @@ func main() {
 	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：对方节点凭本机签的 talk 凭证连进来（-peer-* 决定怎么处理）；用 -tenant 租户的模型")
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
 	flag.StringVar(&o.translateConfig, "translate-config", "", "代译专用的模型和限额配置 JSON。未指定时关闭代译")
+	flag.BoolVar(&o.plan, "plan", false, "开双端翻译协商。与中继或代译同时启用时只放行双方确认的发送路线")
 	flag.BoolVar(&o.relay, "relay", false, "开 /v1/node 的译文字幕中继，凭本机签发的 caption 凭证收发")
 	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等对方节点点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
@@ -178,7 +181,7 @@ func run(log *slog.Logger, o options) error {
 	var nodeSrv *nodegw.Server
 	var revocations *nodegw.RevocationFile
 	var translationEngine *engine.Engine
-	if o.node || o.signal || o.relay || o.translateConfig != "" {
+	if o.node || o.signal || o.relay || o.plan || o.translateConfig != "" {
 		id, idPath, err := loadIdentity(o.identity)
 		if err != nil {
 			return err
@@ -189,13 +192,13 @@ func run(log *slog.Logger, o options) error {
 		revocations = nodegw.NewRevocationFile(o.revocations)
 		revoked := revocations.Revoked
 		log.Info("node identity", "id", id.ID(), "revocations", o.revocations)
-		if o.node || o.relay || o.translateConfig != "" {
+		if o.node || o.relay || o.plan || o.translateConfig != "" {
 			nodeSrv = &nodegw.Server{Identity: id, Revoked: revoked}
 			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
 		relay := new(captiongw.Server)
+		var translator *captiongw.Translator
 		if o.translateConfig != "" {
-			var translator *captiongw.Translator
 			translator, translationEngine, err = loadTranslation(o.translateConfig, relay, log)
 			if err != nil {
 				return err
@@ -210,6 +213,9 @@ func run(log *slog.Logger, o options) error {
 		}
 		if o.relay {
 			nodeSrv.Caption = relay.Serve
+		}
+		if o.plan {
+			nodeSrv.Plan = captiongw.NewPlanner(relay, o.relay, translator, nodeSrv.Check).Serve
 		}
 		if o.node {
 			t, ok := eng.Tenant(defTenant)

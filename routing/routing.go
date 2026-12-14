@@ -126,7 +126,7 @@ func assess(d Demand, p Path) (Timing, string) {
 	if p.Language != d.Language {
 		return invalid("译文语种不匹配")
 	}
-	if !p.Elapsed.valid() {
+	if !p.Elapsed.Valid() {
 		return invalid("出字时间无效")
 	}
 	at := d.Source.Origin
@@ -146,11 +146,11 @@ func assess(d Demand, p Path) (Timing, string) {
 					return "未授权传语音"
 				}
 				return "未授权传字幕"
-			case !h.Delay.valid():
+			case !h.Delay.Valid():
 				return "传输时间无效"
 			}
 			t = t.plus(h.Delay)
-			if !t.valid() {
+			if !t.Valid() {
 				return "端到端时间溢出"
 			}
 			at = h.To
@@ -183,7 +183,7 @@ func assess(d Demand, p Path) (Timing, string) {
 		return invalid("译文无法送达接收方")
 	}
 	if p.Observed != (Timing{}) {
-		if !p.Observed.valid() {
+		if !p.Observed.Valid() {
 			return invalid("端到端样本无效")
 		}
 		t = p.Observed
