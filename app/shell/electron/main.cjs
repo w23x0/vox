@@ -2,6 +2,7 @@
 // 这里起一个 Go 子进程 voxdesktop（app/cmd/voxdesktop），经它的标准输入输出（一行一个 JSON）调用核心，
 // 不开网络端口，也不需要用户另外启动 vox。
 //
+// 核心推的事件（语音输入状态、配置变化）转给界面（"vox:event"），语音输入状态同时改托盘图标和提示文字。
 // 窗口策略照核心给的做：有托盘时关窗销毁窗口（渲染进程随之退出、释放内存），进程留在托盘；
 // 没有托盘时关窗即退出；--background（开机自启）且有托盘时启动不开窗口。
 // 单实例锁在子进程里，和 Wails 外壳共用：已有 Vox 常驻时子进程叫它开窗口并报 running，本进程随即退出。
@@ -84,6 +85,10 @@ readline.createInterface({ input: host.stdout }).on("line", (line) => {
       // 面板比 Vox 晚起（登录自启时常见）：Chromium 只在建 Tray 时登记一次图标，面板出现后重建一次。
       if (msg.available && tray) createTray();
       break;
+    case "core":
+      if (msg.name === "dictation") updateTray(msg.data);
+      if (win && !win.isDestroyed()) win.webContents.send("vox:event", { name: msg.name, data: msg.data });
+      break;
   }
 });
 
@@ -106,10 +111,10 @@ function open() {
   }
   const w = new BrowserWindow({
     title: "Vox",
-    width: 520,
-    height: 600,
-    minWidth: 380,
-    minHeight: 360,
+    width: 560,
+    height: 680,
+    minWidth: 400,
+    minHeight: 420,
     // 直接显示，背景色和界面一致以免闪白。不用 show:false + ready-to-show：在 Wayland 上隐藏的窗口
     // 有时不绘制，ready-to-show 永远不来，窗口就出不来了（隔离测试里实测到过）。
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#f6f6f4",
@@ -119,8 +124,12 @@ function open() {
   });
   w.setMenu(null);
   w.on("closed", () => {
-    if (win === w) win = null;
+    if (win === w) {
+      win = null;
+      call("windowOpen", { open: false }).catch(() => {});
+    }
   });
+  call("windowOpen", { open: true }).catch(() => {});
   w.loadFile(path.join(frontend, "index.html"));
   win = w;
 }
@@ -151,10 +160,24 @@ app.on("will-quit", () => {
 process.on("exit", () => host.kill());
 for (const sig of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) process.on(sig, quit);
 
+/** @type {Record<string, string>} */
+const trayIcons = { idle: "icon.png", recording: "icon-rec.png", transcribing: "icon-busy.png" };
+let trayState = { state: "idle", tooltip: "Vox" };
+
+/** @param {{state: string, tooltip: string}} st */
+function updateTray(st) {
+  const changed = st.state !== trayState.state;
+  const tip = st.tooltip !== trayState.tooltip;
+  trayState = { state: st.state, tooltip: st.tooltip };
+  if (!tray) return;
+  if (changed) tray.setImage(nativeImage.createFromPath(path.join(frontend, trayIcons[st.state] ?? "icon.png")));
+  if (tip) tray.setToolTip(st.tooltip);
+}
+
 function createTray() {
   if (tray) tray.destroy();
-  tray = new Tray(nativeImage.createFromPath(path.join(frontend, "icon.png")));
-  tray.setToolTip("Vox");
+  tray = new Tray(nativeImage.createFromPath(path.join(frontend, trayIcons[trayState.state] ?? "icon.png")));
+  tray.setToolTip(trayState.tooltip);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: "打开 Vox", click: open },

@@ -19,7 +19,9 @@
 - **自家流式网关（协议 `0.1`）**：HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，可旁听已有会话）、WebRTC（Opus ⇄ PCM16、纯 Go 流式重采样）。
 - **多租户与节点**：配置文件划分租户与会话上限（`X-Vox-Tenant`）；Ed25519 机器身份、能力凭证、撤销名单、节点协议（`talk` / 信令牵线），两个节点之间按延迟选调用方（`vox speak` / `vox -node`）。
 - **`voxpipe`**（`app/cmd/voxpipe`）：命令行流水线。按程序抓音或用麦克风 → 调模型 → 字幕打在终端、声音输出到耳机或虚拟麦克风。
-- **桌面客户端**（`app/shell`，Linux）：常驻托盘，关窗后继续常驻、再次启动唤起已有窗口；开机自启可开关（XDG 登录自启）；两套外壳共用一把单实例锁，同一时刻只常驻一个 Vox。界面只显示真实状态（托盘、自启、渠道配置概况），离线可用，不连任何服务器、不用登录、不需要另外启动 `vox`。
+- **桌面客户端**（`app/shell`，Linux）：常驻托盘，关窗后继续常驻、再次启动唤起已有窗口；开机自启可开关（XDG 登录自启）；两套外壳共用一把单实例锁，同一时刻只常驻一个 Vox。不用登录、不需要另外启动 `vox`。
+  - **语音输入**：按住全局热键说话，松开后整段识别，文字粘贴到当前窗口（或只复制到剪贴板、只记历史）；窗口关着也能用，托盘图标显示录音 / 识别中，失败时发桌面通知。历史可搜索、复制、删除、清空。
+  - **设置**：在界面里增删改渠道（协议、自定义地址、手填模型）、填写 / 更换 / 清除密钥、选识别模型和语种、去标点 / 句末换行、启停全局热键；改完立即生效，重启后保留。
 
 ---
 
@@ -37,6 +39,7 @@
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
 | 节点之间（`talk`） | 只用 echo 和本机回环验过：没跨真机、没调真模型、没测 NAT 和牵线打洞；延迟数据只在内存里 |
 | `app/` 音频与 `voxpipe` | 依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio。音频在无头沙盒里测过 |
+| 语音输入（桌面客户端） | 只在单测（假录音 → 真底座库 → 本地假百炼）和**隔离沙盒**里跑过：沙盒里用私有 PipeWire 的空设备放正弦波当说话、假 portal 当桌面热键、假识别服务，两套外壳都验过界面启用热键、关窗后按住说话 → 识别 → `wtype` 粘贴 / 剪贴板 / 历史、误触、上游拒绝、重启后自动重新绑定热键。**没在真实桌面（GNOME / KDE 的真 portal 和选键对话框）、真麦克风、真识别模型上用过**；粘贴只验证了 `wtype` 执行成功、文字进了剪贴板，没验证真窗口里收到文字；`ydotool`、X11（`xclip` / `xdotool`）路径只有单测 |
 | 桌面客户端（`app/shell`） | 两套外壳都只在**隔离沙盒**里真跑过（bwrap + 私有会话总线 + 无头 sway + 假托盘面板，`make test-sandbox`）：托盘登记、后台启动、托盘打开 / 退出、界面开关自启、关窗常驻、同外壳和跨外壳的单实例唤起、无托盘时关窗即退出、面板晚于 Vox 出现时补登记托盘、SIGTERM / SIGKILL 后无残留进程、普通运行不往配置目录写东西。**没在真实桌面环境（GNOME / KDE 面板、X11）里跑过**，没验证真实登录时的自启；Electron 在沙盒外可能要求 Chromium 沙盒（`chrome-sandbox` 的 setuid 或用户命名空间）可用；还没有打包（`.deb` / AppImage）；单实例只做了 Linux / unix |
 
 ### 已知限制
@@ -110,12 +113,23 @@ make all            # npm ci、构建界面，再编出 bin/vox-wails 和 bin/vo
 ./bin/vox-wails     # Wails 外壳（单个可执行文件）
 npx electron .      # Electron 外壳
 make check          # TypeScript 类型检查 + go vet
-make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway、wtype）
+make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway、wtype、wl-clipboard、PipeWire 和 pactl / paplay）
 ```
 
 - 加 `--background` 启动（开机自启项就是这么启动的）：有托盘时只进托盘，没有托盘时照常开窗口。
 - 没有托盘（例如没装扩展的 GNOME）时关窗即退出，免得界面被藏起来找不回；有托盘时关窗只销毁窗口、留在托盘。
 - 开机自启写在 `~/.config/autostart/vox.desktop`，指向打开它的那个外壳；只有在界面里切换时才写，普通运行不改任何配置。
+
+语音输入：
+
+1. 「模型」页：给渠道填密钥（或新建渠道：选协议、填地址、手填模型名），保存即生效。
+2. 「语音输入」页：选识别模型（列出的是能整段识别的模型，用不了的会写原因），选文字送到哪里。
+3. 勾上「全局热键」：桌面会弹对话框让你选按键（Vox 不预设、不绕过桌面去读键盘）。之后按住说话、松开识别；桌面不发「松开」时再按一次结束。不支持全局热键的桌面可以用界面上的「开始录音」按钮（这样录的不自动粘贴，免得粘进 Vox 自己）。
+
+- 全局热键要桌面的 xdg-desktop-portal 带 GlobalShortcuts（据各家文档：KDE Plasma、GNOME 48 起有；wlroots 系的 xdg-desktop-portal-wlr 没有；桌面客户端还没在这些桌面上真用过）。启用时若系统里没有 `io.github.w23x0.vox.desktop`，会往 `~/.local/share/applications` 写一个最小的（portal 只认有 .desktop 的程序）。
+- 录系统默认输入设备，经 PipeWire（`pipewire-pulse`）或 PulseAudio；按不到 0.3 秒当误触，一段最长 5 分钟，整段没声音的不送去识别。
+- 剪贴板和粘贴借系统里的命令：Wayland 用 `wl-copy`（wl-clipboard）+ `ydotool`（要 `ydotoold` 在跑）或 `wtype`（GNOME 不支持）；X11 用 `xclip` / `xsel` + `xdotool`。找不到粘贴工具时只复制到剪贴板，界面上有提示。粘贴后不还原旧剪贴板。
+- 配置在 `~/.config/vox/`：`app-channels.json`（渠道）、`app-keys.json`（密钥）、`app-dictation.json`（语音输入设置），权限都是 600；文件坏了 Vox 不会覆盖，会在界面上报出来。历史在 `~/.local/share/vox/dictation-history.jsonl`（权限 600）。
 
 ---
 
@@ -148,10 +162,11 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ shortcuts/     全局热键（xdg-desktop-portal）
   ├─ pipeline/      流水线与断线重连
   ├─ captionfeed/   字幕快照格式 v1（jsonl 录制与回放）
-  ├─ desktop/       桌面应用核心（纯 Go）：单实例、开机自启、托盘可用性、界面状态，两套外壳共用
+  ├─ desktop/       桌面应用核心（纯 Go）：单实例、开机自启、托盘可用性、渠道和密钥、语音输入、全局热键、历史，两套外壳共用
+  ├─ internal/fakeportal/  测试用的假 GlobalShortcuts portal（只在私有会话总线上用）
   ├─ cmd/voxpipe/   命令行流水线
   ├─ cmd/voxdesktop/  Electron 外壳的 Go 子进程（经标准输入输出提供 desktop 核心）
-  └─ shell/         桌面外壳（独立 Go 模块，隔离 cgo / GTK 依赖）：frontend/ 共用 TS 界面、wails/、electron/、test/ 沙盒测试
+  └─ shell/         桌面外壳（独立 Go 模块，隔离 cgo / GTK 依赖）：frontend/ 共用 TS 界面、wails/、electron/、test/ 沙盒测试（假托盘面板、假 portal、假识别服务）
 ```
 
 ---

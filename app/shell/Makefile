@@ -1,6 +1,7 @@
 # Vox 桌面客户端（Linux）：共用前端 + 两套外壳。依赖：Go、Node 22+ / npm、gcc、pkg-config、
 # GTK3 与 WebKitGTK 4.1 开发包（Debian/Ubuntu：libgtk-3-dev libwebkit2gtk-4.1-dev，只有 Wails 外壳要）。
-# 隔离测试另需 bwrap、dbus-run-session、sway、swaymsg、wtype。产物都在 bin/、frontend/dist/、node_modules/，不入库。
+# 隔离测试另需 bwrap、dbus-run-session、sway、swaymsg、wtype、wl-clipboard，以及 PipeWire（pipewire、wireplumber、
+# pipewire-pulse、pactl）——沙盒里起一套私有的，只有一个空设备，碰不到真实声卡和麦克风。产物都在 bin/、frontend/dist/、node_modules/，不入库。
 .PHONY: all frontend wails electron check test-sandbox run-wails run-electron clean
 
 all: wails electron
@@ -24,12 +25,15 @@ electron: frontend
 bin/sni: test/sni/main.go
 	CGO_ENABLED=0 go build -o bin/sni ./test/sni
 
+bin/fake: test/fake/main.go ../internal/fakeportal/fakeportal.go
+	CGO_ENABLED=0 go build -o bin/fake ./test/fake
+
 check: frontend
 	npm run -s typecheck
 	go vet -tags gtk3,production ./...
 
 # 在私有沙盒里真的启动两套外壳测一遍（见 test/sandbox.sh）；可以 make test-sandbox ONLY=wails 只测一个。
-test-sandbox: all bin/sni
+test-sandbox: all bin/sni bin/fake
 	test/sandbox.sh $(ONLY)
 
 run-wails: wails

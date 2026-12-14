@@ -5,7 +5,8 @@
 //   - 启动先抢单实例锁（和 Electron 外壳共用），已有 Vox 常驻就叫它开窗口，自己退出；
 //   - 有托盘：关窗只销毁窗口（释放 WebKit 进程的内存），进程留在托盘，托盘「打开 Vox」或再次启动时重建窗口；
 //   - 没有托盘：关窗即退出；
-//   - 带 --background（开机自启）且有托盘时启动不开窗口。
+//   - 带 --background（开机自启）且有托盘时启动不开窗口；
+//   - 核心推的事件原样转给界面（事件名 "vox"），语音输入状态同时改托盘图标和提示文字。
 package main
 
 import (
@@ -67,6 +68,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer core.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	core.WatchTray(ctx, nil)
@@ -94,12 +96,14 @@ func run() error {
 			return
 		}
 		w := app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name: "main", Title: "Vox", Width: 520, Height: 600, MinWidth: 380, MinHeight: 360, URL: "/",
+			Name: "main", Title: "Vox", Width: 560, Height: 680, MinWidth: 400, MinHeight: 420, URL: "/",
 		})
+		core.SetWindowOpen(true)
 		w.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
 			mu.Lock()
 			if win == w {
 				win = nil
+				core.SetWindowOpen(false)
 			}
 			mu.Unlock()
 			if desktop.QuitOnClose(core.Tray()) {
@@ -109,18 +113,43 @@ func run() error {
 		win = w
 	}
 
-	icon, err := frontend.Dist.ReadFile("dist/icon.png")
-	if err != nil {
-		return err
+	icons := map[string][]byte{}
+	for state, file := range map[string]string{"idle": "icon.png", "recording": "icon-rec.png", "transcribing": "icon-busy.png"} {
+		b, err := frontend.Dist.ReadFile("dist/" + file)
+		if err != nil {
+			return err
+		}
+		icons[state] = b
 	}
 	menu := app.NewMenu()
 	menu.Add("打开 Vox").OnClick(func(*application.Context) { open() })
 	menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
 	tray := app.SystemTray.New()
-	tray.SetIcon(icon)
+	tray.SetIcon(icons["idle"])
 	tray.SetTooltip("Vox")
 	tray.SetMenu(menu)
 	tray.OnClick(open)
+
+	var trayMu sync.Mutex
+	lastState, lastTip := "idle", "Vox"
+	core.OnEvent(func(name string, data any) {
+		app.Event.Emit("vox", map[string]any{"name": name, "data": data})
+		st, ok := data.(desktop.DictationStatus)
+		if !ok {
+			return
+		}
+		trayMu.Lock()
+		defer trayMu.Unlock()
+		if st.State != lastState { // 电平更新很频繁，变了才动托盘
+			lastState = st.State
+			tray.SetIcon(icons[st.State])
+		}
+		if st.Tooltip != lastTip {
+			lastTip = st.Tooltip
+			tray.SetTooltip(st.Tooltip)
+		}
+	})
+	core.Start()
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if desktop.ShowAtStart(background, core.Tray()) {

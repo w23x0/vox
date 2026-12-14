@@ -2,6 +2,8 @@
 // 起无头 sway 当桌面、test/sni 当托盘面板，然后真的启动外壳、真的点托盘菜单和界面控件、真的关窗，看：
 // 托盘注册、后台启动不开窗、托盘打开 / 退出、开机自启项的添加与取消、关窗后常驻、同一外壳和跨外壳的单实例唤起、
 // 没有托盘时关窗即退出、被 SIGTERM / SIGKILL 后不留子进程。顺便记下启动时间和内存（PSS）。
+// 语音输入：界面里用键盘启用全局热键（经假 portal 绑定）、关窗后按住热键说话（私有 PipeWire 里放正弦波）、
+// 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；重启后热键自动重新绑定。
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import readline from "node:readline";
@@ -14,6 +16,10 @@ if (!fs.existsSync("/lab/test/e2e.mjs") || process.env.HOME !== "/tmp/home") {
 
 const RUN = process.env.XDG_RUNTIME_DIR;
 const AUTOSTART = `${process.env.XDG_CONFIG_HOME}/autostart/vox.desktop`;
+const CONFIG = `${process.env.XDG_CONFIG_HOME}/vox`;
+const HISTORY = `${process.env.XDG_DATA_HOME}/vox/dictation-history.jsonl`;
+const ASR_ADDR = "127.0.0.1:18089";
+const ASR_MODE = "/tmp/asr-mode";
 const SHELLS = {
   wails: { cmd: "/lab/bin/vox-wails", args: [] },
   electron: { cmd: "/lab/node_modules/electron/dist/electron", args: ["/lab", "--disable-gpu"] },
@@ -138,8 +144,8 @@ async function withTray(kind, other) {
     await delay(800);
     r.windowPss = pss(a.p.pid);
 
-    // 在私有 sway 中操作第一个可聚焦的控件（自启复选框）。
-    const toggle = () => execFileSync("wtype", ["-s", "250", "-k", "Tab", "-s", "100", "-k", "space", "-s", "100"]);
+    // 在私有 sway 中用键盘操作：Tab 到页签、End 切到最后一页「常驻」、Tab 到它的第一个控件（自启复选框）、空格切换。
+    const toggle = () => keys("Tab", "End", "Tab", "space");
     toggle();
     await waitFor(() => fs.existsSync(AUTOSTART), "界面打开开机自启", 3000);
     const entry = fs.readFileSync(AUTOSTART, "utf8");
@@ -227,6 +233,163 @@ async function withoutTray(kind) {
   }
 }
 
+function keys(...names) {
+  const args = ["-s", "250"];
+  for (const k of names) args.push("-k", k, "-s", "100");
+  execFileSync("wtype", args);
+}
+
+// ---- 音频（私有 PipeWire）、假 portal、假识别服务 ----
+const background = [];
+function daemon(cmd, args) {
+  const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+  let err = "";
+  p.stderr.on("data", (d) => (err = (err + d).slice(-2000)));
+  background.push(p);
+  return Object.assign(p, { err: () => err });
+}
+
+function toneWav(seconds) {
+  const rate = 16000, n = rate * seconds, b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(9000 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + i * 2);
+  return b;
+}
+
+let playing = false;
+async function startAudio() {
+  daemon("pipewire", []);
+  await waitFor(() => fs.existsSync(`${RUN}/pipewire-0`), "私有 PipeWire 启动");
+  daemon("wireplumber", []);
+  daemon("pipewire-pulse", []);
+  await waitFor(() => fs.existsSync(`${RUN}/pulse/native`), "pipewire-pulse 启动");
+  // 一个空设备 vt：往它里面放声音，它的 monitor 当「麦克风」（系统默认输入）。
+  await waitFor(() => {
+    try {
+      execFileSync("pactl", ["load-module", "module-null-sink", "sink_name=vt"], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "建空设备");
+  await waitFor(() => {
+    try {
+      execFileSync("pactl", ["set-default-source", "vt.monitor"], { stdio: "ignore" });
+      return execFileSync("pactl", ["get-default-source"], { encoding: "utf8" }).trim() === "vt.monitor";
+    } catch {
+      return false;
+    }
+  }, "默认输入设为 vt.monitor");
+  fs.writeFileSync("/tmp/tone.wav", toneWav(30));
+  playing = true;
+  (function play() {
+    if (!playing) return;
+    const p = spawn("paplay", ["-d", "vt", "/tmp/tone.wav"], { stdio: "ignore" });
+    background.push(p);
+    p.on("exit", () => setTimeout(play, 10));
+  })();
+}
+
+const asrLog = [];
+async function startFakes() {
+  fs.writeFileSync(ASR_MODE, "ok");
+  const asr = daemon("/lab/bin/fake", ["asr", ASR_ADDR, ASR_MODE]);
+  readline.createInterface({ input: asr.stdout }).on("line", (l) => asrLog.push(JSON.parse(l)));
+  const portal = daemon("/lab/bin/fake", ["portal"]);
+  let ready = false;
+  readline.createInterface({ input: portal.stdout }).on("line", (l) => l === "ready" && (ready = true));
+  await waitFor(() => ready, "假 portal 就绪\n" + portal.err());
+}
+const fake = (...args) => execFileSync("/lab/bin/fake", args, { encoding: "utf8" }).trim();
+const binds = () => Number(fake("binds"));
+
+function writeConfig() {
+  fs.mkdirSync(CONFIG, { recursive: true, mode: 0o700 });
+  const ch = { channels: [{ id: "sandbox", name: "沙盒百炼", driver: "dashscope", endpoint: `http://${ASR_ADDR}`, models: [{ id: "qwen-audio-3.1-asr-flash" }] }] };
+  fs.writeFileSync(`${CONFIG}/app-channels.json`, JSON.stringify(ch), { mode: 0o600 });
+  fs.writeFileSync(`${CONFIG}/app-keys.json`, JSON.stringify({ sandbox: "sk-sandbox" }), { mode: 0o600 });
+  const set = { model: "sandbox/qwen-audio-3.1-asr-flash", output: "paste", stripPunctuation: true, sentenceBreak: false, hotkey: false };
+  fs.writeFileSync(`${CONFIG}/app-dictation.json`, JSON.stringify(set), { mode: 0o600 });
+  fs.rmSync(HISTORY, { force: true });
+}
+const settings = () => JSON.parse(fs.readFileSync(`${CONFIG}/app-dictation.json`, "utf8"));
+const history = () => (fs.existsSync(HISTORY) ? fs.readFileSync(HISTORY, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+async function say(ms) {
+  fake("press", "dictate");
+  await delay(ms);
+  fake("release", "dictate");
+}
+
+async function dictation(kind) {
+  writeConfig();
+  const before = registered;
+  const a = launch(kind);
+  let b;
+  try {
+    await waitFor(() => windows().length === 1 && registered > before, "开窗口、登记托盘");
+    await delay(1000);
+    // 键盘：Tab 到页签（停在「语音输入」）、Tab 到第一个控件（全局热键开关）、空格启用。
+    const b0 = binds();
+    keys("Tab", "Tab", "space");
+    await waitFor(() => binds() > b0 && settings().hotkey === true, "界面启用全局热键（经 portal 绑定、记进设置）", 8000);
+
+    closeWindow();
+    await waitFor(() => windows().length === 0, "关窗");
+    await delay(800);
+    check(a.alive(), "关窗后还在托盘");
+
+    // 关着窗口按住热键说话。
+    const n0 = asrLog.length;
+    await say(1500);
+    await waitFor(() => history().length === 1, "识别结果记进历史", 15000);
+    let e = history()[0];
+    check(e.text === "沙盒里的一句话" && e.delivery === "已粘贴（wtype）" && !e.error && e.durationMs >= 1200, "历史：" + JSON.stringify(e));
+    const req = asrLog[n0];
+    check(asrLog.length === n0 + 1 && req.auth && req.rate === 16000 && req.peak > 3000 && req.bytes >= 16000 * 2 * 1.2 && req.model === "qwen-audio-3.1-asr-flash",
+      "识别服务收到的录音：" + JSON.stringify(req));
+    const clip = execFileSync("wl-paste", ["-n"], { encoding: "utf8" });
+    check(clip === "沙盒里的一句话", "剪贴板：" + JSON.stringify(clip));
+
+    // 按一下就松：当误触，不送去识别。
+    await say(60);
+    await delay(1500);
+    check(asrLog.length === n0 + 1 && history().length === 1, "误触不该识别");
+
+    // 识别服务不认密钥：如实记失败。
+    fs.writeFileSync(ASR_MODE, "deny");
+    await say(800);
+    await waitFor(() => history().length === 2, "失败也记进历史", 15000);
+    e = history()[1];
+    check(!e.text && /不认这把密钥/.test(e.error ?? ""), "失败记录：" + JSON.stringify(e));
+    fs.writeFileSync(ASR_MODE, "ok");
+
+    trayClick("退出");
+    check((await a.exit("托盘退出")) === 0, "退出码 0");
+    await noLeftovers("托盘退出");
+
+    // 重启（开机自启那样 --background）：热键自动重新绑定，不开窗口也能用。
+    const b1 = binds();
+    const r = registered;
+    b = launch(kind, ["--background"]);
+    await waitFor(() => registered > r && binds() > b1, "重启后自动重新绑定热键");
+    check(windows().length === 0, "--background 不开窗口");
+    await say(800);
+    await waitFor(() => history().length === 3, "重启后热键说话", 15000);
+    check(history()[2].text === "沙盒里的一句话", "重启后：" + JSON.stringify(history()[2]));
+    trayClick("退出");
+    check((await b.exit("托盘退出")) === 0, "退出码 0");
+    await noLeftovers("托盘退出");
+    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、重启后自动绑定`);
+  } catch (e) {
+    a.p.kill("SIGKILL");
+    b?.p.kill("SIGKILL");
+    throw Object.assign(e, { out: [...a.out, ...(b?.out ?? [])] });
+  }
+}
+
 async function step(name, fn) {
   try {
     await fn();
@@ -284,6 +447,24 @@ async function main() {
     check(left.length === 0, "配置目录里多了：" + left.join(", "));
     log("  ok  配置目录除了自启项（已删）外没有写入任何东西");
   });
+
+  // 语音输入（会写配置，放在「不改配置」之后）。
+  const watcher2 = startWatcher();
+  await startAudio();
+  await startFakes();
+  for (const k of kinds) {
+    const keyboard = spawn("wtype", ["-s", "120000"]);
+    try {
+      await waitFor(hasKeyboard, "虚拟键盘就绪");
+      await step(`${k} 语音输入`, () => dictation(k));
+    } finally {
+      keyboard.kill();
+      await waitFor(() => !hasKeyboard(), "虚拟键盘移除");
+    }
+  }
+  watcher2.kill();
+  playing = false;
+  for (const p of background) p.kill();
 
   log("\n启动到托盘登记 / 托盘点开到出窗口 / 唤起（毫秒）；只有托盘 / 开着窗口 / 关窗后的内存（PSS，MiB）");
   for (const r of results) log("  " + JSON.stringify(r));
