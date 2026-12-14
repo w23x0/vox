@@ -41,8 +41,12 @@ func TestCollaborationCLI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("退出测试使用 Unix 信号")
 	}
-	for _, op := range []string{"translate", "caption"} {
-		t.Run(op, func(t *testing.T) {
+	for _, scenario := range []string{"service", "delegated", "caption"} {
+		t.Run(scenario, func(t *testing.T) {
+			op := "translate"
+			if scenario == "caption" {
+				op = "caption"
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			home := t.TempDir()
@@ -77,7 +81,7 @@ func TestCollaborationCLI(t *testing.T) {
 					args = append(args, "-lang", "en")
 				}
 				if rights == "translate" {
-					args = append(args, "-model", "live", "-pay", "service")
+					args = append(args, "-model", "live", "-pay", scenario)
 				}
 				if err := os.WriteFile(filepath.Join(home, role+"."+rights), []byte(run(args...)), 0600); err != nil {
 					t.Fatal(err)
@@ -88,8 +92,21 @@ func TestCollaborationCLI(t *testing.T) {
 			issue("a", op)
 			issue("b", "caption")
 			audio := bytes.Repeat([]byte{1, 2, 3, 4}, 12000)
-			var count atomic.Int32
+			var count, issued atomic.Int32
 			vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if scenario == "delegated" {
+					if r.URL.Path == "/v1beta/auth_tokens" {
+						if r.Header.Get("X-Goog-Api-Key") != "client-private-key" {
+							t.Error("wrong token issuer")
+						}
+						issued.Add(1)
+						fmt.Fprint(w, `{"name":"auth_tokens/example","uses":1}`)
+						return
+					}
+					count.Add(1)
+					acceptLiveGrant(t, ctx, w, r, audio)
+					return
+				}
 				count.Add(1)
 				if r.Header.Get("Authorization") != "Bearer test-private-key" {
 					t.Error("incorrect credential")
@@ -147,6 +164,13 @@ func TestCollaborationCLI(t *testing.T) {
 			serverArgs := []string{"-addr", "127.0.0.1:0", "-identity", "s.id", "-plan"}
 			if op == "translate" {
 				cfg := fmt.Sprintf(`{"profiles":{"live":{"driver":"dashscope","config":{"model":"qwen3.8-livetranslate-flash-realtime","api_key_env":"VOX_TEST_KEY","endpoint":%q}}},"policy":{"service":["live"],"max_calls_per_token":1,"max_audio_seconds_per_token":3,"max_session_seconds":10,"max_concurrent":1}}`, vendor.URL)
+				if scenario == "delegated" {
+					cfg = fmt.Sprintf(`{"policy":{"delegated":{"live":{"driver":"gemini","model":"gemini-4-live-translate","endpoint":%q,"api_version":"v1beta"}},"max_calls_per_token":1,"max_audio_seconds_per_token":3,"max_session_seconds":10,"max_concurrent":1}}`, vendor.URL)
+					user := fmt.Sprintf(`{"tenants":[{"id":"local","profiles":{"mine":{"driver":"gemini","config":{"api_key_env":"CLIENT_SECRET","model":"gemini-4-live-translate","endpoint":%q}}}}]}`, vendor.URL)
+					if err := os.WriteFile(filepath.Join(home, "local.json"), []byte(user), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := os.WriteFile(filepath.Join(home, "cfg.json"), []byte(cfg), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -200,7 +224,13 @@ func TestCollaborationCLI(t *testing.T) {
 			args := []string{"-identity", "a.id", "-url", url, "-token-file", "a." + op, "-plan-file", "a.plan", "-track", "mic1"}
 			var send *exec.Cmd
 			if op == "translate" {
-				send = cmd(append([]string{"translate", "-model", "live", "-pay", "service", "-send-voice"}, args...)...)
+				if scenario == "delegated" {
+					args = append(args, "-config", "local.json", "-profile", "mine")
+				}
+				send = cmd(append([]string{"translate", "-model", "live", "-pay", scenario, "-send-voice"}, args...)...)
+				if scenario == "delegated" {
+					send.Env = append(send.Env, "CLIENT_SECRET=client-private-key")
+				}
 				send.Stdin = bytes.NewReader(audio)
 			} else {
 				send = cmd(append([]string{"captions"}, args...)...)
@@ -216,11 +246,17 @@ func TestCollaborationCLI(t *testing.T) {
 				t.Fatalf("receiver: %v %s", err, receiverLog.String())
 			}
 			decoder := json.NewDecoder(&captions)
-			for i, text := range []string{"private-preview", "private-final"} {
+			want := []string{"private-preview", "private-final"}
+			if scenario == "delegated" {
+				want[1] = want[0]
+			}
+			var sentence string
+			for i, text := range want {
 				var c contract.Caption
-				if err := decoder.Decode(&c); err != nil || c.Role != contract.CaptionTarget || c.ID != "t1" || c.Text != text || c.Final != (i == 1) {
+				if err := decoder.Decode(&c); err != nil || c.Role != contract.CaptionTarget || c.ID == "" || (i == 1 && c.ID != sentence) || c.Text != text || c.Final != (i == 1) {
 					t.Fatalf("caption %d: %+v %v", i, c, err)
 				}
+				sentence = c.ID
 			}
 			if decoder.Decode(new(any)) != io.EOF {
 				t.Fatal("unexpected extra output")
@@ -234,17 +270,65 @@ func TestCollaborationCLI(t *testing.T) {
 				t.Fatal(err)
 			}
 			if op == "translate" {
-				if count.Load() != 1 || strings.Count(logs.String(), "payment=service") != 1 {
+				if count.Load() != 1 || strings.Count(logs.String(), "payment="+scenario) != 1 || (scenario == "delegated" && issued.Load() != 1) {
 					t.Fatal("wrong invocation count or billing")
 				}
 			} else if count.Load() != 0 {
 				t.Fatal("model called in relay mode")
 			}
-			for _, s := range []string{"vt1.", "test-private-key", "private-source", "private-preview", "private-final"} {
+			for _, s := range []string{"vt1.", "client-private-key", "auth_tokens/example", "test-private-key", "private-source", "private-preview", "private-final"} {
 				if strings.Contains(logs.String(), s) {
 					t.Fatal("credential or content in server log")
 				}
 			}
 		})
 	}
+}
+
+func acceptLiveGrant(t *testing.T, ctx context.Context, w http.ResponseWriter, r *http.Request, want []byte) {
+	if !strings.HasSuffix(r.URL.Path, ".BidiGenerateContentConstrained") || r.Header.Get("Authorization") != "Token auth_tokens/example" || r.Header.Get("X-Goog-Api-Key") != "" {
+		t.Error("delegated credential required")
+	}
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer ws.CloseNow()
+	_, setup, err := ws.Read(ctx)
+	if err != nil || !bytes.Contains(setup, []byte("models/gemini-4-live-translate")) {
+		t.Error("bad setup")
+		return
+	}
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"setupComplete":{}}`)); err != nil {
+		t.Error(err)
+		return
+	}
+	var got []byte
+	for {
+		var m struct {
+			RealtimeInput struct {
+				Audio          struct{ Data []byte }
+				AudioStreamEnd bool
+			}
+		}
+		if err := wsjson.Read(ctx, ws, &m); err != nil {
+			t.Error(err)
+			return
+		}
+		if m.RealtimeInput.AudioStreamEnd {
+			break
+		}
+		got = append(got, m.RealtimeInput.Audio.Data...)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("delegated audio: %d bytes", len(got))
+	}
+	for _, v := range []string{`{"serverContent":{"outputTranscription":{"text":"private-preview"}}}`, `{"serverContent":{"turnComplete":true}}`} {
+		if err := ws.Write(ctx, websocket.MessageText, []byte(v)); err != nil {
+			t.Error(err)
+			return
+		}
+	}
+	_, _, _ = ws.Read(ctx)
 }

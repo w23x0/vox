@@ -299,3 +299,44 @@ func TestRestrictedUserGrant(t *testing.T) {
 		t.Fatal(u, calls.Load(), grants.Load(), wire.grants)
 	}
 }
+
+func TestVendorDeniesGrantNeverChargesService(t *testing.T) {
+	f := setup(t)
+	ten, serviceCalls := dashTranslation(t, f)
+	var grants, userCalls atomic.Int32
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1beta/auth_tokens" {
+			grants.Add(1)
+			fmt.Fprint(w, `{"name":"auth_tokens/private-test","uses":1}`)
+			return
+		}
+		userCalls.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"error":{"code":403,"message":"auth_tokens/private-test private-body","status":"PERMISSION_DENIED"}}`)
+	}))
+	defer vendor.Close()
+	target := contract.TranslationTarget{Driver: "gemini", Model: "gemini-4-live-translate", APIVersion: "v1beta", Endpoint: vendor.URL}
+	cfg, _ := json.Marshal(map[string]string{"model": target.Model, "endpoint": vendor.URL, "api_key": "fake-private"})
+	owner := testTenant(t, map[string]engine.Profile{"mine": {Driver: "gemini", Config: cfg}})
+	p := servicePolicy()
+	p.Delegated = map[string]contract.TranslationTarget{"live": target}
+	usage := f.translator(ten, p, false)
+	b := f.open(f.b, f.issue(f.route, f.b))
+	defer b.Close()
+	o, opt := f.translation(routing.Delegated)
+	opt.Tenant = owner
+	opt.Profile = "mine"
+	a := f.start(o, opt)
+	if err := a.Send(f.ctx, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.End(f.ctx)
+	_, err := a.Wait(f.ctx)
+	if err == nil || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "auth_tokens/") {
+		t.Fatalf("unexpected result %v", err)
+	}
+	f.expectEnd(b, node.ErrOffline)
+	if u := <-usage; u.Payment != routing.Delegated || grants.Load() != 1 || userCalls.Load() != 1 || serviceCalls.Load() != 0 {
+		t.Fatal("repeated or changed payer", u)
+	}
+}

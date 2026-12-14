@@ -244,6 +244,16 @@ func (p *Planner) authorize(route Route, r *round, dst *receiver, id stream.Toke
 	}
 	permit := &permission{ctx: r.ctx, id: id, dst: dst}
 	s.plans[route] = permit
+	// 已经协商好、发声者尚未开始送数据时，接收端也可能被撤权或断线。
+	// 开始后由实际的数据连接回传结束原因，避免覆盖限额、上游拒绝等具体错误。
+	context.AfterFunc(dst.ctx, func() {
+		s.mu.Lock()
+		pending := !dst.claimed && s.plans[route] == permit
+		s.mu.Unlock()
+		if pending {
+			r.stop(node.ErrOffline)
+		}
+	})
 	context.AfterFunc(r.ctx, func() {
 		s.mu.Lock()
 		if s.plans[route] == permit {

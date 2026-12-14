@@ -435,3 +435,30 @@ func TestPlanDoesNotMisreportSpentQuotaAsMissingConsent(t *testing.T) {
 	b.Close()
 	second.close()
 }
+
+func TestReceiverRevokedAfterVoteBeforeAudio(t *testing.T) {
+	f := setup(t)
+	ten := fakeTenant(t, "ok")
+	f.planning(false, ten, servicePolicy())
+	recv := f.issue(f.route, f.b)
+	link := f.open(f.b, recv)
+	defer link.Close()
+	o, _ := f.translation(routing.Service)
+	p := f.agree(captiongw.Need{Language: "en", Listener: routing.Listener{Receive: true}}, captiongw.Supply{Track: "mic", Speaker: routing.Speaker{SendVoice: true}, TranslationToken: o.Token}, routing.Translate)
+	f.rev.Revoke(recv.IDs()[0], recv.NotAfter())
+	if n := f.srv.Recheck(); n != 1 {
+		t.Fatal(n)
+	}
+	f.expectEnd(link, stream.ErrRevoked)
+	for _, a := range []*captiongw.Agreement{p.a, p.b} {
+		select {
+		case <-a.Context().Done():
+		case <-f.ctx.Done():
+			t.Fatal("invalid route still active")
+		}
+	}
+	err := p.a.Run(captiongw.Execution{Voice: pcm(p.a.Proposal().Demand().Source), Dial: f.data})
+	if err == nil || len(ten.Sessions()) != 0 {
+		t.Fatal("started after revocation")
+	}
+}
