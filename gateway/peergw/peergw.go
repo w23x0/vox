@@ -16,9 +16,9 @@
 // 为什么要选：模型结果回到调它的那台机器。让离服务商近的一方调，可以少绕一段远路（例：A 在日本、B 在美国、
 // 服务商在新加坡，B 说话时把语音交给 A 调，结果直接留在 A，不走「美→新→美→日」）。
 //
-// 选法：比较「B 到服务商」与「A 到服务商」（B→A 那段两条走法都要走，互相抵消），peer 那边更小才走 peer；有一项测不到时走 self。
-// 「到服务商」取 engine.Tenant.UpstreamLatency（Start → 模型就绪，真实调用顺手更新），没有或太旧
-// （MeasureMaxAge）时先探测一次：开个会话，等模型就绪就关。B ↔ A 在这条连接上 ping 三次取最小。
+// 选法：优先使用同路线的端到端样本。否则分别计入传字幕或传语音的耗时，没有单向数据时
+// 用两机 ping 最小往返的一半估算。模型没有出字样本时，仅用连接就绪时间作粗略估计，
+// 不冒充实测出字时间。没有新鲜的就绪数据时才探测（见 MeasureMaxAge）。
 // 选的结果和依据（Decision）两边都拿得到：B 在 Speaker.Decision，A 在 Talk.Decision。
 //
 // 线上：hello 的 params 是 Hello，welcome 的 talk 是 Offer，之后的控制消息是 msg：
@@ -48,6 +48,7 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/queue"
+	"github.com/w23x0/Vox/routing"
 )
 
 // 走法。
@@ -155,51 +156,72 @@ type choice struct {
 	peer    time.Duration
 	rtt     time.Duration
 	force   string // 调试：指定走法
+	latency Latency
 }
 
-// decide 选走法：比「B 到服务商」和「A 到服务商」，peer 严格更小才走 peer；测不到就 self。
-//
-// B 说话、A 看字时，B→A 这一段两条走法都要走一次（起点调送字幕、终点调送语音），互相抵消，
-// 所以不计入比较。两机往返照样测、照样记进 Decision，方便看日志。
+// Latency 可选地给出各方向的单向耗时和历史出字样本（由调用方保证时效）。
+// Self、Peer 都从原声产生算到接收方收到译文。没有数据用零值。
+// 接收方只在本机展示时没有额外的文字传输。
+type Latency struct {
+	Voice, Captions routing.Delay
+	Self, Peer      routing.Timing
+}
+
 func decide(c choice) (Decision, error) {
 	d := Decision{Self: c.self, Peer: c.peer, RTT: c.rtt}
-	peer := func(reason string) (Decision, error) {
-		d.Route, d.Key, d.Reason = RoutePeer, c.peerKey, reason
-		return d, nil
-	}
-	self := func(reason string) (Decision, error) {
-		d.Route, d.Reason = RouteSelf, reason
-		return d, nil
-	}
-	switch c.force {
-	case "":
-	case RouteSelf:
-		if !c.selfOK {
-			return d, fmt.Errorf("%w：指定了起点调，但%s", ErrNoRoute, c.selfWhy)
-		}
-		return self("指定起点调")
-	case RoutePeer:
-		if c.peerKey == "" {
-			return d, fmt.Errorf("%w：指定了终点调，但%s", ErrNoRoute, c.peerWhy)
-		}
-		return peer("指定终点调")
-	default:
+	if c.force != "" && c.force != RouteSelf && c.force != RoutePeer {
 		return d, fmt.Errorf("peergw: 不认识的走法 %q（self / peer）", c.force)
 	}
-	switch {
-	case !c.selfOK && c.peerKey == "":
-		return d, fmt.Errorf("%w：%s；%s", ErrNoRoute, c.selfWhy, c.peerWhy)
-	case !c.selfOK:
-		return peer(c.selfWhy)
-	case c.peerKey == "":
-		return self(c.peerWhy)
-	case c.self <= 0 || c.peer <= 0:
-		return self("延迟测不全，按起点调")
-	case c.peer < c.self:
-		return peer("终点→服务商 更短")
-	default:
-		return self("起点→服务商 不比 终点→服务商 长")
+	// 一次 talk 只承载一个方向和一个目标语种，两条候选共享这份输入。
+	src := routing.Source{Session: "talk", Origin: "speaker", Track: "input"}
+	demand := routing.Demand{Source: src, Receiver: "viewer", Language: "target"}
+	hop := func(k routing.Content, delay routing.Delay) []routing.Hop {
+		if delay == (routing.Delay{}) && c.rtt > 0 {
+			delay = routing.Delay{Duration: c.rtt / 2, Basis: routing.Estimated}
+		}
+		return []routing.Hop{{From: src.Origin, To: demand.Receiver, Supports: k, Allowed: k, Delay: delay}}
 	}
+	estimate := func(ready time.Duration) routing.Timing {
+		if ready <= 0 {
+			return routing.Timing{}
+		}
+		return routing.Timing{First: routing.Delay{Duration: ready, Basis: routing.Estimated}}
+	}
+	payment := routing.Own
+	if c.peerKey == KeyToken {
+		payment = routing.Delegated
+	}
+	paths := []routing.Path{
+		{ID: RouteSelf, Source: src, Language: demand.Language, Model: &routing.Model{At: src.Origin, Name: "self", Payment: routing.Own, Available: c.selfOK, Authorized: c.force != RoutePeer},
+			Elapsed: estimate(c.self), Observed: c.latency.Self, Text: hop(routing.Captions, c.latency.Captions)},
+		{ID: RoutePeer, Source: src, Language: demand.Language, Model: &routing.Model{At: demand.Receiver, Name: "peer", Payment: payment, Available: c.peerKey != "", Authorized: c.force != RouteSelf},
+			Elapsed: estimate(c.peer), Observed: c.latency.Peer, Voice: hop(routing.Voice, c.latency.Voice)},
+	}
+	plan, err := routing.Choose(demand, paths)
+	for i, why := range []string{c.selfWhy, c.peerWhy} {
+		if why != "" && plan.Paths[i].Excluded != "" {
+			plan.Paths[i].Excluded = why
+		}
+	}
+	if err != nil {
+		return d, fmt.Errorf("%w：起点调 %s，终点调 %s", ErrNoRoute, plan.Paths[0].Excluded, plan.Paths[1].Excluded)
+	}
+	d.Route, d.Reason = paths[plan.Index].ID, plan.Reason
+	if d.Route == RoutePeer {
+		d.Key = c.peerKey
+	}
+	if other := plan.Paths[1-plan.Index]; other.Excluded != "" {
+		d.Reason += "，排除 " + other.ID + "（" + other.Excluded + "）"
+	} else {
+		d.Reason += fmt.Sprintf("，%s 首条 %s，定稿 %s", other.ID, other.Timing.First, other.Timing.Final)
+	}
+	if c.force != "" {
+		d.Reason = "指定 " + d.Reason
+	}
+	if c.self > 0 || c.peer > 0 {
+		d.Reason += "（缺出字样本时按模型就绪时间粗估）"
+	}
+	return d, nil
 }
 
 // fresh 返回还新的延迟数据；没有、太旧、最近一次是失败时返回 0。

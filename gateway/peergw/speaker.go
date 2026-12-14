@@ -28,8 +28,9 @@ type SpeakOptions struct {
 	Source string
 	// Text：终点调时，要一份文字发回本机。
 	Text bool
-	// Force 指定走法（RouteSelf / RoutePeer），调试和真机试用；空 = 按实测延迟选。延迟照样测、照样记进 Decision。
-	Force string
+	// Force 指定走法（RouteSelf / RoutePeer），调试和真机试用；空 = 按端到端时间选。
+	Force   string
+	Latency Latency // 可选，传输时间和同路线的端到端出字样本
 	// Relay：本机已经在调模型（比如流水线还开着本机要用结果的输出），这次 talk 只把那边的字幕转过去：
 	// 固定起点调，不测延迟、不另开会话（同一句话不调两次模型）。Send 只转文字帧，别的帧丢掉；
 	// 字幕的语种是本机那个会话的，不按对方要的语种。Profile 可以空。
@@ -135,7 +136,7 @@ func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
 	if s.o.Relay {
 		return Decision{Route: RouteSelf, Reason: "本机已经在调模型，只转发字幕"}, nil
 	}
-	c := choice{selfOK: h.Model, force: s.o.Force}
+	c := choice{selfOK: h.Model, force: s.o.Force, latency: s.o.Latency}
 	if !h.Model {
 		c.selfWhy = "起点没有模型"
 	}
@@ -152,12 +153,12 @@ func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
 	default:
 		c.peerWhy = "终点没允许替起点调"
 	}
-	if !c.selfOK || c.peerKey == "" {
-		return decide(c) // 只有一条能走，不用测
+	if !c.selfOK || c.peerKey == "" || c.force != "" || (c.latency.Self.First.Known() && c.latency.Peer.First.Known()) {
+		return decide(c) // 已经足以决定，无需额外探测
 	}
 	now := time.Now()
 	ten := s.o.Tenant
-	if h.Upstream != "" {
+	if h.Upstream != "" && !c.latency.Self.First.Known() {
 		if c.self = fresh(ten.UpstreamLatency(h.Upstream), now); c.self == 0 {
 			lat, err := probe(s.ctx, ten, h.Upstream, func(ctx context.Context) (*engine.Session, error) {
 				return ten.Open(ctx, engine.OpenOptions{Profile: s.o.Profile, Mode: contract.Duplex, Params: callParams(offer.Target, s.o.Source)})
@@ -168,7 +169,7 @@ func (s *Speaker) choose(h Hello, offer Offer) (Decision, error) {
 			c.self = lat
 		}
 	}
-	if peerLat == 0 && c.selfOK && c.self > 0 {
+	if peerLat == 0 && c.selfOK && (c.self > 0 || c.latency.Self.First.Known()) && !c.latency.Peer.First.Known() {
 		lat, err := s.askProbe(c.peerKey)
 		if err != nil {
 			c.peerKey, c.peerWhy = "", "对方测不到服务商："+err.Error()

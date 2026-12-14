@@ -20,6 +20,7 @@ import (
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/queue"
+	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
 )
@@ -353,7 +354,7 @@ func TestDecide(t *testing.T) {
 		want string // route / key，或 "err"
 	}{
 		{"peer faster", choice{selfOK: true, peerKey: KeyToken, self: 300 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
-		{"rtt not counted", choice{selfOK: true, peerKey: KeyToken, self: 250 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
+		{"symmetric channel", choice{selfOK: true, peerKey: KeyToken, self: 250 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
 		{"tie keeps self", choice{selfOK: true, peerKey: KeyToken, self: 100 * ms, peer: 100 * ms, rtt: 1 * ms}, "self"},
 		{"unknown keeps self", choice{selfOK: true, peerKey: KeyOwn, self: 300 * ms, rtt: 1 * ms}, "self"},
 		{"no model", choice{selfWhy: "x", peerKey: KeyOwn}, "peer/own"},
@@ -506,5 +507,41 @@ func TestOverWebSocketAndRevoke(t *testing.T) {
 	drain(t, s)
 	if _, err := s.Result(); !errors.Is(err, stream.ErrRevoked) {
 		t.Fatalf("speaker result: %v", err)
+	}
+}
+
+func TestVoiceAndTextNeedNotTakeTheSameTime(t *testing.T) {
+	ms := time.Millisecond
+	c := choice{selfOK: true, peerKey: KeyOwn, self: 90 * ms, peer: 10 * ms, rtt: 30 * ms}
+	c.latency.Captions = routing.Delay{Duration: 10 * ms, Basis: routing.Measured}
+	c.latency.Voice = routing.Delay{Duration: 150 * ms, Basis: routing.Measured}
+	d, err := decide(c)
+	if err != nil || d.Route != RouteSelf || !strings.Contains(d.Reason, "估算100ms") {
+		t.Fatal(d, err)
+	}
+	c.latency.Voice.Duration = 2 * ms
+	d, err = decide(c)
+	if err != nil || d.Route != RoutePeer {
+		t.Fatal(d, err)
+	}
+}
+
+func TestEndToEndSamplesSkipProbes(t *testing.T) {
+	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
+	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
+	lat := Latency{Self: routing.Timing{First: routing.Delay{Duration: 5 * time.Millisecond, Basis: routing.Measured}}, Peer: routing.Timing{First: routing.Delay{Duration: 8 * time.Millisecond, Basis: routing.Measured}}}
+	s, err, served := p.speak(t, SpeakOptions{Profile: "live", Latency: lat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Decision.Route != RouteSelf || !strings.Contains(s.Decision.Reason, "实测5ms") {
+		t.Fatal(s.Decision)
+	}
+	<-p.got
+	s.End(context.Background())
+	drain(t, s)
+	<-served
+	if p.tenA.UpstreamLatency("p/live").Samples != 0 || p.tenB.UpstreamLatency("p/live").Samples != 1 {
+		t.Fatal("unexpected probe")
 	}
 }
