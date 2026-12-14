@@ -66,7 +66,7 @@ type Proposal struct {
 
 func (p Proposal) Route() Route { return p.Pair.route(p.Need.Language) }
 func (p Proposal) Demand() routing.Demand {
-	return routing.Demand{Source: routing.Source{Session: p.Pair.Session, Origin: p.Pair.From, Track: p.Track}, Receiver: p.Pair.To, Language: p.Need.Language}
+	return routing.Demand{Source: routing.Source{Session: p.Pair.Session, Origin: p.Pair.From, Track: p.Track, Speaker: p.Speaker.ID, Utterance: p.Speaker.Utterance}, Receiver: p.Pair.To, Language: p.Need.Language}
 }
 
 func (p Proposal) Decision() (routing.Decision, error) {
@@ -74,14 +74,16 @@ func (p Proposal) Decision() (routing.Decision, error) {
 	return routing.Choose(d, routing.Candidates(d, p.Speaker, p.Need.Listener, p.Service))
 }
 
+func optionalID(id string) bool { return id == "" || sessionName.MatchString(id) }
+
 func (n Need) valid() bool {
 	l := n.Listener
-	return l.Observed.Valid() && l.GameDelay.Valid() && l.Downlink.Valid() && l.Model.Elapsed.Valid() && len(n.Language) <= 35 && languageTag.MatchString(n.Language) && n.Language == strings.ToLower(n.Language) && (n.Listener.GameTrack == "" || sessionName.MatchString(n.Listener.GameTrack))
+	return l.Observed.Valid() && l.GameDelay.Valid() && l.Downlink.Valid() && l.Model.Elapsed.Valid() && len(n.Language) <= 35 && languageTag.MatchString(n.Language) && n.Language == strings.ToLower(n.Language) && optionalID(l.GameTrack) && optionalID(l.GameSpeaker) && optionalID(l.GameUtterance)
 }
 
 func (p Proposal) valid() bool {
 	s := p.Speaker
-	return p.Service.Elapsed.Valid() && s.DirectDelay.Valid() && s.Model.Elapsed.Valid() && s.VoiceUplink.Valid() && s.TextUplink.Valid() && p.Need.valid() && sessionName.MatchString(p.Track) && p.Route().validate() == nil
+	return optionalID(s.ID) && optionalID(s.Utterance) && p.Service.Elapsed.Valid() && s.DirectDelay.Valid() && s.Model.Elapsed.Valid() && s.VoiceUplink.Valid() && s.TextUplink.Valid() && p.Need.valid() && sessionName.MatchString(p.Track) && p.Route().validate() == nil
 }
 
 // Participant 两个角色取其一。发声者在知道目标语种后再检查可用模型和授权。

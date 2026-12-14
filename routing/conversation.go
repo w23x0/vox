@@ -26,18 +26,22 @@ func (s Samples) Valid() bool {
 // Listener 描述听者这次可以取得和愿意接收的内容。
 // GameTrack 只有在能确认对应发声者同一份输入时才填相同标识。
 type Listener struct {
-	GameTrack string
-	GameDelay Delay
-	Model     Local
-	Direct    bool
-	Receive   bool  // 愿意从服务端接收译文
-	Downlink  Delay // 服务端到听者的字幕
-	Observed  Samples
+	GameTrack     string
+	GameSpeaker   string // 已知时用双方都能核对的来源 ID
+	GameUtterance string
+	GameDelay     Delay
+	Model         Local
+	Direct        bool
+	Receive       bool  // 愿意从服务端接收译文
+	Downlink      Delay // 服务端到听者的字幕
+	Observed      Samples
 }
 
 // Speaker 区分已有译文、愿意自己翻译、允许发字幕、允许把原声交给服务端。
 // Direct 只在已经连通、能传字幕且两端都许可时使用。
 type Speaker struct {
+	ID           string // 应用知道的说话人标识，可以未知
+	Utterance    string // 应用提供的原始发言标识，可以未知
 	Model        Local
 	Existing     bool
 	SendCaptions bool
@@ -83,6 +87,8 @@ func Candidates(d Demand, a Speaker, b Listener, s ServiceOffer) []Path {
 	}
 	game := path(Game, b.Model.Elapsed)
 	game.Source.Track = b.GameTrack
+	game.Source.Speaker = b.GameSpeaker
+	game.Source.Utterance = b.GameUtterance
 	game.Observed = b.Observed.Game
 	game.Voice = []Hop{hop(from, to, Voice, b.GameTrack != "", true, b.GameDelay)}
 	game.Model = local(to, b.Model)

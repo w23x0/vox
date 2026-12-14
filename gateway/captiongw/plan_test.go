@@ -165,7 +165,7 @@ func TestNegotiatedLocations(t *testing.T) {
 			}
 			f.planning(where == routing.Relay, service, servicePolicy())
 			need := captiongw.Need{Language: "en"}
-			supply := captiongw.Supply{Track: "mic-1"}
+			supply := captiongw.Supply{Track: "mic-1", Speaker: routing.Speaker{ID: "game-speaker", Utterance: "game-17"}}
 			var a, b captiongw.Execution
 			if where != routing.Game {
 				b.Receive = f.open(f.b, f.issue(f.route, f.b))
@@ -175,6 +175,8 @@ func TestNegotiatedLocations(t *testing.T) {
 			switch where {
 			case routing.Game:
 				need.Listener.GameTrack = supply.Track
+				need.Listener.GameSpeaker = supply.Speaker.ID
+				need.Listener.GameUtterance = supply.Speaker.Utterance
 				need.Listener.Model = local(50)
 				b.Model = captiongw.LocalModel{Tenant: ten, Profile: "live"}
 			case routing.Relay:
@@ -197,6 +199,9 @@ func TestNegotiatedLocations(t *testing.T) {
 			}
 			got := p.run(t, a, b)
 			checkCaptions(t, got, source)
+			if !source.SameUtterance(got[1].Source) || source.Speaker != "game-speaker" || source.Utterance != "game-17" {
+				t.Fatal("lost utterance identity")
+			}
 			if calls.Load() != 1 {
 				t.Fatalf("model calls %d", calls.Load())
 			}

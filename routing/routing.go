@@ -10,10 +10,17 @@ import (
 // Source 标识一份输入。Track 是能确认同源的流或发言标识，不是插件名或显示昵称。
 // 单独抓取的混合音轨应使用自己的标识，不能冒充某个已知说话人。
 type Source struct {
-	Session string
-	Origin  string // 原声产生的位置，可以是第三方应用中的来源
-	Speaker string // 已知时填写，混音可以未知
-	Track   string
+	Session   string
+	Origin    string // 原声产生的位置，可以是第三方应用中的来源
+	Speaker   string // 已知时填写，混音可以未知
+	Track     string
+	Utterance string // 应用能确认的原始发言标识，不能用两次模型各自生成的句子编号代替
+}
+
+// SameUtterance 仅在原始发言有共同标识、来源也一致时允许跨通道关联。
+// 只确定了同一条音轨仍可为整条流选路，但不应用来合并某两句。
+func (s Source) SameUtterance(other Source) bool {
+	return s.Session != "" && s.Origin != "" && s.Track != "" && s.Utterance != "" && s == other
 }
 
 // Demand 的接收者只声明自己需要的语种。切换显示位置不改变这份需求。
