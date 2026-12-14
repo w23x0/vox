@@ -316,6 +316,7 @@ function writeConfig() {
   fs.writeFileSync(`${CONFIG}/app-dictation.json`, JSON.stringify(set), { mode: 0o600 });
   fs.rmSync(HISTORY, { force: true });
 }
+const KEPT_DIR = () => `${process.env.XDG_DATA_HOME}/vox/kept-audio`;
 const settings = () => JSON.parse(fs.readFileSync(`${CONFIG}/app-dictation.json`, "utf8"));
 // 核心每段录音前都重读设置文件，改文件等于在界面里改（界面写的也是这个文件）。
 const setSettings = (patch) => fs.writeFileSync(`${CONFIG}/app-dictation.json`, JSON.stringify({ ...settings(), ...patch }), { mode: 0o600 });
@@ -370,12 +371,20 @@ async function dictation(kind) {
     await delay(1500);
     check(asrLog.length === n0 + 1 && history().length === 1, "误触不该识别");
 
-    // 识别服务不认密钥：如实记失败。
+    // 识别服务不认密钥：如实记失败。打开了「保留录音」：这段录音存在私有目录里（0700 / 0600），内容就是送去识别的那段。
+    setSettings({ keepAudio: true });
     fs.writeFileSync(ASR_MODE, "deny");
+    const a2 = asrLog.length;
     await say(800);
     await waitFor(() => history().length === 2, "失败也记进历史", 15000);
     e = history()[1];
     check(!e.text && /不认这把密钥/.test(e.error ?? ""), "失败记录：" + JSON.stringify(e));
+    const kept = `${process.env.XDG_DATA_HOME}/vox/kept-audio/last-recording.wav`;
+    check(fs.existsSync(kept) && (fs.statSync(kept).mode & 0o777) === 0o600 && (fs.statSync(KEPT_DIR()).mode & 0o777) === 0o700,
+      "保留的录音应当在私有目录、权限 600");
+    check(fs.statSync(kept).size === 44 + asrLog[a2].bytes, "保留的就是送去识别的那段");
+    setSettings({ keepAudio: false });
+    fs.rmSync(kept);
     fs.writeFileSync(ASR_MODE, "ok");
 
     // 托盘菜单（窗口关着）：开始 / 结束 / 取消按状态灰掉。

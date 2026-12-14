@@ -57,8 +57,9 @@
         <div id="last" class="last" hidden>
           <p id="last-message" class="note"></p>
           <div id="last-text" class="text"></div>
-          <div class="row" id="last-actions" hidden>
-            <button type="button" id="last-copy">复制</button>
+          <div class="row">
+            <button type="button" id="last-copy" hidden>复制</button>
+            <button type="button" id="last-retry" hidden>换好设置后重新识别</button>
           </div>
         </div>
       </div>
@@ -96,6 +97,14 @@
           <label class="switch"><input type="checkbox" id="sentence"><span>句末标点换成换行</span></label>
         </div>
       </div>
+      <div class="card">
+        <label class="switch"><input type="checkbox" id="keep-audio"><span>保留最近一段录音，用来重新识别</span></label>
+        <p id="keep-note" class="note"></p>
+        <div class="row">
+          <button type="button" id="retry">用现在的设置重新识别上一段</button>
+          <button type="button" id="keep-clear">清除保留的录音</button>
+        </div>
+      </div>
     </section>
 
     <section id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
@@ -103,6 +112,16 @@
         <input id="history-query" type="search" class="grow" placeholder="搜索文字或错误" aria-label="搜索历史">
         <button type="button" id="history-clear">清空</button>
       </div>
+      <label class="inline">最多留
+        <select id="history-limit">
+          <option value="0">不限</option>
+          <option value="100">100 条</option>
+          <option value="500">500 条</option>
+          <option value="1000">1000 条</option>
+          <option value="5000">5000 条</option>
+        </select>
+        <span class="note">超过时删最旧的；读不懂的行不算条数，也不删</span>
+      </label>
       <p id="history-note" class="note"></p>
       <ul id="history" class="history"></ul>
     </section>

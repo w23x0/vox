@@ -73,6 +73,8 @@ interface Settings {
   hotkey: boolean;
   hotkeyMode: "hold" | "toggle";
   microphone?: string;
+  historyLimit?: number;
+  keepAudio?: boolean;
 }
 interface Microphone {
   id: string;
@@ -104,6 +106,8 @@ interface State {
   output: { session: string; clipboard: string[]; paste: string[]; hint?: string };
   dictation: Dictation;
   historyPath: string;
+  keptAudio?: { at: string; durationMs: number };
+  keptAudioDir: string;
 }
 interface HistoryEntry {
   id: string;
@@ -114,6 +118,7 @@ interface HistoryEntry {
   text: string;
   error?: string;
   delivery?: string;
+  retry?: boolean;
 }
 interface HistoryPage {
   entries: HistoryEntry[];
@@ -292,7 +297,34 @@ function renderDictation(d: Dictation) {
     msg.className = "note " + (!last.ok ? "error" : last.warning ? "warn" : "ok");
     $("last-text").textContent = last.text ?? "";
     $("last-text").hidden = !last.text;
-    $("last-actions").hidden = !last.entryId || !last.text;
+    $("last-copy").hidden = !last.entryId || !last.text;
+    $("last-retry").hidden = last.ok || !state?.keptAudio;
+  }
+}
+
+// ---- 保留录音（缺省关，隐私说明写在开关下面） ----
+function renderKeep(st: State) {
+  const on = !!st.settings.keepAudio;
+  const box = $<HTMLInputElement>("keep-audio");
+  box.checked = on;
+  box.disabled = !!st.settingsError;
+  const k = st.keptAudio;
+  let text = `缺省关闭。打开后，每段送去识别的录音以 WAV 存在本机 ${st.keptAudioDir}（只留最近一段，只有你的账户能读），` +
+    "重新识别时只发给当时选的识别服务；关掉开关或点「清除」立刻删除。";
+  if (on) text += k ? ` 现在保留着 ${fmtTime(k.at)} 的一段（${secs(k.durationMs)}）。` : " 现在还没有保留的录音。";
+  else if (k) text += ` 还有一段 ${fmtTime(k.at)} 的录音没删，可以点「清除」。`;
+  $("keep-note").textContent = text;
+  $<HTMLButtonElement>("retry").disabled = !on || !k;
+  $<HTMLButtonElement>("keep-clear").disabled = !k;
+  if (dictation) renderDictation(dictation);
+}
+
+async function retry() {
+  try {
+    renderDictation(await call<Dictation>("retry", {}));
+    toast("开始重新识别（结果只复制到剪贴板，不自动粘贴）");
+  } catch (e) {
+    toast(message(e), true);
   }
 }
 
@@ -451,6 +483,13 @@ function setupDictate() {
     }
   });
   $("last-copy").addEventListener("click", () => copyEntry(dictation?.last?.entryId));
+  $("last-retry").addEventListener("click", retry);
+  $("retry").addEventListener("click", retry);
+  $("keep-audio").addEventListener("change", () => {
+    const on = $<HTMLInputElement>("keep-audio").checked;
+    void change("updateSettings", { keepAudio: on }, on ? "之后的录音会保留最近一段" : "已关闭，保留的录音已删除");
+  });
+  $("keep-clear").addEventListener("click", () => change("clearKeptAudio", {}, "保留的录音已删除"));
   $("model").addEventListener("change", () => {
     const model = $<HTMLSelectElement>("model").value;
     const m = state?.models.find((x) => x.profile === model);
@@ -549,6 +588,7 @@ function historyItem(e: HistoryEntry) {
   }
   if (e.error) body.push(el("p", { className: "error", textContent: "识别失败：" + e.error }));
   else if (e.delivery) body.push(el("p", { className: "note", textContent: e.delivery }));
+  if (e.retry && e.error) body.push(el("p", { className: "note", textContent: "（重新识别）" }));
   const del = el("button", { type: "button", className: "small danger", textContent: "删除" });
   del.addEventListener("click", async () => {
     try {
@@ -563,7 +603,20 @@ function historyItem(e: HistoryEntry) {
   return el("li", {}, ...body);
 }
 
+function renderHistoryLimit(st: State) {
+  const sel = $<HTMLSelectElement>("history-limit");
+  const v = String(st.settings.historyLimit ?? 0);
+  if (!Array.from(sel.options).some((o) => o.value === v)) sel.append(el("option", { value: v, textContent: `${v} 条` }));
+  sel.value = v;
+  sel.disabled = !!st.settingsError;
+}
+
 function setupHistory() {
+  $("history-limit").addEventListener("change", async () => {
+    const limit = Number($<HTMLSelectElement>("history-limit").value);
+    await change("updateSettings", { historyLimit: limit }, limit ? `只留最新的 ${limit} 条` : "历史不限条数");
+    await loadHistory();
+  });
   let timer = 0;
   $("history-query").addEventListener("input", () => {
     clearTimeout(timer);
@@ -839,6 +892,8 @@ function render(s: State) {
   renderDictation(s.dictation);
   renderHotkey(s.hotkey, s.settings);
   renderSettings(s);
+  renderKeep(s);
+  renderHistoryLimit(s);
   renderChannels(s);
   renderApp(s);
 }

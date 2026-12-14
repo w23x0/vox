@@ -5,6 +5,7 @@ package desktop
 // 渠道、密钥、设置都经 Core.Call 改（和界面走同一条路），改完下一段立刻生效。
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -808,5 +809,155 @@ func TestTrayRecording(t *testing.T) {
 	}
 	if _, err := h.core.Call("record", json.RawMessage(`{"action":"start","source":"hotkey"}`)); err == nil {
 		t.Fatal("界面不能冒充热键来源")
+	}
+}
+
+// 历史条数上限：多出来的旧记录删掉，读不懂的行不算条数、原样留在原处；调小上限时立刻生效。
+func TestHistoryLimit(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	h.call("updateSettings", map[string]string{"output": "history"})
+	for range 3 {
+		h.say(SourceHotkey, 350*time.Millisecond)
+	}
+	f, _ := os.OpenFile(h.history().Path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("{坏掉的行\n")
+	f.Close()
+	for range 9 {
+		if _, err := h.core.history.Append(HistoryEntry{Text: "旧"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.callErr("updateSettings", map[string]int{"historyLimit": 5}); err == nil {
+		t.Fatal("上限太小应当报错")
+	}
+	h.call("updateSettings", map[string]int{"historyLimit": 10})
+	if p := h.history(); p.All != 10 || p.Broken != 1 {
+		t.Fatalf("调小上限后：%d 条，%d 行读不懂", p.All, p.Broken)
+	}
+	h.say(SourceHotkey, 350*time.Millisecond)
+	p := h.history()
+	if p.All != 10 || p.Broken != 1 || p.Entries[0].Text != "你好 世界" {
+		t.Fatalf("新记一条后：%+v", p)
+	}
+	b, _ := os.ReadFile(p.Path)
+	if !strings.Contains(string(b), "{坏掉的行") {
+		t.Fatal("读不懂的行被删了")
+	}
+	h.call("updateSettings", map[string]int{"historyLimit": 0})
+	for range 3 {
+		h.core.history.Append(HistoryEntry{Text: "不限"})
+	}
+	if p := h.history(); p.All != 13 {
+		t.Fatalf("不限：%d", p.All)
+	}
+}
+
+// 保留录音：缺省不留；打开后只留最近一段（私有目录 0700、文件 0600），失败后换设置重新识别，
+// 重新识别不自动粘贴、不重复排队；关掉或清除立刻删掉，之前开始的录音也不会再写回来。
+func TestKeptAudioRetry(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	kept := filepath.Join(h.dir, "data", "kept-audio", "last-recording.wav")
+	h.say(SourceHotkey, 350*time.Millisecond)
+	if _, err := os.Stat(kept); !os.IsNotExist(err) || h.core.State().KeptAudio != nil {
+		t.Fatal("缺省不该保留录音")
+	}
+	if err := h.callErr("retry", nil); err == nil || !strings.Contains(err.Error(), "保留最近一段录音") {
+		t.Fatalf("没打开时重新识别：%v", err)
+	}
+
+	h.call("updateSettings", map[string]bool{"keepAudio": true})
+	h.up.set(func(u *upstream) {
+		u.reply = func(w http.ResponseWriter) {
+			w.WriteHeader(401)
+			io.WriteString(w, `{"code":"InvalidApiKey","message":"bad"}`)
+		}
+	})
+	r := h.say(SourceHotkey, 450*time.Millisecond)
+	if r.OK || !strings.Contains(r.Message, "重新识别上一段") {
+		t.Fatalf("失败时提示可以重新识别：%+v", r)
+	}
+	fi, err := os.Stat(kept)
+	di, derr := os.Stat(filepath.Dir(kept))
+	if err != nil || fi.Mode().Perm() != 0o600 || derr != nil || di.Mode().Perm() != 0o700 {
+		t.Fatalf("保留的录音：%v %v %v", fi, err, derr)
+	}
+	wav, _ := os.ReadFile(kept)
+	pcm, err := transcribe.PCMFromWAV(wav, 16000)
+	if err != nil || !bytes.Equal(pcm, h.rec.lastSent()) {
+		t.Fatalf("保留的录音和录下的不一样：%v", err)
+	}
+	if ka := h.core.State().KeptAudio; ka == nil || ka.DurationMs < 400 {
+		t.Fatalf("状态：%+v", ka)
+	}
+
+	// 换好密钥后重新识别：上游收到同一段录音，结果只复制不粘贴，历史里标明是重新识别。
+	h.up.set(func(u *upstream) { u.reply = nil })
+	h.tools.take()
+	before := h.core.Dictation().Last
+	h.call("retry", nil)
+	r = h.waitResult(before)
+	if !r.OK || r.Text != "你好 世界" || !strings.Contains(r.Message, "已复制到剪贴板") || !strings.Contains(r.Message, "不自动粘贴") {
+		t.Fatalf("重新识别：%+v", r)
+	}
+	if got := h.tools.take(); len(got) != 1 || got[0] != "wl-copy:你好 世界" {
+		t.Fatalf("重新识别只该复制：%v", got)
+	}
+	h.up.mu.Lock()
+	same := bytes.Equal(h.up.lastWAV, wav)
+	h.up.mu.Unlock()
+	if !same {
+		t.Fatal("重新识别送的不是保留的那段")
+	}
+	if e := h.history().Entries[0]; !e.Retry || !strings.HasPrefix(e.Delivery, "重新识别") || e.Text != "你好 世界" {
+		t.Fatalf("历史：%+v", e)
+	}
+
+	// 连点两下：只排一段。
+	block := make(chan struct{})
+	h.up.set(func(u *upstream) { u.block = block })
+	calls := h.up.count()
+	h.call("retry", nil)
+	if err := h.callErr("retry", nil); err == nil || !strings.Contains(err.Error(), "还没完成") {
+		t.Fatalf("重复重新识别：%v", err)
+	}
+	close(block)
+	h.up.set(func(u *upstream) { u.block = nil })
+	waitState(t, h, func(s DictationStatus) bool { return s.State == "idle" && s.Pending == 0 })
+	if h.up.count() != calls+1 {
+		t.Fatalf("应当只识别一次：%d", h.up.count()-calls)
+	}
+
+	// 录音中关掉开关 / 清除 / 取消：这段都不会写回来。
+	for _, act := range []func(){
+		func() { h.call("updateSettings", map[string]bool{"keepAudio": false}); h.call("updateSettings", map[string]bool{"keepAudio": true}) },
+		func() { h.call("clearKeptAudio", nil) },
+	} {
+		h.call("clearKeptAudio", nil)
+		before := h.core.Dictation().Last
+		h.core.StartRecording(SourceHotkey)
+		time.Sleep(350 * time.Millisecond)
+		act()
+		h.core.StopRecording()
+		h.waitResult(before)
+		if _, err := os.Stat(kept); !os.IsNotExist(err) {
+			t.Fatal("清除之后，之前开始的录音不该写回来")
+		}
+	}
+	h.core.StartRecording(SourceHotkey)
+	time.Sleep(350 * time.Millisecond)
+	h.core.CancelDictation()
+	if _, err := os.Stat(kept); !os.IsNotExist(err) {
+		t.Fatal("取消的录音不该保留")
+	}
+	// 关掉开关：立刻删掉。
+	h.say(SourceHotkey, 350*time.Millisecond)
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatal("打开时应当保留")
+	}
+	h.call("updateSettings", map[string]bool{"keepAudio": false})
+	if _, err := os.Stat(kept); !os.IsNotExist(err) || h.core.State().KeptAudio != nil {
+		t.Fatal("关掉后应当删掉")
 	}
 }

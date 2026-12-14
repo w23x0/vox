@@ -42,7 +42,17 @@ type Settings struct {
 	HotkeyMode string `json:"hotkeyMode"`
 	// Microphone：录音设备的系统内部名（audio.Device.ID）；空 = 跟着系统默认输入设备走。
 	Microphone string `json:"microphone,omitempty"`
+	// HistoryLimit：历史最多留几条（超过删最旧的）；0 = 不限。读不懂的行不算、不删。
+	HistoryLimit int `json:"historyLimit,omitempty"`
+	// KeepAudio：在本机保留最近一段录音（只留一段），可以换设置重新识别。缺省关；关掉时立刻删掉保留的录音。
+	KeepAudio bool `json:"keepAudio,omitempty"`
 }
+
+// 历史条数上限的范围（0 = 不限）。
+const (
+	minHistoryLimit = 10
+	maxHistoryLimit = 100000
+)
 
 // DefaultSettings 是还没有设置文件时的设置。
 func DefaultSettings() Settings {
@@ -59,6 +69,9 @@ func (s Settings) validate() error {
 	case HotkeyHold, HotkeyToggle:
 	default:
 		return fmt.Errorf("不认识的热键用法 %q（可选 hold / toggle）", s.HotkeyMode)
+	}
+	if s.HistoryLimit != 0 && (s.HistoryLimit < minHistoryLimit || s.HistoryLimit > maxHistoryLimit) {
+		return fmt.Errorf("历史条数上限要在 %d 到 %d 之间（0 = 不限），收到 %d", minHistoryLimit, maxHistoryLimit, s.HistoryLimit)
 	}
 	if s.SentenceBreak && !s.StripPunctuation {
 		return errors.New("句末换行要先打开「去掉标点」")

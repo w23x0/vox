@@ -34,6 +34,7 @@ type HistoryEntry struct {
 	Text       string    `json:"text"`
 	Error      string    `json:"error,omitempty"`
 	Delivery   string    `json:"delivery,omitempty"` // 文字送到了哪里（已粘贴 / 已复制 / 只记历史……）
+	Retry      bool      `json:"retry,omitempty"`    // 用保留的录音重新识别出来的
 }
 
 // HistoryPage 是一次查询的结果：最新的在前。
@@ -190,6 +191,41 @@ func (h *History) Delete(id string) error {
 		return errors.New("这条历史已经不在了")
 	}
 	return h.rewrite(keep)
+}
+
+// Trim 只留最新的 limit 条（≤0 = 不限，什么也不做），返回删掉了几条。读不懂的行不算条数、也不删，
+// 原样留在原来的位置：它们可能是用户还想救回来的记录，不能因为设了上限就被悄悄冲掉。
+// 文件读不出来时不改写（不拿读到的一部分覆盖整个文件）。
+func (h *History) Trim(limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lines, err := h.read()
+	if err != nil {
+		return 0, err
+	}
+	valid := 0
+	for _, l := range lines {
+		if l.entry != nil {
+			valid++
+		}
+	}
+	drop := valid - limit
+	if drop <= 0 {
+		return 0, nil
+	}
+	keep := lines[:0:0]
+	removed := 0
+	for _, l := range lines { // 文件里越靠前越旧
+		if l.entry != nil && removed < drop {
+			removed++
+			continue
+		}
+		keep = append(keep, l)
+	}
+	return removed, h.rewrite(keep)
 }
 
 // Clear 清空历史（连同读不懂的行：这是用户明确要求的全部删除）。

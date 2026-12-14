@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,7 @@ type Options struct {
 	ConfigDir    string // 渠道和语音输入设置的目录，缺省 channel.DefaultDir()
 	AutostartDir string // 自启项目录，缺省 $XDG_CONFIG_HOME/autostart
 	HistoryPath  string // 语音输入历史，缺省 DefaultHistoryPath()
+	KeptAudioDir string // 保留录音的私有目录，缺省和历史同目录下的 kept-audio
 
 	// 下面这些换成假的就能在测试里不碰真实的麦克风、剪贴板、按键和通知。
 	Recorder Recorder                   // 缺省录系统默认输入设备
@@ -51,6 +53,7 @@ type Core struct {
 	store     *channel.Store
 	settings  *settingsStore
 	history   *History
+	kept      *keptAudio
 	autostart Autostart
 	started   time.Time
 	tray      atomic.Bool
@@ -105,6 +108,9 @@ func New(o Options) (*Core, error) {
 		}
 		o.HistoryPath = p
 	}
+	if o.KeptAudioDir == "" {
+		o.KeptAudioDir = filepath.Join(filepath.Dir(o.HistoryPath), "kept-audio")
+	}
 	eng, ten, err := newTenant()
 	if err != nil {
 		return nil, err
@@ -115,6 +121,7 @@ func New(o Options) (*Core, error) {
 		store:      channel.NewStore(o.ConfigDir),
 		settings:   newSettingsStore(o.ConfigDir),
 		history:    NewHistory(o.HistoryPath),
+		kept:       &keptAudio{dir: o.KeptAudioDir},
 		autostart:  Autostart{Dir: o.AutostartDir, Shell: o.Shell, Exec: o.Exec},
 		started:    time.Now(),
 		recorder:   o.Recorder,
@@ -234,6 +241,8 @@ type State struct {
 	Output        OutputTools        `json:"output"`
 	Dictation     DictationStatus    `json:"dictation"`
 	HistoryPath   string             `json:"historyPath"`
+	KeptAudio     *KeptAudio         `json:"keptAudio,omitempty"` // 保留着的录音；nil = 没有
+	KeptAudioDir  string             `json:"keptAudioDir"`
 }
 
 // State 读取当前状态。
@@ -241,7 +250,8 @@ func (c *Core) State() State {
 	b := c.current()
 	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started, Tray: c.Tray(),
 		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
-		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.Dictation(), HistoryPath: c.history.path}
+		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.Dictation(), HistoryPath: c.history.path,
+		KeptAudio: c.kept.info(), KeptAudioDir: c.kept.dir}
 	st, err := c.settings.get()
 	if err != nil {
 		s.SettingsError = err.Error()
@@ -258,7 +268,8 @@ func (c *Core) SetAutostart(on bool) (State, error) {
 	return c.State(), nil
 }
 
-// UpdateSettings 改语音输入的设置（只改给了的字段），立即生效。
+// UpdateSettings 改语音输入的设置（只改给了的字段），立即生效。调小历史上限时马上删掉多出来的旧记录；
+// 关掉「保留录音」时马上删掉保留的录音（在设置写进去之后删，见 keep.go 的竞争说明）。
 func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 	st, err := c.settings.update(func(s *Settings) error {
 		if p.Model != nil {
@@ -285,11 +296,30 @@ func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 		if p.Microphone != nil {
 			s.Microphone = *p.Microphone
 		}
+		if p.HistoryLimit != nil {
+			s.HistoryLimit = *p.HistoryLimit
+		}
+		if p.KeepAudio != nil {
+			s.KeepAudio = *p.KeepAudio
+		}
 		return nil
 	})
-	if err == nil {
-		c.emit("changed", nil)
+	if err != nil {
+		return st, err
 	}
+	if !st.KeepAudio {
+		if cerr := c.kept.clear(); cerr != nil {
+			err = fmt.Errorf("设置已保存，但没能删掉保留的录音 %s：%w", c.kept.path(), cerr)
+		}
+	}
+	if p.HistoryLimit != nil {
+		if n, terr := c.history.Trim(st.HistoryLimit); terr != nil {
+			err = errors.Join(err, fmt.Errorf("设置已保存，但没能按上限删掉旧历史：%w", terr))
+		} else if n > 0 {
+			c.emit("history", nil)
+		}
+	}
+	c.emit("changed", nil)
 	return st, err
 }
 
@@ -302,6 +332,8 @@ type SettingsPatch struct {
 	SentenceBreak    *bool   `json:"sentenceBreak"`
 	HotkeyMode       *string `json:"hotkeyMode"`
 	Microphone       *string `json:"microphone"` // "" = 系统默认
+	HistoryLimit     *int    `json:"historyLimit"`
+	KeepAudio        *bool   `json:"keepAudio"`
 }
 
 // CopyHistory 把一条历史复制到剪贴板。
@@ -419,6 +451,31 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("record 的 action 只能是 start / stop / cancel，收到 %q", p.Action)
 		}
 		return c.Dictation(), nil
+	case "retry":
+		var p struct {
+			Source string `json:"source"`
+		}
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		switch p.Source {
+		case "":
+			p.Source = SourceWindow
+		case SourceWindow, SourceTray:
+		default:
+			return nil, fmt.Errorf("retry 的 source 只能是 window / tray，收到 %q", p.Source)
+		}
+		if err := c.Retry(p.Source); err != nil {
+			return nil, err
+		}
+		return c.Dictation(), nil
+	case "clearKeptAudio":
+		if err := decode(params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		err := c.kept.clear()
+		c.emit("changed", nil)
+		return ok(err)
 	case "microphones":
 		if err := decode(params, &struct{}{}); err != nil {
 			return nil, err

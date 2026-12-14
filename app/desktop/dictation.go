@@ -93,7 +93,8 @@ type DictationResult struct {
 }
 
 type recording struct {
-	gen    uint64
+	gen     uint64
+	keepGen uint64 // 开始时保留录音的代数：之后清除过就不再保留这段
 	source string
 	hold   bool // 热键按住说话：松开热键就结束
 	start  time.Time
@@ -137,6 +138,8 @@ func (r *recording) takeLevel() float64 {
 
 type job struct {
 	gen      uint64
+	retry    bool   // 用保留的录音重新识别
+	keepErr  string // 没能保留这段录音的原因
 	source   string
 	model    dictModel
 	set      Settings
@@ -150,6 +153,7 @@ type dictation struct {
 	rec       *recording
 	level     float64
 	pending   int
+	retrying  bool // 有一段重新识别在排队或进行中
 	last      *DictationResult
 	gen       uint64             // Cancel 加一：排队中旧一代的段直接丢掉
 	cancelJob context.CancelFunc // 正在识别的那段
@@ -275,6 +279,7 @@ func (c *Core) StartRecording(source string) error {
 		return nil
 	}
 	r.gen = d.gen
+	r.keepGen = c.kept.generation()
 	d.rec = r // 先占住，录音设备打开期间的「松开」也能找到这段
 	d.level = 0
 	d.mu.Unlock()
@@ -374,21 +379,84 @@ func (c *Core) stopRecording(want *recording) {
 		return
 	}
 	d := &c.dict
-	d.mu.Lock()
-	if c.closing.Load() || r.gen != d.gen {
-		d.mu.Unlock()
+	j := &job{gen: r.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
+	if r.set.KeepAudio {
+		// 写之前再查：开关还开着、这段没被取消、也没在退出（见 keep.go）。
+		_, err := c.kept.save(r.keepGen, wavFile(pcm, r.model.rate), func() bool {
+			st, err := c.settings.get()
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return err == nil && st.KeepAudio && r.gen == d.gen && !c.closing.Load()
+		})
+		if err != nil {
+			j.keepErr = err.Error()
+		}
+	}
+	if !c.enqueue(j) {
 		return
+	}
+	c.dictationChanged()
+}
+
+// enqueue 把一段交给后台识别。被取消、正在退出、队列满了时返回 false（满了会报出来）。
+func (c *Core) enqueue(j *job) bool {
+	d := &c.dict
+	d.mu.Lock()
+	if c.closing.Load() || j.gen != d.gen {
+		d.mu.Unlock()
+		return false
 	}
 	if d.pending >= maxQueued {
 		d.mu.Unlock()
 		c.fail(errors.New("前面还有好几段在识别，这段没有排上，请稍后再说"))
-		return
+		return false
 	}
 	d.pending++
+	if j.retry {
+		d.retrying = true
+	}
 	// 和 Close 在同一把锁下发送，队列容量为 maxQueued。
-	d.jobs <- &job{gen: r.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
+	d.jobs <- j
 	d.mu.Unlock()
+	return true
+}
+
+// Retry 用保留的录音、按现在的设置（模型、语种、输出）重新识别一次，结果照常记进历史。
+// 重新识别的结果不自动粘贴（那时焦点在哪个窗口说不准，免得粘错地方），只复制到剪贴板；
+// 同一时刻只排一段重新识别，免得连点几下重复输出。
+func (c *Core) Retry(source string) error {
+	st, err := c.settings.get()
+	if err != nil {
+		return err
+	}
+	if !st.KeepAudio {
+		return errors.New("没有打开「保留最近一段录音」，没有可以重新识别的录音")
+	}
+	wav, err := c.kept.load()
+	if err != nil {
+		return err
+	}
+	m, err := c.pickModel(st)
+	if err != nil {
+		return err
+	}
+	pcm, err := transcribe.PCMFromWAV(wav, m.rate)
+	if err != nil {
+		return fmt.Errorf("保留的录音不能交给 %s：%v", m.label, err)
+	}
+	d := &c.dict
+	d.mu.Lock()
+	busy, gen := d.retrying, d.gen
+	d.mu.Unlock()
+	if busy {
+		return errors.New("上一次重新识别还没完成")
+	}
+	dur := time.Duration(len(pcm)/2) * time.Second / time.Duration(m.rate)
+	if !c.enqueue(&job{gen: gen, retry: true, source: source, model: m, set: st, pcm: pcm, duration: dur, released: time.Now()}) {
+		return errors.New("没能开始重新识别（正在退出，或者前面排队的太多）")
+	}
 	c.dictationChanged()
+	return nil
 }
 
 func micName(id string) string {
@@ -432,6 +500,9 @@ func (c *Core) worker() {
 		c.process(j)
 		c.dict.mu.Lock()
 		c.dict.pending--
+		if j.retry {
+			c.dict.retrying = false
+		}
 		c.dict.mu.Unlock()
 		c.dictationChanged()
 	}
@@ -455,7 +526,10 @@ func (c *Core) process(j *job) {
 	}()
 
 	res, err := transcribe.WAV(ctx, c.currentTenant(), j.model.profile, wavFile(j.pcm, j.model.rate), transcribe.Options{Language: j.set.Language})
-	entry := HistoryEntry{Time: j.released.Add(-j.duration), DurationMs: j.duration.Milliseconds(), LatencyMs: time.Since(j.released).Milliseconds(), Model: j.model.label}
+	entry := HistoryEntry{Time: j.released.Add(-j.duration), DurationMs: j.duration.Milliseconds(), LatencyMs: time.Since(j.released).Milliseconds(), Model: j.model.label, Retry: j.retry}
+	if j.retry {
+		entry.Time = j.released
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) && c.ctx.Err() == nil {
 			return // 用户取消（已经报过）；退出时的取消也不记
@@ -464,10 +538,15 @@ func (c *Core) process(j *job) {
 			return
 		}
 		entry.Error = explainTranscribeError(err)
-		e, herr := c.history.Append(entry)
+		e, herr := c.record(entry)
 		msg := "识别失败：" + entry.Error
 		if herr != nil {
-			msg += "（也没能记进历史：" + herr.Error() + "）"
+			msg += "（" + herr.Error() + "）"
+		}
+		if j.keepErr != "" {
+			msg += "（没能保留这段录音：" + j.keepErr + "）"
+		} else if j.set.KeepAudio && !j.retry {
+			msg += "。录音已保留，可以换个设置后「重新识别上一段」"
 		}
 		c.finish(DictationResult{Message: msg, EntryID: e.ID})
 		c.emit("history", nil)
@@ -481,8 +560,14 @@ func (c *Core) process(j *job) {
 	entry.Text = text
 	mode := j.set.Output
 	note := ""
-	if mode == OutputPaste && j.source == SourceWindow {
+	switch {
+	case mode == OutputPaste && j.retry:
+		mode, note = OutputClipboard, "（重新识别的结果不自动粘贴，免得粘到别的窗口）"
+	case mode == OutputPaste && j.source == SourceWindow:
 		mode, note = OutputClipboard, "（从 Vox 窗口里开始的录音不自动粘贴，免得粘进 Vox 自己）"
+	}
+	if j.keepErr != "" {
+		note += "（没能保留这段录音：" + j.keepErr + "）"
 	}
 	del, derr := c.output.Deliver(ctx, text, mode)
 	r := DictationResult{OK: true, Text: text, Message: del.Summary + note, Warning: del.Warning}
@@ -492,14 +577,34 @@ func (c *Core) process(j *job) {
 	} else {
 		entry.Delivery = del.Summary
 	}
-	e, herr := c.history.Append(entry)
+	if j.retry {
+		entry.Delivery = "重新识别，" + entry.Delivery
+	}
+	e, herr := c.record(entry)
 	r.EntryID = e.ID
 	if herr != nil {
 		r.Warning = true
-		r.Message += "；没能记进历史：" + herr.Error()
+		r.Message += "；" + herr.Error()
+	}
+	if j.keepErr != "" {
+		r.Warning = true
 	}
 	c.finish(r)
 	c.emit("history", nil)
+}
+
+// record 记一条历史，再按现在的上限删掉多出来的旧记录。
+func (c *Core) record(e HistoryEntry) (HistoryEntry, error) {
+	e, err := c.history.Append(e)
+	if err != nil {
+		return e, fmt.Errorf("没能记进历史：%w", err)
+	}
+	if st, serr := c.settings.get(); serr == nil && st.HistoryLimit > 0 {
+		if _, err := c.history.Trim(st.HistoryLimit); err != nil {
+			return e, fmt.Errorf("记进了历史，但没能按上限删掉旧记录：%w", err)
+		}
+	}
+	return e, nil
 }
 
 // explainTranscribeError 把识别错误换成用户能照着处理的话。
