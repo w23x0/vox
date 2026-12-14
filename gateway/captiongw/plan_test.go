@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -392,4 +393,45 @@ func TestNegotiationUsesReceiptTimesOnlyAfterAuthorization(t *testing.T) {
 			supply.Speaker.SendCaptions = false
 		}
 	}
+}
+
+func TestPlanDoesNotMisreportSpentQuotaAsMissingConsent(t *testing.T) {
+	f := setup(t)
+	ten := fakeTenant(t, "ok")
+	f.planning(false, ten, servicePolicy())
+	need := captiongw.Need{Language: "en", Listener: routing.Listener{Receive: true}}
+	o, _ := f.translation(routing.Service)
+	supply := captiongw.Supply{Track: "a", Speaker: routing.Speaker{SendVoice: true}, TranslationToken: o.Token}
+	b := f.open(f.b, f.issue(f.route, f.b))
+	first := f.agree(need, supply, routing.Translate)
+	src := first.a.Proposal().Demand().Source
+	checkCaptions(t, first.run(t, captiongw.Execution{Voice: pcm(src), Dial: f.data}, captiongw.Execution{Receive: b}), src)
+	first.close()
+	f.drained()
+	// 第二次只有本机获准的模型还可用，即使上次代译的计时更快。
+	need.Listener.GameTrack = "a"
+	need.Listener.Model = local(500)
+	need.Listener.GameDelay = known(100)
+	need.Listener.Observed.Translate = routing.Timing{First: known(20), Final: known(50)}
+	b = f.open(f.b, f.issue(f.route, f.b))
+	second := f.agree(need, supply, routing.Game)
+	so := second.a.Proposal().Service
+	if !so.TranslationAllowed || !so.AtLimit || !so.Elapsed.First.Known() || !so.Elapsed.Final.Known() {
+		t.Fatal(so)
+	}
+	d, err := second.b.Proposal().Decision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	for _, path := range d.Paths {
+		if path.ID == routing.Translate {
+			reason = path.Excluded
+		}
+	}
+	if !strings.Contains(reason, "上限") {
+		t.Fatal(reason)
+	}
+	b.Close()
+	second.close()
 }

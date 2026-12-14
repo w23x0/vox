@@ -291,11 +291,14 @@ func (p *Planner) capabilities(c node.Caller, route Route, a Supply) (routing.Se
 	if p.translator != nil && a.Speaker.SendVoice && !a.Speaker.Existing {
 		if g := p.verify(c, a.TranslationToken, stream.RightTranslate, node.OpTranslate); g != nil {
 			if tr, err := translationFor(g, c.ID); err == nil && tr.Route == route {
-				if m, err := p.translator.model(tr); err == nil && p.translator.available(g.IDs[0], m.spec.AudioIn.Rate) {
-					so.TranslationAllowed = true
+				so.TranslationAllowed = true
+				if m, err := p.translator.model(tr); err == nil {
 					so.Profile, so.Payment = tr.Profile, tr.Payment
 					so.Elapsed = p.translator.timing(tr)
-					ids[routing.Translate] = g.IDs[0]
+					so.AtLimit = !p.translator.available(g.IDs[0], m.spec.AudioIn.Rate)
+					if !so.AtLimit {
+						ids[routing.Translate] = g.IDs[0]
+					}
 				}
 			}
 		}

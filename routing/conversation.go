@@ -60,6 +60,7 @@ type ServiceOffer struct {
 	RelayAllowed       bool
 	Translate          bool
 	TranslationAllowed bool
+	AtLimit            bool
 	Profile            string
 	Payment            Payment
 	Elapsed            Timing
@@ -109,7 +110,7 @@ func Candidates(d Demand, a Speaker, b Listener, s ServiceOffer) []Path {
 	server := path(Translate, s.Elapsed)
 	server.Observed = b.Observed.Translate
 	server.Voice = []Hop{hop(from, s.ID, Voice, s.Translate, a.SendVoice && s.TranslationAllowed, a.VoiceUplink)}
-	server.Model = &Model{At: s.ID, Name: s.Profile, Payment: s.Payment, Available: s.Translate, Authorized: s.TranslationAllowed}
+	server.Model = &Model{At: s.ID, Name: s.Profile, Payment: s.Payment, Available: s.Translate, Authorized: s.TranslationAllowed, AtLimit: s.AtLimit}
 	server.Text = []Hop{downstream}
 	return []Path{game, direct, relay, server}
 }

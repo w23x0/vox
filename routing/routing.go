@@ -63,6 +63,7 @@ type Model struct {
 	Payment    Payment
 	Available  bool
 	Authorized bool
+	AtLimit    bool // 当前并发或用量已到上限
 }
 
 // Path 从同一原声出发。Voice 是调用模型之前的传输，Text 是出字之后的传输。
@@ -175,6 +176,8 @@ func assess(d Demand, p Path) (Timing, string) {
 			return invalid("模型不可用")
 		case !m.Authorized:
 			return invalid("调用或额度未获授权")
+		case m.AtLimit:
+			return invalid("模型并发或用量已达上限")
 		case m.Payment == Own && at != d.Source.Origin && at != d.Receiver:
 			return invalid("个人设备不能替他人调用模型")
 		case m.Payment != Own && m.Payment != Service && m.Payment != Delegated:
