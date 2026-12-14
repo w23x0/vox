@@ -215,6 +215,19 @@
         <dt>配置</dt><dd id="config-dir">…</dd>
         <dt>历史</dt><dd id="history-path">…</dd>
       </dl>
+      <div class="card">
+        <h2>自检</h2>
+        <div class="row">
+          <button type="button" id="diagnose">检查</button>
+          <span class="note grow">看识别模型和密钥、麦克风、全局热键、剪贴板 / 粘贴工具、托盘，不录音也不调用识别服务。</span>
+        </div>
+        <ul id="checks" class="checks" hidden></ul>
+        <div class="row">
+          <button type="button" id="model-test" disabled>测试识别通路</button>
+          <span id="model-test-note" class="note grow">先点「检查」。</span>
+        </div>
+        <p id="model-test-result" class="note" hidden></p>
+      </div>
       <div class="row"><button type="button" id="quit">退出 Vox</button></div>
     </section>
   </main>

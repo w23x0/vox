@@ -101,3 +101,9 @@ dt { color: var(--muted); }
 dd { margin: 0; }
 .inline { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .preview { margin-top: 10px; opacity: 0.75; font-style: italic; }
+.checks { list-style: none; padding: 0; margin: 8px 0; }
+.checks li { display: flex; gap: 8px; margin-bottom: 4px; }
+.checks .mark { width: 1em; flex: none; font-weight: 700; }
+.checks li.c-ok .mark { color: var(--ok); }
+.checks li.c-warn .mark { color: var(--warn); }
+.checks li.c-error .mark { color: var(--error); }

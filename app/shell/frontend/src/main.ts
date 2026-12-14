@@ -85,6 +85,23 @@ interface Settings {
   maxSeconds: number;
   silenceStopMs?: number;
 }
+interface Check {
+  name: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
+  hint?: string;
+}
+interface Diagnosis {
+  checks: Check[];
+  model?: string;
+}
+interface ModelTest {
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  text?: string;
+  message: string;
+}
 interface Microphone {
   id: string;
   name: string;
@@ -914,7 +931,57 @@ function renderApp(s: State) {
   } else note.textContent = "";
 }
 
+// ---- 自检 ----
+const checkMark: Record<string, string> = { ok: "✓", warn: "!", error: "✗" };
+async function diagnose() {
+  let d: Diagnosis;
+  try {
+    d = await call<Diagnosis>("diagnose");
+  } catch (e) {
+    toast(message(e), true);
+    return;
+  }
+  $("checks").hidden = false;
+  $("checks").replaceChildren(
+    ...d.checks.map((c) =>
+      el("li", { className: "c-" + c.status },
+        el("span", { className: "mark", textContent: checkMark[c.status] ?? "?" }),
+        el("div", {},
+          el("strong", { textContent: c.name }), " " + c.detail,
+          ...(c.hint ? [el("p", { className: "note", textContent: c.hint })] : []),
+        ),
+      ),
+    ),
+  );
+  const btn = $<HTMLButtonElement>("model-test");
+  btn.disabled = !d.model;
+  $("model-test-note").textContent = d.model
+    ? `点了才发：给 ${d.model} 发一段 1 秒的合成测试音（不是你的录音），会真的调用服务商、可能计费；不记历史、不粘贴。`
+    : "现在没有能测试的识别模型（见上面「识别模型」一项）。";
+}
+
+async function testModel() {
+  const btn = $<HTMLButtonElement>("model-test");
+  const out = $("model-test-result");
+  btn.disabled = true;
+  out.hidden = false;
+  out.className = "note";
+  out.textContent = "正在测试…";
+  try {
+    const r = await call<ModelTest>("testModel");
+    out.textContent = r.message + (r.ok && r.text ? `（返回：${r.text}）` : "");
+    out.className = "note " + (r.ok ? "ok" : "error");
+  } catch (e) {
+    out.textContent = message(e);
+    out.className = "note error";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function setupApp() {
+  $("diagnose").addEventListener("click", diagnose);
+  $("model-test").addEventListener("click", testModel);
   const box = $<HTMLInputElement>("autostart");
   box.addEventListener("change", async () => {
     const enabled = box.checked;

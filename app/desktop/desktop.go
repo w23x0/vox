@@ -72,6 +72,7 @@ type Core struct {
 	hk         hotkeys
 	windowOpen atomic.Bool
 	closing    atomic.Bool
+	testing    atomic.Bool // 识别通路测试进行中
 	ctx        context.Context
 	cancel     context.CancelFunc
 	workerDone chan struct{}
@@ -497,6 +498,17 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		c.emit("changed", nil)
 		c.dictationChanged()
 		return ok(err)
+	case "diagnose":
+		if err := decode(params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return c.Diagnose(), nil
+	case "testModel":
+		// 会调用服务商、可能计费：只由界面上用户点的按钮发起。
+		if err := decode(params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return c.TestModel()
 	case "microphones":
 		if err := decode(params, &struct{}{}); err != nil {
 			return nil, err

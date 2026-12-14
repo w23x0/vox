@@ -5,7 +5,7 @@
 // 语音输入：界面里用键盘启用全局热键（经假 portal 绑定）、关窗后按住热键说话（私有 PipeWire 里放正弦波）、
 // 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；托盘菜单开始 / 结束 / 取消 / 重新识别上一段（按状态灰掉）、
 // 按一下开始再按一下结束、在私有 PipeWire 里换默认设备 / 选麦克风、边说边出字（假实时识别服务，托盘提示里的预览、
-// 目标窗口只收到一次定稿全文）；重启后热键自动重新绑定。
+// 目标窗口只收到一次定稿全文）；「常驻」页的自检和测试识别通路（只调假服务）；重启后热键自动重新绑定。
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import readline from "node:readline";
@@ -512,6 +512,22 @@ async function dictation(kind) {
       setSettings({ model: "sandbox/qwen-audio-3.1-asr-flash" });
     }
 
+    // 自检（「常驻」页）：「检查」不调识别服务；点「测试识别通路」才发一次合成测试音（假服务），不记历史、不碰剪贴板。
+    trayClick("打开 Vox");
+    await waitFor(() => windows().some((w) => w.focused), "打开窗口做自检");
+    await delay(900);
+    const a4 = asrLog.length, h4 = history().length, clip4 = execFileSync("wl-paste", ["-n"], { encoding: "utf8" });
+    keys("Tab", "End", "Tab", "Tab", "Return"); // 页签 → 「常驻」 → 自启 → 「检查」
+    await delay(1200);
+    check(asrLog.length === a4, "「检查」不该调用识别服务");
+    keys("Tab", "Return"); // 「测试识别通路」
+    await waitFor(() => asrLog.length === a4 + 1, "测试识别通路调用一次假识别服务", 8000);
+    await delay(500);
+    check(asrLog[a4].model === "qwen-audio-3.1-asr-flash" && asrLog[a4].bytes === 16000 * 2 && history().length === h4
+      && execFileSync("wl-paste", ["-n"], { encoding: "utf8" }) === clip4, "测试识别通路：" + JSON.stringify(asrLog[a4]));
+    closeWindow();
+    await waitFor(() => windows().length === 0, "自检后关窗");
+
     trayClick("退出");
     check((await a.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
@@ -529,7 +545,7 @@ async function dictation(kind) {
     trayClick("退出");
     check((await b.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
-    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消 / 重新识别上一段、按一下开始再按一下结束、选麦克风、边说边出字（托盘预览、只粘一次）、重启后自动绑定`);
+    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消 / 重新识别上一段、按一下开始再按一下结束、选麦克风、边说边出字（托盘预览、只粘一次）、自检和测试识别通路、重启后自动绑定`);
   } catch (e) {
     a.p.kill("SIGKILL");
     b?.p.kill("SIGKILL");
