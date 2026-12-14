@@ -48,6 +48,12 @@ type Settings struct {
 	Streaming bool `json:"streaming"`
 	// KeepAudio：在本机保留最近一段录音（只留一段），可以换设置重新识别。缺省关；关掉时立刻删掉保留的录音。
 	KeepAudio bool `json:"keepAudio,omitempty"`
+	// CleanAudio：整段识别前自动调音量、裁掉首尾静音（见 audioproc.go）。缺省开；关掉时送出的就是录下的原始录音。
+	CleanAudio bool `json:"cleanAudio"`
+	// MaxSeconds：一段录音最长多少秒，到点自动结束并识别（热键卡住、忘了结束）。缺省 300。
+	MaxSeconds int `json:"maxSeconds"`
+	// SilenceStopMs：开口说过话之后，连续静音这么久自动结束并识别；0 = 不自动结束（缺省）。
+	SilenceStopMs int `json:"silenceStopMs,omitempty"`
 }
 
 // 历史条数上限的范围（0 = 不限）。
@@ -56,9 +62,19 @@ const (
 	maxHistoryLimit = 100000
 )
 
+// 录音时长上限（秒）和说完自动结束的静音时长（毫秒）的范围。时长上限决定一段录音最多占多少内存
+// （16 kHz 时每分钟约 1.9 MB），各家整段识别接口也只收几分钟。
+const (
+	minMaxSeconds     = 10
+	maxMaxSeconds     = 1200
+	defaultMaxSeconds = 300
+	minSilenceStop    = 500
+	maxSilenceStop    = 10000
+)
+
 // DefaultSettings 是还没有设置文件时的设置。
 func DefaultSettings() Settings {
-	return Settings{Output: OutputPaste, StripPunctuation: true, HotkeyMode: HotkeyHold, Streaming: true}
+	return Settings{Output: OutputPaste, StripPunctuation: true, HotkeyMode: HotkeyHold, Streaming: true, CleanAudio: true, MaxSeconds: defaultMaxSeconds}
 }
 
 func (s Settings) validate() error {
@@ -74,6 +90,12 @@ func (s Settings) validate() error {
 	}
 	if s.HistoryLimit != 0 && (s.HistoryLimit < minHistoryLimit || s.HistoryLimit > maxHistoryLimit) {
 		return fmt.Errorf("历史条数上限要在 %d 到 %d 之间（0 = 不限），收到 %d", minHistoryLimit, maxHistoryLimit, s.HistoryLimit)
+	}
+	if s.MaxSeconds < minMaxSeconds || s.MaxSeconds > maxMaxSeconds {
+		return fmt.Errorf("录音时长上限要在 %d 到 %d 秒之间，收到 %d", minMaxSeconds, maxMaxSeconds, s.MaxSeconds)
+	}
+	if s.SilenceStopMs != 0 && (s.SilenceStopMs < minSilenceStop || s.SilenceStopMs > maxSilenceStop) {
+		return fmt.Errorf("说完自动结束的静音时长要在 %d 到 %d 毫秒之间（0 = 不自动结束），收到 %d", minSilenceStop, maxSilenceStop, s.SilenceStopMs)
 	}
 	if s.SentenceBreak && !s.StripPunctuation {
 		return errors.New("句末换行要先打开「去掉标点」")

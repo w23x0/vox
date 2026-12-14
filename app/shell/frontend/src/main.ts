@@ -67,6 +67,7 @@ interface Dictation {
   live?: boolean;
   preview?: string;
   last?: Result;
+  retryable?: boolean;
 }
 interface Settings {
   model: string;
@@ -80,6 +81,9 @@ interface Settings {
   historyLimit?: number;
   keepAudio?: boolean;
   streaming: boolean;
+  cleanAudio: boolean;
+  maxSeconds: number;
+  silenceStopMs?: number;
 }
 interface Microphone {
   id: string;
@@ -399,7 +403,7 @@ function renderSettings(st: State) {
   const err = $("settings-error");
   err.textContent = st.settingsError ?? "";
   err.hidden = !st.settingsError;
-  for (const id of ["model", "language", "language-code", "output", "strip", "sentence", "hotkey-mode"]) {
+  for (const id of ["model", "language", "language-code", "output", "strip", "sentence", "hotkey-mode", "clean-audio", "max-seconds", "silence-stop"]) {
     ($(id) as HTMLInputElement).disabled = !!st.settingsError;
   }
 
@@ -469,6 +473,20 @@ function renderSettings(st: State) {
     : cur.realtime
       ? s.streaming ? "录音时会把声音发送给识别服务。实时连接中断或缺少定稿时会重发整段录音，已发送的部分可能重复计费。" : "已关闭实时识别。录音结束后整段发送。"
       : "这个模型只能整段识别：松开后才出字。";
+  $<HTMLInputElement>("clean-audio").checked = s.cleanAudio;
+  $("clean-audio-note").textContent = s.cleanAudio
+    ? "整段识别前把太轻的声音调大、太响的压住，裁掉开头结尾的长静音（前后各留 0.2 秒）。边说边出字送的是原始录音。"
+    : "整段识别送的就是录下的原始录音。";
+  selectValue("max-seconds", s.maxSeconds, (v) => `${v} 秒`);
+  selectValue("silence-stop", s.silenceStopMs ?? 0, (v) => `静音 ${v / 1000} 秒自动结束`);
+}
+
+/** 选中 value；设置文件里是下拉框没有的值时补一项，不悄悄改成别的。 */
+function selectValue(id: string, value: number, label: (v: number) => string) {
+  const sel = $<HTMLSelectElement>(id);
+  const v = String(value);
+  if (!Array.from(sel.options).some((o) => o.value === v)) sel.append(el("option", { value: v, textContent: label(value) }));
+  sel.value = v;
 }
 
 function setupDictate() {
@@ -530,6 +548,9 @@ function setupDictate() {
   $("strip").addEventListener("change", () => change("updateSettings", { stripPunctuation: $<HTMLInputElement>("strip").checked }));
   $("sentence").addEventListener("change", () => change("updateSettings", { sentenceBreak: $<HTMLInputElement>("sentence").checked }));
   $("streaming").addEventListener("change", () => change("updateSettings", { streaming: $<HTMLInputElement>("streaming").checked }));
+  $("clean-audio").addEventListener("change", () => change("updateSettings", { cleanAudio: $<HTMLInputElement>("clean-audio").checked }));
+  $("max-seconds").addEventListener("change", () => change("updateSettings", { maxSeconds: Number($<HTMLSelectElement>("max-seconds").value) }));
+  $("silence-stop").addEventListener("change", () => change("updateSettings", { silenceStopMs: Number($<HTMLSelectElement>("silence-stop").value) }));
 }
 
 async function copyEntry(id?: string) {

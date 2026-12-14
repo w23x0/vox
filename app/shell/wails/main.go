@@ -135,6 +135,13 @@ func run() error {
 	startItem := menu.Add(desktop.TrayStart).OnClick(func(*application.Context) { record("start") })
 	stopItem := menu.Add(desktop.TrayStop).OnClick(func(*application.Context) { record("stop") }).SetEnabled(false)
 	cancelItem := menu.Add(desktop.TrayCancel).OnClick(func(*application.Context) { record("cancel") }).SetEnabled(false)
+	retryItem := menu.Add(desktop.TrayRetry).OnClick(func(*application.Context) {
+		go func() {
+			if _, err := core.Call("retry", json.RawMessage(`{"source":"tray"}`)); err != nil {
+				fmt.Fprintln(os.Stderr, "vox-wails:", err) // 核心已经记进状态、窗口关着时发了通知
+			}
+		}()
+	}).SetEnabled(false)
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
 	tray := app.SystemTray.New()
@@ -144,29 +151,34 @@ func run() error {
 	tray.OnClick(open)
 
 	var trayMu sync.Mutex
-	lastState, lastTip := "idle", "Vox"
-	core.OnEvent(func(name string, data any) {
-		app.Event.Emit("vox", map[string]any{"name": name, "data": data})
-		st, ok := data.(desktop.DictationStatus)
-		if !ok {
-			return
-		}
+	lastState, lastTip, lastRetry := "idle", "Vox", false
+	setTray := func(st desktop.DictationStatus) {
 		trayMu.Lock()
 		defer trayMu.Unlock()
-		if st.State != lastState { // 电平更新很频繁，变了才动托盘
-			lastState = st.State
-			tray.SetIcon(icons[st.State])
+		if st.State != lastState || st.Retryable != lastRetry { // 电平更新很频繁，变了才动托盘
+			if st.State != lastState {
+				tray.SetIcon(icons[st.State])
+			}
+			lastState, lastRetry = st.State, st.Retryable
 			m := desktop.TrayMenuFor(st)
 			startItem.SetEnabled(m.Start)
 			stopItem.SetEnabled(m.Stop)
 			cancelItem.SetEnabled(m.Cancel)
+			retryItem.SetEnabled(m.Retry)
 		}
 		if st.Tooltip != lastTip {
 			lastTip = st.Tooltip
 			tray.SetTooltip(st.Tooltip)
 		}
+	}
+	core.OnEvent(func(name string, data any) {
+		app.Event.Emit("vox", map[string]any{"name": name, "data": data})
+		if st, ok := data.(desktop.DictationStatus); ok {
+			setTray(st)
+		}
 	})
 	core.Start()
+	setTray(core.State().Dictation) // 上次留下的录音：启动后托盘就能「重新识别上一段」
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if desktop.ShowAtStart(background, core.Tray()) {

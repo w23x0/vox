@@ -3,7 +3,7 @@
 // 托盘注册、后台启动不开窗、托盘打开 / 退出、开机自启项的添加与取消、关窗后常驻、同一外壳和跨外壳的单实例唤起、
 // 没有托盘时关窗即退出、被 SIGTERM / SIGKILL 后不留子进程。顺便记下启动时间和内存（PSS）。
 // 语音输入：界面里用键盘启用全局热键（经假 portal 绑定）、关窗后按住热键说话（私有 PipeWire 里放正弦波）、
-// 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；托盘菜单开始 / 结束 / 取消（按状态灰掉）、
+// 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；托盘菜单开始 / 结束 / 取消 / 重新识别上一段（按状态灰掉）、
 // 按一下开始再按一下结束、在私有 PipeWire 里换默认设备 / 选麦克风、边说边出字（假实时识别服务，托盘提示里的预览、
 // 目标窗口只收到一次定稿全文）；重启后热键自动重新绑定。
 import { spawn, execFileSync } from "node:child_process";
@@ -394,14 +394,24 @@ async function dictation(kind) {
     const kept = `${process.env.XDG_DATA_HOME}/vox/kept-audio/last-recording.wav`;
     check(fs.existsSync(kept) && (fs.statSync(kept).mode & 0o777) === 0o600 && (fs.statSync(KEPT_DIR()).mode & 0o777) === 0o700,
       "保留的录音应当在私有目录、权限 600");
-    check(fs.statSync(kept).size === 44 + asrLog[a2].bytes, "保留的就是送去识别的那段");
+    // 保留的是原始录音；送去识别的是整理过（调音量、裁首尾静音）的，裁掉的只会是首尾的静音。
+    check(fs.statSync(kept).size >= 44 + asrLog[a2].bytes && fs.statSync(kept).size <= 44 + asrLog[a2].bytes + 16000 * 2 * 0.5, "保留的就是送去识别的那段");
     fs.writeFileSync(ASR_MODE, "ok");
     // 页签 → 热键 → 用法 → 更改按键 → 开始录音 → 失败结果的「换好设置后重新识别」
     keys("Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Return");
     await waitFor(() => history().length === 3, "失败后用界面重新识别上一段", 5000);
     const retry = history()[2];
     check(retry.retry && retry.text === "沙盒里的一句话" && /已复制/.test(retry.delivery) && !/已粘贴/.test(retry.delivery)
-      && asrLog.length === a2 + 2 && asrLog[a2 + 1].bytes === asrLog[a2].bytes, "界面重试应只复制一次：" + JSON.stringify(retry));
+      && asrLog.length === a2 + 2 && asrLog[a2 + 1].bytes === asrLog[a2].bytes && asrLog[a2 + 1].peak === asrLog[a2].peak,
+      "界面重试应只复制一次、送出的和第一次一样（不叠加增益）：" + JSON.stringify(retry));
+    // 托盘「重新识别上一段」：同一条规则，结果只复制不粘贴。
+    await waitFor(() => trayEnabled("重新识别上一段"), "有保留的录音时托盘能重新识别", 3000);
+    trayClick("重新识别上一段");
+    await waitFor(() => history().length === 4, "托盘重新识别上一段", 5000);
+    const retry2 = history()[3];
+    check(retry2.retry && retry2.text === "沙盒里的一句话" && /已复制/.test(retry2.delivery) && !/已粘贴/.test(retry2.delivery)
+      && asrLog.length === a2 + 3 && asrLog[a2 + 2].bytes === asrLog[a2].bytes, "托盘重试：" + JSON.stringify(retry2));
+    await waitFor(() => trayEnabled("重新识别上一段"), "识别完托盘又能重新识别", 3000);
     closeWindow();
     await waitFor(() => windows().length === 0, "重试后关窗");
     await delay(500);
@@ -411,11 +421,12 @@ async function dictation(kind) {
     // 从新窗口反向依次到「清除保留的录音」「重新识别」「保留最近一段录音」，取消勾选。
     execFileSync("wtype", ["-M", "shift", "-k", "Tab", "-k", "Tab", "-k", "Tab", "-m", "shift", "-s", "100", "-k", "space"]);
     await waitFor(() => !settings().keepAudio && !fs.existsSync(kept), "界面关闭保留录音并删除文件", 4000);
+    await waitFor(() => !trayEnabled("重新识别上一段"), "关闭保留后托盘不能重新识别", 3000);
     closeWindow();
     await waitFor(() => windows().length === 0, "关闭保留后关窗");
 
     // 托盘菜单（窗口关着）：开始 / 结束 / 取消按状态灰掉。
-    check(trayEnabled("开始录音") && !trayEnabled("结束并识别") && !trayEnabled("取消录音和识别"), "空闲时托盘只能开始录音");
+    check(trayEnabled("开始录音") && !trayEnabled("结束并识别") && !trayEnabled("取消录音和识别") && !trayEnabled("重新识别上一段"), "空闲时托盘只能开始录音");
     let n = history().length, a0 = asrLog.length;
     trayClick("开始录音");
     await waitFor(() => trayEnabled("结束并识别") && !trayEnabled("开始录音"), "托盘开始录音后能结束");
@@ -518,7 +529,7 @@ async function dictation(kind) {
     trayClick("退出");
     check((await b.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
-    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消、按一下开始再按一下结束、选麦克风、边说边出字（托盘预览、只粘一次）、重启后自动绑定`);
+    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消 / 重新识别上一段、按一下开始再按一下结束、选麦克风、边说边出字（托盘预览、只粘一次）、重启后自动绑定`);
   } catch (e) {
     a.p.kill("SIGKILL");
     b?.p.kill("SIGKILL");

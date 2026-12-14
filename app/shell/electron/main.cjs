@@ -163,18 +163,17 @@ for (const sig of /** @type {const} */ (["SIGTERM", "SIGINT", "SIGHUP"])) proces
 
 /** @type {Record<string, string>} */
 const trayIcons = { idle: "icon.png", recording: "icon-rec.png", transcribing: "icon-busy.png" };
-let trayState = { state: "idle", tooltip: "Vox" };
+let trayState = { state: "idle", tooltip: "Vox", retryable: false };
 
-/** @param {{state: string, tooltip: string}} st */
+/** @param {{state: string, tooltip: string, retryable?: boolean}} st */
 function updateTray(st) {
   const changed = st.state !== trayState.state;
+  const menu = changed || !!st.retryable !== trayState.retryable;
   const tip = st.tooltip !== trayState.tooltip;
-  trayState = { state: st.state, tooltip: st.tooltip };
+  trayState = { state: st.state, tooltip: st.tooltip, retryable: !!st.retryable };
   if (!tray) return;
-  if (changed) {
-    tray.setImage(nativeImage.createFromPath(path.join(frontend, trayIcons[st.state] ?? "icon.png")));
-    tray.setContextMenu(trayMenu());
-  }
+  if (changed) tray.setImage(nativeImage.createFromPath(path.join(frontend, trayIcons[st.state] ?? "icon.png")));
+  if (menu) tray.setContextMenu(trayMenu());
   if (tip) tray.setToolTip(st.tooltip);
 }
 
@@ -192,6 +191,12 @@ function trayMenu() {
     { label: "开始录音", enabled: s !== "recording", click: () => record("start") },
     { label: "结束并识别", enabled: s === "recording", click: () => record("stop") },
     { label: "取消录音和识别", enabled: s !== "idle", click: () => record("cancel") },
+    {
+      label: "重新识别上一段",
+      enabled: trayState.retryable,
+      // 失败原因核心已经记进状态，窗口关着时发了通知
+      click: () => call("retry", { source: "tray" }).catch((e) => console.error("托盘重新识别：", e.message)),
+    },
     { type: "separator" },
     { label: "退出", click: quit },
   ]);
@@ -207,5 +212,7 @@ function createTray() {
 
 Promise.all([app.whenReady(), ready]).then(([, msg]) => {
   createTray();
+  // 上次留下的录音：启动后托盘就能「重新识别上一段」
+  call("state", {}).then((s) => updateTray(s.dictation)).catch((e) => console.error("读状态：", e.message));
   if (msg.show) open();
 });

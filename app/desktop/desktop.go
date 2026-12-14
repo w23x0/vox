@@ -250,7 +250,7 @@ func (c *Core) State() State {
 	b := c.current()
 	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started, Tray: c.Tray(),
 		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
-		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.Dictation(), HistoryPath: c.history.path,
+		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.dictationStatus(), HistoryPath: c.history.path,
 		KeptAudio: c.kept.info(), KeptAudioDir: c.kept.dir}
 	st, err := c.settings.get()
 	if err != nil {
@@ -305,6 +305,15 @@ func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 		if p.Streaming != nil {
 			s.Streaming = *p.Streaming
 		}
+		if p.CleanAudio != nil {
+			s.CleanAudio = *p.CleanAudio
+		}
+		if p.MaxSeconds != nil {
+			s.MaxSeconds = *p.MaxSeconds
+		}
+		if p.SilenceStopMs != nil {
+			s.SilenceStopMs = *p.SilenceStopMs
+		}
 		return nil
 	})
 	if err != nil {
@@ -323,6 +332,7 @@ func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 		}
 	}
 	c.emit("changed", nil)
+	c.dictationChanged() // 托盘的「重新识别上一段」跟着保留录音的开关变
 	return st, err
 }
 
@@ -338,6 +348,9 @@ type SettingsPatch struct {
 	HistoryLimit     *int    `json:"historyLimit"`
 	KeepAudio        *bool   `json:"keepAudio"`
 	Streaming        *bool   `json:"streaming"`
+	CleanAudio       *bool   `json:"cleanAudio"`
+	MaxSeconds       *int    `json:"maxSeconds"`
+	SilenceStopMs    *int    `json:"silenceStopMs"`
 }
 
 // CopyHistory 把一条历史复制到剪贴板。
@@ -454,7 +467,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		default:
 			return nil, fmt.Errorf("record 的 action 只能是 start / stop / cancel，收到 %q", p.Action)
 		}
-		return c.Dictation(), nil
+		return c.dictationStatus(), nil
 	case "retry":
 		var p struct {
 			Source string `json:"source"`
@@ -470,15 +483,19 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("retry 的 source 只能是 window / tray，收到 %q", p.Source)
 		}
 		if err := c.Retry(p.Source); err != nil {
+			if p.Source == SourceTray {
+				c.fail(err) // 托盘没有地方显示返回的错误：记进状态，窗口关着时发通知
+			}
 			return nil, err
 		}
-		return c.Dictation(), nil
+		return c.dictationStatus(), nil
 	case "clearKeptAudio":
 		if err := decode(params, &struct{}{}); err != nil {
 			return nil, err
 		}
 		err := c.kept.clear()
 		c.emit("changed", nil)
+		c.dictationChanged()
 		return ok(err)
 	case "microphones":
 		if err := decode(params, &struct{}{}); err != nil {

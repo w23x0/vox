@@ -96,6 +96,14 @@ func (k *keptAudio) load() ([]byte, error) {
 	return b, err
 }
 
+// exists 报告现在有没有保留的录音。
+func (k *keptAudio) exists() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	_, err := os.Stat(k.path())
+	return err == nil
+}
+
 // info 报告现在有没有保留的录音。按 16 位单声道算时长（WAV 头里的采样率）。
 func (k *keptAudio) info() *KeptAudio {
 	k.mu.Lock()

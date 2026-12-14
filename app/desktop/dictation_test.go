@@ -66,7 +66,6 @@ func (f *fakeRecorder) Record(device string, rate int, onData func([]byte)) (fun
 	f.sent = nil
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	tone := f.tone
 	go func() {
 		defer close(done)
 		n := 0
@@ -74,6 +73,9 @@ func (f *fakeRecorder) Record(device string, rate int, onData func([]byte)) (fun
 		defer t.Stop()
 		for {
 			buf := make([]byte, rate/50*2)
+			f.mu.Lock()
+			tone := f.tone // 录音中途可以改：模拟先静音、再说话、再停下
+			f.mu.Unlock()
 			for i := 0; i < len(buf); i += 2 {
 				var v int16
 				if tone {
@@ -447,8 +449,8 @@ func TestDictationFlow(t *testing.T) {
 	wav := h.up.lastWAV
 	h.up.mu.Unlock()
 	pcm, err := transcribe.PCMFromWAV(wav, 16000)
-	if err != nil || len(pcm) == 0 || string(pcm) != string(h.rec.lastSent()) {
-		t.Fatalf("上游收到的录音和录下的不一样：%d / %d 字节 %v", len(pcm), len(h.rec.lastSent()), err)
+	if err != nil || len(pcm) == 0 || !bytes.Equal(pcm, cleanPCM(h.rec.lastSent(), 16000)) {
+		t.Fatalf("上游收到的应当是整理过一次的录音：%d / %d 字节 %v", len(pcm), len(h.rec.lastSent()), err)
 	}
 	hist := h.history()
 	if hist.All != 1 || hist.Entries[0].Text != "你好 世界" || hist.Entries[0].Delivery != "已粘贴（ydotool）" ||
@@ -506,6 +508,16 @@ func TestDictationFlow(t *testing.T) {
 	h.call("clearHistory", nil)
 	if h.history().All != 0 {
 		t.Fatal("清空历史")
+	}
+
+	// 关掉「自动调音量、裁静音」：送出的和录下的逐字节一样。
+	h.call("updateSettings", map[string]bool{"cleanAudio": false})
+	h.say(SourceHotkey, 400*time.Millisecond)
+	h.up.mu.Lock()
+	wav = h.up.lastWAV
+	h.up.mu.Unlock()
+	if pcm, err := transcribe.PCMFromWAV(wav, 16000); err != nil || !bytes.Equal(pcm, h.rec.lastSent()) {
+		t.Fatalf("关掉整理后上游收到的录音和录下的不一样：%v", err)
 	}
 	if n := len(h.notifications()); n != 0 {
 		t.Fatalf("成功时不该发通知：%d", n)
@@ -932,6 +944,9 @@ func TestKeptAudioRetry(t *testing.T) {
 		}
 	})
 	r := h.say(SourceHotkey, 450*time.Millisecond)
+	h.up.mu.Lock()
+	firstWAV := h.up.lastWAV
+	h.up.mu.Unlock()
 	if r.OK || !strings.Contains(r.Message, "重新识别上一段") {
 		t.Fatalf("失败时提示可以重新识别：%+v", r)
 	}
@@ -961,11 +976,12 @@ func TestKeptAudioRetry(t *testing.T) {
 	if got := h.tools.take(); len(got) != 1 || got[0] != "wl-copy:你好 世界" {
 		t.Fatalf("重新识别只该复制：%v", got)
 	}
+	// 保留的是原始录音；重新识别按设置整理一次，和第一次送出的一样（没有叠加两次增益）。
 	h.up.mu.Lock()
-	same := bytes.Equal(h.up.lastWAV, wav)
+	same := bytes.Equal(h.up.lastWAV, firstWAV) && !bytes.Equal(h.up.lastWAV, wav)
 	h.up.mu.Unlock()
 	if !same {
-		t.Fatal("重新识别送的不是保留的那段")
+		t.Fatal("重新识别送的应当和第一次送的一样（保留的那段只整理一次）")
 	}
 	if e := h.history().Entries[0]; !e.Retry || !strings.HasPrefix(e.Delivery, "重新识别") || e.Text != "你好 世界" {
 		t.Fatalf("历史：%+v", e)

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -24,6 +25,10 @@ import (
 // 录音随录随送，界面和托盘提示里显示预览（DictationStatus.Preview）。预览只给人看，从不粘贴；松开后等实时会话定稿，
 // 送出的只有定稿全文，所以不会把预览和结果各送一遍。实时会话出错、丢帧时，用留着的整段录音改走整段识别（transcribe.WAV），
 // 结果里注明；服务商明确拒绝（密钥、权限、额度、参数）时不再重试，直接报。取消、退出、误触时实时会话立刻关掉。
+//
+// 整段识别前按设置整理录音（audioproc.go：自动调音量、裁首尾静音）；实时识别送原始录音，保留的也是原始录音。
+// 一段录音到了时长上限（Settings.MaxSeconds）自动结束；打开「说完自动结束」（Settings.SilenceStopMs）时，开口说过话之后
+// 连续静音够久也自动结束。自动结束和手动结束、取消、热键同时发生时，detach 保证只有一个摘下这段。
 //
 // 录音和识别分开：识别在一个后台协程里按先后顺序做，所以上一段还在识别时就可以按住说下一段，
 // 结果按说话的先后送出。窗口关着也照样工作（这些都在 Go 核心里，和界面无关）。
@@ -70,11 +75,20 @@ func (c *Core) Microphones() Microphones {
 
 const (
 	minRecording   = 300 * time.Millisecond // 短于它当误触，不识别
-	maxRecording   = 5 * time.Minute        // 到点自动结束（热键卡住、忘了松开）；各家识别接口也只收几分钟
 	transcribeWait = 2 * time.Minute        // 一段识别最多等多久
 	silentPeak     = 64                     // 整段峰值低于它当没录到声音（麦克风静音、选错设备），不送去识别
 	maxQueued      = 8                      // 最多积压几段等识别
+	maxQueuedBytes = 64 << 20               // 积压等识别的录音最多占多少内存（16 kHz 约 35 分钟）；只有一段时不限
+	// 说完自动结束（Settings.SilenceStopMs）：按 20 ms 一帧判断有没有声音，门限照 dictate（vad.rs）的 −45 dBFS；
+	// 累计有声音的帧够 speechToArm 才算「开口说过话」，之前的静音不计（不会一开始就自己结束）。
+	vadFrameMs  = 20
+	speechToArm = 200 * time.Millisecond
+	// 自动结束后这么短时间内再按热键（按一下开始、再按一下结束的用法），当作用户本来想按的「结束」，不开新的一段。
+	autoStopGrace = 1500 * time.Millisecond
 )
+
+// vadThreshold 是一帧（20 ms）均方值的门限：−45 dBFS。
+var vadThreshold = math.Pow(32768*math.Pow(10, -45.0/20), 2)
 
 // DictationStatus 是语音输入的实时状态，界面和托盘按它显示。
 type DictationStatus struct {
@@ -87,6 +101,8 @@ type DictationStatus struct {
 	Preview string           `json:"preview,omitempty"` // 边说边出字的预览（只显示，不送出）；出结果或取消后清空
 	Last    *DictationResult `json:"last,omitempty"`    // 最近一段的结果
 	Tooltip string           `json:"tooltip"`           // 托盘图标的提示文字
+	// Retryable：现在能「重新识别上一段」（开着保留录音、有保留的录音、没在录也没在识别）。
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // DictationResult 是一段语音输入的结果。
@@ -109,6 +125,7 @@ type recording struct {
 	source  string
 	hold    bool // 热键按住说话：松开热键就结束
 	start   time.Time
+	max     time.Duration // 到点自动结束（Settings.MaxSeconds）
 	model   dictModel
 	set     Settings
 	stop    func() error
@@ -120,14 +137,22 @@ type recording struct {
 	peak  int // 整段峰值
 	level int // 上次报电平之后的峰值
 	quiet int // 开头连续静音的字节数
+
+	// 说完自动结束用：当前这一帧的累计，和整段的说话 / 末尾静音时长。只记数，不存多余的音频。
+	frameN, frameLen int
+	frameSum         float64
+	speech, trailing time.Duration
 }
 
 func (r *recording) write(p []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	limit := int(maxRecording.Seconds()+5) * r.model.rate * 2
+	limit := int(r.max.Seconds()+5) * r.model.rate * 2
 	if r.pcm.Len()+len(p) > limit { // 到上限后的数据不要了（计时器会结束这段）
 		return
+	}
+	if r.frameLen == 0 {
+		r.frameLen = max(1, r.model.rate*vadFrameMs/1000)
 	}
 	r.pcm.Write(p)
 	if r.live != nil {
@@ -140,6 +165,16 @@ func (r *recording) write(p []byte) {
 		}
 		r.peak = max(r.peak, v)
 		r.level = max(r.level, v)
+		r.frameSum += float64(v) * float64(v)
+		if r.frameN++; r.frameN == r.frameLen {
+			if r.frameSum/float64(r.frameN) >= vadThreshold {
+				r.speech += vadFrameMs * time.Millisecond
+				r.trailing = 0
+			} else {
+				r.trailing += vadFrameMs * time.Millisecond
+			}
+			r.frameN, r.frameSum = 0, 0
+		}
 	}
 	if r.peak < silentPeak {
 		r.quiet = r.pcm.Len()
@@ -154,6 +189,13 @@ func (r *recording) takeLevel() (float64, bool) {
 	return float64(l) / 32768, r.peak >= silentPeak
 }
 
+// saidAndPaused：开口说过话，而且之后已经连续静音 d 了。
+func (r *recording) saidAndPaused(d time.Duration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.speech >= speechToArm && r.trailing >= d
+}
+
 type job struct {
 	recID    uint64
 	live     *transcribe.Live
@@ -161,6 +203,7 @@ type job struct {
 	gen      uint64
 	retry    bool   // 用保留的录音重新识别
 	keepErr  string // 没能保留这段录音的原因
+	stopNote string // 自动结束的原因（到了时长上限、说完静音）
 	source   string
 	model    dictModel
 	set      Settings
@@ -174,6 +217,7 @@ type dictation struct {
 	rec       *recording
 	level     float64
 	pending   int
+	pendBytes int // 排队和识别中的录音一共多少字节
 	last      *DictationResult
 	gen       uint64             // Cancel 加一：排队中旧一代的段直接丢掉
 	cancelJob context.CancelFunc // 正在识别的那段
@@ -183,6 +227,7 @@ type dictation struct {
 	preview   string // 边说边出字的预览，属于 previewID 那段录音
 	previewID uint64
 	lives     map[*transcribe.Live]context.CancelFunc // 还开着的实时识别会话（录音中、排队中、识别中）
+	autoStop  time.Time                               // 最近一次自动结束「按一下开始」的热键录音的时间
 }
 
 // dictModel 是这次语音输入用的模型。
@@ -222,6 +267,17 @@ func (c *Core) Dictation() DictationStatus {
 	return st
 }
 
+// DictationStatus 再加上能不能重新识别。读设置文件和保留的录音，只在空闲时做（录音时电平每 100 ms 推一次，不用每次都读），
+// 而且在 dict.mu 外面做（keptAudio.save 先拿自己的锁再拿 dict.mu）。
+func (c *Core) dictationStatus() DictationStatus {
+	st := c.Dictation()
+	if st.State == "idle" {
+		set, err := c.settings.get()
+		st.Retryable = err == nil && set.KeepAudio && c.kept.exists()
+	}
+	return st
+}
+
 // tail 取最后 n 个字（托盘提示放不下长句）。
 func tail(s string, n int) string {
 	r := []rune(s)
@@ -244,7 +300,7 @@ func stopHint(r *recording) string {
 	return "在窗口里点「结束并识别」"
 }
 
-func (c *Core) dictationChanged() { c.emit("dictation", c.Dictation()) }
+func (c *Core) dictationChanged() { c.emit("dictation", c.dictationStatus()) }
 
 // finish 记下一段的结果并通知界面；失败时窗口没开着就发桌面通知（不然关着窗口的用户什么也看不到）。
 func (c *Core) finish(r DictationResult) {
@@ -294,8 +350,14 @@ func (c *Core) StartRecording(source string) error {
 		rec := d.rec
 		d.mu.Unlock()
 		if source == SourceHotkey {
-			c.stopRecording(rec)
+			c.stopRecording(rec, "")
 		}
+		return nil
+	}
+	if source == SourceHotkey && !d.autoStop.IsZero() && time.Since(d.autoStop) < autoStopGrace {
+		// 刚自动结束了一段（说完静音 / 到了上限），用户这一下本来是想结束它：不再开新的一段。
+		d.autoStop = time.Time{}
+		d.mu.Unlock()
 		return nil
 	}
 	gen := d.gen
@@ -314,7 +376,8 @@ func (c *Core) StartRecording(source string) error {
 		c.fail(err)
 		return err
 	}
-	r := &recording{source: source, hold: source == SourceHotkey && st.HotkeyMode == HotkeyHold, start: time.Now(), model: m, set: st, done: make(chan struct{})}
+	r := &recording{source: source, hold: source == SourceHotkey && st.HotkeyMode == HotkeyHold, start: time.Now(), max: time.Duration(st.MaxSeconds) * time.Second,
+		model: m, set: st, done: make(chan struct{})}
 	d.mu.Lock()
 	if d.rec != nil || d.gen != gen || c.closing.Load() {
 		d.mu.Unlock()
@@ -347,7 +410,9 @@ func (c *Core) StartRecording(source string) error {
 		return err
 	}
 	r.stop = stop
-	r.timer = time.AfterFunc(maxRecording, func() { c.stopRecording(r) })
+	r.timer = time.AfterFunc(r.max, func() {
+		c.stopRecording(r, fmt.Sprintf("（录音到了 %d 秒上限，自动结束）", int(r.max.Seconds())))
+	})
 	d.mu.Unlock()
 	c.dictationChanged()
 	go c.watchLevel(r)
@@ -357,7 +422,7 @@ func (c *Core) StartRecording(source string) error {
 // openLiveLocked 只在确认收到声音、排除误触后调用。持有 dict.mu，与结束 / 取消互斥。
 // Stream 只创建本地会话，连接服务商由底座另起协程完成。
 func (c *Core) openLiveLocked(r *recording) {
-	ctx, cancel := context.WithTimeout(c.ctx, maxRecording+transcribeWait)
+	ctx, cancel := context.WithTimeout(c.ctx, r.max+transcribeWait)
 	set := r.set
 	live, err := transcribe.Stream(ctx, c.currentTenant(), r.model.profile, transcribe.StreamOptions{
 		Language: set.Language,
@@ -427,15 +492,21 @@ func (c *Core) watchLevel(r *recording) {
 				}
 			}
 			c.dict.mu.Unlock()
-			if cur {
-				c.dictationChanged()
+			if !cur {
+				continue
+			}
+			c.dictationChanged()
+			if ms := r.set.SilenceStopMs; ms > 0 && r.saidAndPaused(time.Duration(ms)*time.Millisecond) {
+				// 和手动结束、取消、热键同时发生也没关系：detach 只让其中一个摘下这段。
+				c.stopRecording(r, fmt.Sprintf("（说完后静音 %.1f 秒，自动结束）", float64(ms)/1000))
+				return
 			}
 		}
 	}
 }
 
 // StopRecording 结束正在录的这段，交给后台识别。没在录时什么也不做。
-func (c *Core) StopRecording() { c.stopRecording(nil) }
+func (c *Core) StopRecording() { c.stopRecording(nil, "") }
 
 // detach 把正在录的那段（want 非空时必须是它）摘下来并停掉录音设备；返回 nil 表示没有。
 func (c *Core) detach(want *recording) (*recording, error) {
@@ -458,10 +529,16 @@ func (c *Core) detach(want *recording) (*recording, error) {
 	return r, r.stop()
 }
 
-func (c *Core) stopRecording(want *recording) {
+// note 非空 = 自动结束（到了时长上限、说完静音），写进结果里。
+func (c *Core) stopRecording(want *recording, note string) {
 	r, err := c.detach(want)
 	if r == nil {
 		return
+	}
+	if note != "" && r.source == SourceHotkey && !r.hold {
+		c.dict.mu.Lock()
+		c.dict.autoStop = time.Now()
+		c.dict.mu.Unlock()
 	}
 	dur := time.Since(r.start)
 	r.mu.Lock()
@@ -492,7 +569,7 @@ func (c *Core) stopRecording(want *recording) {
 		return
 	}
 	d := &c.dict
-	j := &job{recID: r.id, live: r.live, liveErr: r.liveErr, gen: r.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
+	j := &job{recID: r.id, live: r.live, liveErr: r.liveErr, gen: r.gen, stopNote: note, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
 	if r.set.KeepAudio {
 		// 写之前再查：开关还开着、这段没被取消、也没在退出（见 keep.go）。
 		saved, err := c.kept.save(r.keepGen, r.id, wavFile(pcm, r.model.rate), func() bool {
@@ -529,10 +606,11 @@ func (c *Core) enqueue(j *job) error {
 	if j.retry && (d.rec != nil || d.pending != 0) {
 		return errors.New("录音或识别还没完成，请稍后再重新识别")
 	}
-	if d.pending >= maxQueued {
+	if d.pending >= maxQueued || (d.pending > 0 && d.pendBytes+len(j.pcm) > maxQueuedBytes) {
 		return errors.New("前面还有好几段在识别，这段没有排上，请稍后再说")
 	}
 	d.pending++
+	d.pendBytes += len(j.pcm)
 	// 和 Close 在同一把锁下发送，队列容量为 maxQueued。
 	d.jobs <- j
 	return nil
@@ -586,7 +664,7 @@ func (c *Core) hotkeyReleased() {
 	r := c.dict.rec
 	c.dict.mu.Unlock()
 	if r != nil && r.hold {
-		c.stopRecording(r)
+		c.stopRecording(r, "")
 	}
 }
 
@@ -624,6 +702,7 @@ func (c *Core) worker() {
 		c.process(j)
 		c.dict.mu.Lock()
 		c.dict.pending--
+		c.dict.pendBytes -= len(j.pcm)
 		c.dict.mu.Unlock()
 		c.dictationChanged()
 	}
@@ -657,15 +736,15 @@ func (c *Core) process(j *job) {
 
 	var res transcribe.Result
 	var err error
-	liveNote := ""
+	liveNote := j.stopNote
 	if j.liveErr != "" {
-		liveNote = "（实时识别没开成：" + j.liveErr + "，改用整段识别）"
+		liveNote += "（实时识别没开成：" + j.liveErr + "，改用整段识别）"
 	}
 	if j.live != nil {
 		res, err = j.live.Wait(ctx)
 		if err != nil && !cancelled() && ctx.Err() == nil && canFallBack(err) {
 			// 用整段录音再识别一次（已经实时送过的那部分音频服务商可能也计了费）。
-			liveNote = "（实时识别中断：" + explainTranscribeError(err) + "，已改用整段识别）"
+			liveNote += "（实时识别中断：" + explainTranscribeError(err) + "，已改用整段识别）"
 			res, err = c.transcribeWhole(ctx, j)
 		}
 	} else {
@@ -750,8 +829,13 @@ func (c *Core) process(j *job) {
 	c.emit("history", nil)
 }
 
+// transcribeWhole 整段识别。j.pcm 总是原始录音（保留的录音也是），按这次的设置整理一次再送，重新识别不会叠加增益。
 func (c *Core) transcribeWhole(ctx context.Context, j *job) (transcribe.Result, error) {
-	return transcribe.WAV(ctx, c.currentTenant(), j.model.profile, wavFile(j.pcm, j.model.rate), transcribe.Options{Language: j.set.Language})
+	pcm := j.pcm
+	if j.set.CleanAudio {
+		pcm = cleanPCM(pcm, j.model.rate)
+	}
+	return transcribe.WAV(ctx, c.currentTenant(), j.model.profile, wavFile(pcm, j.model.rate), transcribe.Options{Language: j.set.Language})
 }
 
 // canFallBack：实时识别失败后值不值得改用整段识别再试一次。服务商明确拒绝的（密钥、权限、模型、额度、参数、内容审核）

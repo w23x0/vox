@@ -101,6 +101,30 @@
           <label class="switch"><input type="checkbox" id="sentence"><span>句末标点换成换行</span></label>
           <label class="switch"><input type="checkbox" id="streaming"><span>边说边出字（模型支持实时识别时）</span></label>
           <p id="streaming-note" class="note"></p>
+          <label class="switch"><input type="checkbox" id="clean-audio"><span>识别前自动调音量、裁掉首尾静音</span></label>
+          <p id="clean-audio-note" class="note"></p>
+        </div>
+        <label for="max-seconds">录音</label>
+        <div>
+          <label class="inline">最长
+            <select id="max-seconds">
+              <option value="60">1 分钟</option>
+              <option value="120">2 分钟</option>
+              <option value="300">5 分钟</option>
+              <option value="600">10 分钟</option>
+              <option value="1200">20 分钟</option>
+            </select>
+          </label>
+          <label class="inline">说完后
+            <select id="silence-stop">
+              <option value="0">不自动结束</option>
+              <option value="1000">静音 1 秒自动结束</option>
+              <option value="1500">静音 1.5 秒自动结束</option>
+              <option value="2000">静音 2 秒自动结束</option>
+              <option value="3000">静音 3 秒自动结束</option>
+            </select>
+          </label>
+          <p class="note">到了最长时长自动结束并识别（热键卡住、忘了结束时）。自动结束只在开口说过话之后才算静音。</p>
         </div>
       </div>
       <div class="card">
