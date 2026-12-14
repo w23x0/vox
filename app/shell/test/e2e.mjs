@@ -101,11 +101,11 @@ function launch(kind, extra = []) {
 
 // ---- 桌面（sway）和托盘（sni） ----
 let swaysock;
-function windows() {
+function windows(title = "Vox") {
   const t = JSON.parse(execFileSync("swaymsg", ["-s", swaysock, "-t", "get_tree", "-r"], { encoding: "utf8" }));
   const found = [];
   (function walk(n) {
-    if (n.pid && n.name === "Vox") found.push(n);
+    if (n.pid && n.name === title) found.push(n);
     for (const c of [...(n.nodes || []), ...(n.floating_nodes || [])]) walk(c);
   })(t);
   return found;
@@ -341,7 +341,11 @@ async function dictation(kind) {
     await delay(800);
     check(a.alive(), "关窗后还在托盘");
 
-    // 关着窗口按住热键说话。
+    // 用独立应用接收粘贴。剪贴板有文字、wtype 返回成功都不能证明文字进入了目标窗口。
+    const target = daemon("zenity", ["--entry", "--title=PasteTarget", "--text=Vox"]);
+    let received = "";
+    target.stdout.setEncoding("utf8").on("data", (text) => (received += text));
+    await waitFor(() => windows("PasteTarget").some((w) => w.focused), "粘贴目标获得焦点");
     const n0 = asrLog.length;
     await say(1500);
     await waitFor(() => history().length === 1, "识别结果记进历史", 15000);
@@ -352,6 +356,9 @@ async function dictation(kind) {
       "识别服务收到的录音：" + JSON.stringify(req));
     const clip = execFileSync("wl-paste", ["-n"], { encoding: "utf8" });
     check(clip === "沙盒里的一句话", "剪贴板：" + JSON.stringify(clip));
+    keys("Return");
+    await waitFor(() => received.endsWith("\n") || target.exitCode !== null, "提交输入框");
+    check(received === clip + "\n", "目标窗口实际收到：" + JSON.stringify(received) + target.err());
 
     // 按一下就松：当误触，不送去识别。
     await say(60);

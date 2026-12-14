@@ -39,7 +39,7 @@
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
 | 节点之间（`talk`） | 只用 echo 和本机回环验过：没跨真机、没调真模型、没测 NAT 和牵线打洞；延迟数据只在内存里 |
 | `app/` 音频与 `voxpipe` | 依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio。音频在无头沙盒里测过 |
-| 语音输入（桌面客户端） | 只在单测（假录音 → 真底座库 → 本地假百炼）和**隔离沙盒**里跑过：沙盒里用私有 PipeWire 的空设备放正弦波当说话、假 portal 当桌面热键、假识别服务，两套外壳都验过界面启用热键、关窗后按住说话 → 识别 → `wtype` 粘贴 / 剪贴板 / 历史、误触、上游拒绝、重启后自动重新绑定热键。**没在真实桌面（GNOME / KDE 的真 portal 和选键对话框）、真麦克风、真识别模型上用过**；粘贴只验证了 `wtype` 执行成功、文字进了剪贴板，没验证真窗口里收到文字；`ydotool`、X11（`xclip` / `xdotool`）路径只有单测 |
+| 语音输入（桌面客户端） | 只在单测（假录音 → 真底座库 → 本地假百炼）和**隔离沙盒**里跑过：沙盒里用私有 PipeWire 的空设备放正弦波当说话、假 portal 当桌面热键、假识别服务，两套外壳都验过界面启用热键、关窗后按住说话 → 识别 → `wtype` 粘贴 / 剪贴板 / 历史、误触、上游拒绝、重启后自动重新绑定热键。**没在真实桌面（GNOME / KDE 的真 portal 和选键对话框）、真麦克风、真识别模型上用过**；粘贴已验证到沙盒内独立的 Zenity 输入框收到全文；`ydotool`、X11（`xclip` / `xdotool`）路径只有单测 |
 | 桌面客户端（`app/shell`） | 两套外壳都只在**隔离沙盒**里真跑过（bwrap + 私有会话总线 + 无头 sway + 假托盘面板，`make test-sandbox`）：托盘登记、后台启动、托盘打开 / 退出、界面开关自启、关窗常驻、同外壳和跨外壳的单实例唤起、无托盘时关窗即退出、面板晚于 Vox 出现时补登记托盘、SIGTERM / SIGKILL 后无残留进程、普通运行不往配置目录写东西。**没在真实桌面环境（GNOME / KDE 面板、X11）里跑过**，没验证真实登录时的自启；Electron 在沙盒外可能要求 Chromium 沙盒（`chrome-sandbox` 的 setuid 或用户命名空间）可用；还没有打包（`.deb` / AppImage）；单实例只做了 Linux / unix |
 
 ### 已知限制
@@ -113,7 +113,7 @@ make all            # npm ci、构建界面，再编出 bin/vox-wails 和 bin/vo
 ./bin/vox-wails     # Wails 外壳（单个可执行文件）
 npx electron .      # Electron 外壳
 make check          # TypeScript 类型检查 + go vet
-make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway、wtype、wl-clipboard、PipeWire 和 pactl / paplay）
+make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway、wtype、wl-clipboard、zenity、PipeWire 和 pactl / paplay）
 ```
 
 - 加 `--background` 启动（开机自启项就是这么启动的）：有托盘时只进托盘，没有托盘时照常开窗口。
