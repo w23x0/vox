@@ -29,6 +29,8 @@ type fakeRealtime struct {
 	audio     []int         // 每个连接收到的音频字节数
 	finals    []string      // 依次用作每个连接的定稿文字（用完了就用最后一个）
 	breakConn map[int]bool  // 第几个连接（从 0 数）收到两段音频后直接断开（模拟断网）
+	noFinal   map[int]bool  // 只给预览，没给定稿就正常结束
+	itemDeny  bool          // 在单句的 failed 事件里拒绝
 	deny      bool          // 一连上就报 InvalidApiKey
 	block     chan struct{} // 非空时 session.finish 之后等它关闭再定稿
 }
@@ -54,6 +56,7 @@ func (f *fakeRealtime) handler(w http.ResponseWriter, r *http.Request) {
 		final = f.finals[min(n, len(f.finals)-1)]
 	}
 	deny, brk, block := f.deny, f.breakConn[n], f.block
+	noFinal, itemDeny := f.noFinal[n], f.itemDeny
 	f.mu.Unlock()
 	ctx := r.Context()
 	send := func(v map[string]any) error {
@@ -101,7 +104,12 @@ func (f *fakeRealtime) handler(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			send(map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "item_1", "transcript": final})
+			if itemDeny {
+				send(map[string]any{"type": "conversation.item.input_audio_transcription.failed", "item_id": "item_1",
+					"error": map[string]string{"code": "InvalidApiKey", "message": "Invalid API-key provided."}})
+			} else if !noFinal {
+				send(map[string]any{"type": "conversation.item.input_audio_transcription.completed", "item_id": "item_1", "transcript": final})
+			}
 			send(map[string]any{"type": "session.finished"})
 			conn.Close(websocket.StatusNormalClosure, "")
 			return
@@ -246,6 +254,37 @@ func TestRealtimeFallback(t *testing.T) {
 		t.Fatal("失败不该送出")
 	}
 	f.waitIdle(t)
+}
+
+func TestRealtimeSkipsMisfireAndSilence(t *testing.T) {
+	noPortal(t)
+	h, f := realtimeHarness(t)
+	h.say(SourceHotkey, 180*time.Millisecond)
+	h.rec.set(func(r *fakeRecorder) { r.tone = false })
+	h.say(SourceHotkey, 450*time.Millisecond)
+	f.waitIdle(t)
+	if n := f.total.Load(); n != 0 || h.history().All != 0 || len(h.tools.take()) != 0 {
+		t.Fatalf("误触和全程静音都不应连接识别服务，实际连接了 %d 次", n)
+	}
+}
+
+func TestRealtimeFinalOnly(t *testing.T) {
+	noPortal(t)
+	h, f := realtimeHarness(t)
+	f.set(func(f *fakeRealtime) {
+		f.noFinal = map[int]bool{0: true}
+		f.finals = []string{"临时草稿", "完整定稿"}
+	})
+	r := h.say(SourceHotkey, 550*time.Millisecond)
+	got := h.tools.take()
+	if !r.OK || r.Text != "完整定稿" || f.total.Load() != 2 || len(got) != 2 || got[0] != "wl-copy:完整定稿" {
+		t.Fatalf("只有预览时要重新获取定稿，只能送出定稿一次，结果 %+v，送出 %v", r, got)
+	}
+	f.set(func(f *fakeRealtime) { f.itemDeny = true })
+	r = h.say(SourceHotkey, 550*time.Millisecond)
+	if r.OK || f.total.Load() != 3 || len(h.tools.take()) != 0 {
+		t.Fatalf("单句被拒绝不应重发音频，实际连接 %d 次，结果 %+v", f.total.Load(), r)
+	}
 }
 
 // 取消（录音中、识别中）、误触、退出：实时连接都立刻关掉，什么也不送、不记。

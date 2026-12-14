@@ -20,7 +20,7 @@ import (
 // 语音输入：按住热键（或界面上的按钮）录音，松开后把整段录音交给 transcribe.WAV 识别，
 // 文字按设置粘贴到当前窗口 / 复制到剪贴板 / 只记历史，每一段都记进历史（失败的也记，带原因）。
 //
-// 边说边出字（Settings.Streaming，模型声明了 Duplex 识别时才用）：开始录音时同时开一个实时识别会话（transcribe.Stream），
+// 边说边出字（Settings.Streaming，模型声明了 Duplex 识别时才用）：排除误触、收到声音后开实时识别会话（transcribe.Stream），
 // 录音随录随送，界面和托盘提示里显示预览（DictationStatus.Preview）。预览只给人看，从不粘贴；松开后等实时会话定稿，
 // 送出的只有定稿全文，所以不会把预览和结果各送一遍。实时会话出错、丢帧时，用留着的整段录音改走整段识别（transcribe.WAV），
 // 结果里注明；服务商明确拒绝（密钥、权限、额度、参数）时不再重试，直接报。取消、退出、误触时实时会话立刻关掉。
@@ -101,7 +101,7 @@ type DictationResult struct {
 
 type recording struct {
 	id      uint64
-	live    *transcribe.Live // 边说边出字的会话；nil = 只做整段识别。录音开始前定下，之后不变
+	live    *transcribe.Live // 在 dict.mu 和 r.mu 下接入，之后不变
 	liveErr string           // 想边说边出字但没开成的原因
 	gen     uint64
 	keepGen uint64 // 开始时保留录音的代数：之后清除过就不再保留这段
@@ -118,6 +118,7 @@ type recording struct {
 	pcm   bytes.Buffer
 	peak  int // 整段峰值
 	level int // 上次报电平之后的峰值
+	quiet int // 开头连续静音的字节数
 }
 
 func (r *recording) write(p []byte) {
@@ -139,14 +140,17 @@ func (r *recording) write(p []byte) {
 		r.peak = max(r.peak, v)
 		r.level = max(r.level, v)
 	}
+	if r.peak < silentPeak {
+		r.quiet = r.pcm.Len()
+	}
 }
 
-func (r *recording) takeLevel() float64 {
+func (r *recording) takeLevel() (float64, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	l := r.level
 	r.level = 0
-	return float64(l) / 32768
+	return float64(l) / 32768, r.peak >= silentPeak
 }
 
 type job struct {
@@ -320,9 +324,6 @@ func (c *Core) StartRecording(source string) error {
 	d.preview, d.previewID = "", r.id
 	d.mu.Unlock()
 
-	if st.Streaming && m.realtime {
-		c.openLive(r)
-	}
 	stop, err := c.recorder.Record(st.Microphone, m.rate, r.write)
 	// 在同一把锁下把 stop 交给 detach。打开期间已取消的录音由这里单独收尾。
 	d.mu.Lock()
@@ -331,14 +332,12 @@ func (c *Core) StartRecording(source string) error {
 		if err == nil {
 			_ = stop()
 		}
-		c.dropLive(r.live)
 		return nil
 	}
 	if err != nil {
 		d.rec = nil
 		d.mu.Unlock()
 		close(r.done)
-		c.dropLive(r.live)
 		c.fail(err)
 		return err
 	}
@@ -350,8 +349,9 @@ func (c *Core) StartRecording(source string) error {
 	return nil
 }
 
-// openLive 给这段录音开实时识别会话。开不成就只做整段识别（结果里注明原因）。
-func (c *Core) openLive(r *recording) {
+// openLiveLocked 只在确认收到声音、排除误触后调用。持有 dict.mu，与结束 / 取消互斥。
+// Stream 只创建本地会话，连接服务商由底座另起协程完成。
+func (c *Core) openLiveLocked(r *recording) {
 	ctx, cancel := context.WithTimeout(c.ctx, maxRecording+transcribeWait)
 	set := r.set
 	live, err := transcribe.Stream(ctx, c.currentTenant(), r.model.profile, transcribe.StreamOptions{
@@ -375,12 +375,15 @@ func (c *Core) openLive(r *recording) {
 		return
 	}
 	d := &c.dict
-	d.mu.Lock()
 	if d.lives == nil {
 		d.lives = map[*transcribe.Live]context.CancelFunc{}
 	}
 	d.lives[live] = cancel
-	d.mu.Unlock()
+	// 补发开头的录音，与麦克风回调在同一把锁下交接，避免漏发或重发。
+	// 说话前的静音最多带一秒，避免长时间安静后一下塞满会话队列。
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	live.Write(r.pcm.Bytes()[max(0, r.quiet-r.model.rate*2):])
 	r.live = live
 }
 
@@ -402,16 +405,21 @@ func (c *Core) dropLive(l *transcribe.Live) {
 func (c *Core) watchLevel(r *recording) {
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
+	wantLive := r.set.Streaming && r.model.realtime
 	for {
 		select {
 		case <-r.done:
 			return
 		case <-t.C:
-			l := r.takeLevel()
+			l, audible := r.takeLevel()
 			c.dict.mu.Lock()
-			cur := c.dict.rec == r
+			cur := c.dict.rec == r && c.dict.gen == r.gen
 			if cur {
 				c.dict.level = l
+				if wantLive && audible && time.Since(r.start) >= minRecording {
+					wantLive = false
+					c.openLiveLocked(r)
+				}
 			}
 			c.dict.mu.Unlock()
 			if cur {
@@ -458,7 +466,7 @@ func (c *Core) stopRecording(want *recording) {
 		c.dropLive(r.live) // 不送去识别：实时会话立刻关掉
 		c.dict.mu.Lock()
 		if c.dict.previewID == r.id {
-			c.dict.preview = ""
+			c.dict.preview, c.dict.previewID = "", 0
 		}
 		c.dict.mu.Unlock()
 	} else if r.live != nil {
@@ -586,7 +594,7 @@ func (c *Core) CancelDictation() {
 	cancel := d.cancelJob
 	lives := d.lives
 	d.lives = nil
-	d.preview = ""
+	d.preview, d.previewID = "", 0
 	d.mu.Unlock()
 	r, _ := c.detach(nil)
 	if cancel != nil {
@@ -736,7 +744,7 @@ func (c *Core) transcribeWhole(ctx context.Context, j *job) (transcribe.Result, 
 // canFallBack：实时识别失败后值不值得改用整段识别再试一次。服务商明确拒绝的（密钥、权限、模型、额度、参数、内容审核）
 // 再试也一样，直接报；取消不试；断网、丢帧、服务端出错这类试一次。
 func canFallBack(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, contract.ErrBadInput) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, contract.ErrBadInput) || errors.Is(err, transcribe.ErrTurn) {
 		return false
 	}
 	var ue *contract.UpstreamError
@@ -765,6 +773,10 @@ func explainTranscribeError(err error) string {
 	var ue *contract.UpstreamError
 	var netErr net.Error
 	switch {
+	case errors.Is(err, transcribe.ErrUnfinished):
+		return "服务商结束了会话，还有文字没有定稿"
+	case errors.Is(err, transcribe.ErrTurn):
+		return "服务商报告单句识别失败，未自动重试（" + err.Error() + "）"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "等了 2 分钟没有结果，请检查网络，或换一个模型"
 	case errors.Is(err, engine.ErrUnknownProfile):

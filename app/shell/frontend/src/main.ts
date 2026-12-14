@@ -465,7 +465,7 @@ function renderSettings(st: State) {
   $("streaming-note").textContent = !cur
     ? ""
     : cur.realtime
-      ? s.streaming ? "这个模型能边说边出字：录音时显示预览；实时识别中断时自动改用整段识别。" : "这个模型能边说边出字，现在关着：松开后整段识别。"
+      ? s.streaming ? "录音时会把声音发送给识别服务。实时连接中断或缺少定稿时会重发整段录音，已发送的部分可能重复计费。" : "已关闭实时识别。录音结束后整段发送。"
       : "这个模型只能整段识别：松开后才出字。";
 }
 

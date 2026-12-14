@@ -25,7 +25,7 @@ import (
 //	res, err := s.Wait(ctx)
 //
 // 预览和最终文字分开：OnPartial 给的是「到目前为止」的快照（定稿的句子 + 还会改的半句），只用来显示；
-// Wait 返回的 Text 只拼定稿的句子（模型最后也没定稿的半句接在后面，免得丢字），按每句第一次出现的先后拼。
+// Wait 返回的 Text 按每句第一次出现的先后只拼定稿。会话结束时还有预览没定稿就报错，避免粘贴草稿或缺句。
 // 同一句的多次快照只算一次，所以不会重复。
 //
 // 会话的音频输入队列满了会丢旧帧（给实时语音用的）：这里攒满 100 ms 才送一帧，模型握手期间也能积压约 5 秒。
@@ -49,6 +49,12 @@ type StreamOptions struct {
 
 // ErrDropped：录音帧在模型读到之前被丢了（模型跟不上），实时结果不完整。
 var ErrDropped = errors.New("transcribe: audio frames were dropped before the model read them")
+
+// ErrUnfinished 表示会话结束时至少一句仍是预览。调用方可用整段录音重新识别。
+var ErrUnfinished = errors.New("transcribe: session ended with unfinished captions")
+
+// ErrTurn 表示模型明确报告某句失败。单句错误未必带有可重试的分类，调用方不应自动重发录音。
+var ErrTurn = errors.New("transcribe: model rejected a turn")
 
 // Live 是一次进行中的实时识别。方法可以并发调用。
 type Live struct {
@@ -77,7 +83,7 @@ type Live struct {
 // CanStream 报告 profile 能不能边说边出字（声明了 Duplex 识别、收 16 位单声道 PCM）。
 func CanStream(spec *contract.Spec) bool {
 	return spec != nil && spec.Transcribe != nil && slices.Contains(spec.Modes, contract.Duplex) &&
-		spec.AudioIn != nil && spec.AudioIn.Codec == contract.CodecPCM16 && spec.AudioIn.Channels == 1
+		spec.AudioIn != nil && spec.AudioIn.Rate >= 10 && spec.AudioIn.Codec == contract.CodecPCM16 && spec.AudioIn.Channels == 1
 }
 
 // Stream 打开一次实时识别。ctx 是整个会话的生命周期（结束即取消会话、关上游连接）。
@@ -191,10 +197,12 @@ func (l *Live) Wait(ctx context.Context) (Result, error) {
 		return Result{}, context.Canceled
 	case l.ctx.Err() != nil:
 		return Result{}, l.ctx.Err()
-	case l.sess.InputDropped() > 0:
-		return Result{}, ErrDropped
+	case errors.Is(l.turnErr, ErrTurn):
+		return Result{}, l.turnErr
 	case l.sess.Err() != nil:
 		return Result{}, fmt.Errorf("transcribe: %w", l.sess.Err())
+	case l.sess.InputDropped() > 0:
+		return Result{}, ErrDropped
 	case sendErr != nil:
 		return Result{}, sendErr
 	case l.turnErr != nil:
@@ -202,6 +210,9 @@ func (l *Live) Wait(ctx context.Context) (Result, error) {
 	}
 	var b strings.Builder
 	for _, id := range l.order {
+		if !l.final[id] {
+			return Result{}, ErrUnfinished
+		}
 		b.WriteString(l.texts[id])
 	}
 	res := Result{Text: b.String()}
@@ -234,8 +245,8 @@ func (l *Live) read(sub *hub.Subscription) {
 				l.turnErr = errors.New("transcribe: model sent plain text in a duplex recognition session")
 			}
 		case f.IsControl(contract.CtlTurnEnd):
-			if te, _ := contract.ParseTurnEnd(f); te.Reason == contract.TurnError && l.turnErr == nil {
-				l.turnErr = fmt.Errorf("transcribe: model reported an error: %s %s", te.Code, te.Message)
+			if te, _ := contract.ParseTurnEnd(f); (te.Reason == contract.TurnError || te.Reason == contract.TurnContentFilter) && !errors.Is(l.turnErr, ErrTurn) {
+				l.turnErr = fmt.Errorf("%w: %s %s %s", ErrTurn, te.Reason, te.Code, te.Message)
 			}
 		}
 	}

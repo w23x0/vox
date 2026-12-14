@@ -129,7 +129,8 @@ make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍
 3. 勾上「全局热键」：桌面会弹对话框让你选按键（Vox 不预设、不绕过桌面去读键盘）。用法可选按住说话、松开识别（桌面不发「松开」时再按一次结束），或按一下开始、再按一下结束。不支持全局热键的桌面可以用托盘菜单的「开始录音」，或界面上的「开始录音」按钮（这样录的不自动粘贴，免得粘进 Vox 自己）。
 
 - 全局热键要桌面的 xdg-desktop-portal 带 GlobalShortcuts（据各家文档：KDE Plasma、GNOME 48 起有；wlroots 系的 xdg-desktop-portal-wlr 没有；桌面客户端还没在这些桌面上真用过）。启用时若系统里没有 `io.github.w23x0.vox.desktop`，会往 `~/.local/share/applications` 写一个最小的（portal 只认有 .desktop 的程序）。
-- 录系统默认输入设备或选定的麦克风，经 PipeWire（`pipewire-pulse`）或 PulseAudio；按不到 0.3 秒当误触，一段最长 5 分钟，整段没声音的不送去识别。没有自动增益、不裁首尾静音、不按静音自动结束（dictate 有）。
+- 录系统默认输入设备或选定的麦克风，经 PipeWire（`pipewire-pulse`）或 PulseAudio。按不到 0.3 秒当误触，一段最长 5 分钟。误触和全程静音都不会连接识别服务。还没有自动增益、整段录音首尾静音裁剪和静音自动结束。
+- 开启「边说边出字」后，录音满 0.3 秒且收到声音才开始实时发送，开头的语音会一起补发，开头的静音最多带一秒。预览只显示。实时连接中断、丢帧或缺少定稿时，Vox 会自动重发一次整段录音，已经发送的部分可能重复计费。服务商明确拒绝时不重试。关闭「边说边出字」可改为录完才发送。
 - 剪贴板和粘贴借系统里的命令：Wayland 用 `wl-copy`（wl-clipboard）+ `ydotool`（要 `ydotoold` 在跑）或 `wtype`（GNOME 不支持）；X11 用 `xclip` / `xsel` + `xdotool`。找不到粘贴工具时只复制到剪贴板，界面上有提示。粘贴后不还原旧剪贴板。
 - 配置在 `~/.config/vox/`：`app-channels.json`（渠道）、`app-keys.json`（密钥）、`app-dictation.json`（语音输入设置），权限都是 600；文件坏了 Vox 不会覆盖，会在界面上报出来。历史在 `~/.local/share/vox/dictation-history.jsonl`（权限 600），打开「保留录音」时最近一段录音在 `~/.local/share/vox/kept-audio/last-recording.wav`（目录 700、文件 600）。
 
