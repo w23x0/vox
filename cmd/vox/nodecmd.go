@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/stream"
 )
@@ -33,6 +34,8 @@ func subcommand(args []string) (handled bool, err error) {
 		return true, cmdID(args[1:])
 	case "speak":
 		return true, cmdSpeak(args[1:])
+	case "captions":
+		return true, cmdCaptions(args[1:])
 	case "token":
 		if len(args) < 2 {
 			return true, errors.New("用法：vox token issue|revoke|show …")
@@ -88,17 +91,44 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），可用逗号同时给")
+	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）")
+	session := fs.String("session", "", "字幕中继会话名")
+	lang := fs.String("lang", "", "译文字幕目标语言")
+	from := fs.String("from", "", "给字幕接收方签发时指定发送方机器 ID")
+	to := fs.String("to", "", "给字幕发送方签发时指定接收方机器 ID")
 	holder := fs.String("holder", "", "持有者的机器 ID（对方 vox id 打印的）；凭证只有那台机器能用。不给 = 谁拿到谁能用（不推荐）")
 	ttl := fs.Duration("ttl", 30*24*time.Hour, "有效期")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() != 0 || *ttl <= 0 {
+		return errors.New("token issue 只接受选项，-ttl 必须为正")
 	}
 	id, _, err := loadIdentity(*ip)
 	if err != nil {
 		return err
 	}
 	c := stream.Caveats{NotAfter: time.Now().Add(*ttl)}
+	if *rights == "caption" {
+		if *holder == "" || (*from == "") == (*to == "") {
+			return errors.New("字幕凭证需要 -holder，发送方用 -to，接收方用 -from")
+		}
+		r := captiongw.Route{Session: *session, Language: *lang, From: *from, To: *to}
+		if *from == "" {
+			r.From = *holder
+		} else {
+			r.To = *holder
+		}
+		tok, err := r.Issue(id, *holder, c.NotAfter)
+		if err != nil {
+			return err
+		}
+		fmt.Println(tok.String())
+		return nil
+	}
+	if *from != "" || *to != "" || *session != "" || *lang != "" {
+		return errors.New("-from、-to、-session 和 -lang 仅适用于 -rights caption")
+	}
 	for _, r := range strings.Split(*rights, ",") {
 		switch strings.TrimSpace(r) {
 		case "talk":
@@ -106,7 +136,7 @@ func cmdIssue(args []string) error {
 		case "signal":
 			c.Rights |= stream.RightSignal
 		default:
-			return fmt.Errorf("未知权限 %q（talk / signal）", r)
+			return fmt.Errorf("未知权限 %q（talk / signal，caption 需单独签发）", r)
 		}
 	}
 	if *holder != "" {
@@ -131,13 +161,21 @@ func cmdRevoke(args []string) error {
 	ip := identityFlag(fs)
 	file := fs.String("revocations", "", "撤销名单文件；缺省和身份文件同目录的 revoked")
 	note := fs.String("note", "", "备注（写进名单，给人看）")
+	tokenFile := fs.String("token-file", "", "从文件读要撤销的凭证，避免出现在进程参数里")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return errors.New("用法：vox token revoke [-note 备注] <凭证>")
+	token := fs.Arg(0)
+	if *tokenFile != "" && fs.NArg() == 0 {
+		b, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			return err
+		}
+		token = string(b)
+	} else if *tokenFile != "" || fs.NArg() != 1 {
+		return errors.New("用法：vox token revoke [-note 备注] (-token-file 文件 | 凭证)")
 	}
-	tok, err := stream.ParseToken(strings.TrimSpace(fs.Arg(0)))
+	tok, err := stream.ParseToken(strings.TrimSpace(token))
 	if err != nil {
 		return err
 	}

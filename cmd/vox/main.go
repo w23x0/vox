@@ -26,6 +26,7 @@
 //
 //	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的 talk 凭证的节点可以连进来（见下面的 -peer-*）
 //	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
+//	vox -relay                                    # 开 /v1/node 的字幕中继，仅限持相应凭证的两端
 //	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
 //	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
 //	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
@@ -54,6 +55,7 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
+	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/entry"
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/gateway/peergw"
@@ -75,7 +77,7 @@ type options struct {
 	origins, iceURLs                    []string
 
 	identity, revocations string
-	node, signal          bool
+	node, signal, relay   bool
 	register, registerTok string
 
 	peerLang, peerOwn string
@@ -109,6 +111,7 @@ func main() {
 	flag.StringVar(&o.revocations, "revocations", "", "撤销名单文件（vox token revoke 写的）；缺省和身份文件同目录的 revoked")
 	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：对方节点凭本机签的 talk 凭证连进来（-peer-* 决定怎么处理）；用 -tenant 租户的模型")
 	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
+	flag.BoolVar(&o.relay, "relay", false, "开 /v1/node 的译文字幕中继，凭本机签发的 caption 凭证收发")
 	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等对方节点点对点连进来；需要 -node")
 	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
 	flag.StringVar(&o.peerLang, "peer-lang", "", "对方节点说话给本机看字时译成的语种（target_language）；空 = 模型默认")
@@ -171,7 +174,8 @@ func run(log *slog.Logger, o options) error {
 
 	var extra []entry.Route
 	var nodeSrv *nodegw.Server
-	if o.node || o.signal {
+	var revocations *nodegw.RevocationFile
+	if o.node || o.signal || o.relay {
 		id, idPath, err := loadIdentity(o.identity)
 		if err != nil {
 			return err
@@ -179,14 +183,23 @@ func run(log *slog.Logger, o options) error {
 		if o.revocations == "" {
 			o.revocations = defaultRevocations(idPath)
 		}
-		revoked := nodegw.NewRevocationFile(o.revocations).Revoked
+		revocations = nodegw.NewRevocationFile(o.revocations)
+		revoked := revocations.Revoked
 		log.Info("node identity", "id", id.ID(), "revocations", o.revocations)
+		if o.node || o.relay {
+			nodeSrv = &nodegw.Server{Identity: id, Revoked: revoked}
+			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
+		}
+		if o.relay {
+			relay := new(captiongw.Server)
+			nodeSrv.Caption = relay.Serve
+		}
 		if o.node {
 			t, ok := eng.Tenant(defTenant)
 			if !ok {
 				return fmt.Errorf("-node：没有租户 %q", defTenant)
 			}
-			nodeSrv = &nodegw.Server{Tenant: t, Identity: id, Revoked: revoked}
+			nodeSrv.Tenant = t
 			if o.peerOwn != "" {
 				if _, ok := t.Profile(o.peerOwn); !ok {
 					return fmt.Errorf("-peer-own：租户 %q 没有 profile %q", defTenant, o.peerOwn)
@@ -207,7 +220,6 @@ func run(log *slog.Logger, o options) error {
 				},
 			}
 			nodeSrv.Talk = viewer.Serve
-			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
 		}
 		if o.signal {
 			rv := node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})
@@ -242,13 +254,14 @@ func run(log *slog.Logger, o options) error {
 	if nodeSrv != nil {
 		// 撤销名单改了（vox token revoke）之后，进行中的会话也要断开，不只拦新连接。
 		go func() {
-			t := time.NewTicker(time.Second)
+			t := time.NewTicker(500 * time.Millisecond)
 			defer t.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-t.C:
+					revocations.Refresh()
 					if n := nodeSrv.Recheck(); n > 0 {
 						log.Info("node", "cut_revoked_calls", n)
 					}

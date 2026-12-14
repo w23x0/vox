@@ -61,11 +61,45 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 
 别的 Vox 节点连本机走节点入口 `/v1/node`，不用本机令牌（令牌只给本机程序），鉴权在节点协议里：对方出示本机签给它的凭证，并证明自己就是凭证绑定的那台机器。凭证过期、被撤销、绑定的不是它都会被拒；撤销对进行中的连接也生效（一秒内断开）。机器身份和凭证的格式见 `stream` 包，节点协议见 `node` 包。
 
-凭证的权限只有两种：`talk`（对方可以把话推过来，见下一节）和 `signal`（经常开节点牵线）。权限位的数值固定：1 和 4 是保留位（旧的订阅和调模型，已删除），2 是 talk，8 是 signal；带保留位的老凭证照常解析，只是不再授予任何东西。
+权限位的数值固定。2 是 `talk`（两端通话），8 是 `signal`（牵线），16 是 `caption`（指定收发方的译文中继）。1 和 4 是保留位，带保留位的老凭证照常解析，不再授予相应权限。
 
 - **内核命令行**：`vox -node` 开 `/v1/node`（和其余入口同一个端口）。签发 / 撤销：`vox token issue -rights talk -holder <对方 vox id> …`、`vox token revoke <凭证>`。
 
 直连是明文 WebSocket，没有通道绑定，跨不可信网络时防不了中间人（WebRTC 点对点有通道绑定）。
+
+## 译文字幕中继
+
+同一台中继服务器 S 上，A 发给 B 的字幕由会话名、目标语言、A 和 B 的机器 ID 共同限定。S 分别给两端签发绑定机器且已封口的凭证。同服的其他设备即使知道会话名也无法订阅。A 在本机调用自己配置的模型，S 只转发译文快照，能看到内容，不在日志中记录正文。跨公网部署时在前面配置 TLS，客户端使用 `wss://`。
+
+以下命令用三个独立身份在回环地址上验证。先运行 `go build -o vox ./cmd/vox`，在同一个临时工作目录下操作，命令中的 `./vox` 指向编译出的程序。
+
+```sh
+umask 077
+A=$(./vox id -identity a/identity)
+B=$(./vox id -identity b/identity)
+./vox token issue -identity s/identity -rights caption -session game-1 -lang en -holder "$A" -to "$B" >send.token
+./vox token issue -identity s/identity -rights caption -session game-1 -lang en -holder "$B" -from "$A" >receive.token
+./vox -relay -identity s/identity -token-file s/local.token -addr 127.0.0.1:8787
+```
+
+另开终端让 B 先订阅，等到 stderr 显示「已订阅译文字幕」。
+
+```sh
+./vox captions -identity b/identity -token-file receive.token -url ws://127.0.0.1:8787/v1/node
+```
+
+在第三个终端由 A 发出已有译文。收发格式均为每行一个 `contract.Caption`，同一 ID 的定稿覆盖预览。接收端离线时发送方会收到错误，服务器不积压、不补发。
+
+```sh
+./vox captions -identity a/identity -token-file send.token -url ws://127.0.0.1:8787/v1/node <<'EOF'
+{"role":"target","id":"1","ref":"s1","text":"See","final":false}
+{"role":"target","id":"1","ref":"s1","text":"See you.","final":true}
+EOF
+```
+
+输入结束后两端退出。要在传输中撤销 B 的权限，在 S 执行 `./vox token revoke -identity s/identity -token-file receive.token`。运行中的服务每半秒检查一次名单，到期也会断开。中继默认关闭，`-relay` 可独立于 `-node`、`-signal` 使用。
+
+Go 客户端用 `captiongw.Open` 连接。发送端可在本机模型启动前创建独立的 `session.Subscribe(queue.Reliable, 64, contract.KindText)`，启动后调用 `link.Forward(ctx, sub)`。它只向中继发送译文，保留语句 ID 和原文引用。结束时调用 `link.End`，两端用 `link.Recv` 读到 `io.EOF` 或错误，并调用 `link.Close`。接收方以 `link.Route()` 中的 From 识别发送端，字幕里的 speaker 只供显示。
 
 ## 节点之间说话（talk）
 
