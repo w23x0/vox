@@ -44,6 +44,8 @@ type Settings struct {
 	Microphone string `json:"microphone,omitempty"`
 	// HistoryLimit：历史最多留几条（超过删最旧的）；0 = 不限。读不懂的行不算、不删。
 	HistoryLimit int `json:"historyLimit,omitempty"`
+	// Streaming：模型能边说边出字（声明了 Duplex 识别）时，边录边识别、显示预览；关掉或模型不能时松开后整段识别。缺省开。
+	Streaming bool `json:"streaming"`
 	// KeepAudio：在本机保留最近一段录音（只留一段），可以换设置重新识别。缺省关；关掉时立刻删掉保留的录音。
 	KeepAudio bool `json:"keepAudio,omitempty"`
 }
@@ -56,7 +58,7 @@ const (
 
 // DefaultSettings 是还没有设置文件时的设置。
 func DefaultSettings() Settings {
-	return Settings{Output: OutputPaste, StripPunctuation: true, HotkeyMode: HotkeyHold}
+	return Settings{Output: OutputPaste, StripPunctuation: true, HotkeyMode: HotkeyHold, Streaming: true}
 }
 
 func (s Settings) validate() error {

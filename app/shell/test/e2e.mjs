@@ -4,7 +4,8 @@
 // 没有托盘时关窗即退出、被 SIGTERM / SIGKILL 后不留子进程。顺便记下启动时间和内存（PSS）。
 // 语音输入：界面里用键盘启用全局热键（经假 portal 绑定）、关窗后按住热键说话（私有 PipeWire 里放正弦波）、
 // 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；托盘菜单开始 / 结束 / 取消（按状态灰掉）、
-// 按一下开始再按一下结束、在私有 PipeWire 里换默认设备 / 选麦克风；重启后热键自动重新绑定。
+// 按一下开始再按一下结束、在私有 PipeWire 里换默认设备 / 选麦克风、边说边出字（假实时识别服务，托盘提示里的预览、
+// 目标窗口只收到一次定稿全文）；重启后热键自动重新绑定。
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import readline from "node:readline";
@@ -120,6 +121,13 @@ function startWatcher() {
   return w;
 }
 const trayClick = (label) => execFileSync("/lab/bin/sni", ["click", label], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+const trayTooltip = () => {
+  try {
+    return execFileSync("/lab/bin/sni", ["tooltip"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+};
 const trayEnabled = (label) => execFileSync("/lab/bin/sni", ["enabled", label], { encoding: "utf8" }).trim() === "true";
 
 async function noLeftovers(what) {
@@ -309,7 +317,7 @@ const binds = () => Number(fake("binds"));
 
 function writeConfig() {
   fs.mkdirSync(CONFIG, { recursive: true, mode: 0o700 });
-  const ch = { channels: [{ id: "sandbox", name: "沙盒百炼", driver: "dashscope", endpoint: `http://${ASR_ADDR}`, models: [{ id: "qwen-audio-3.1-asr-flash" }] }] };
+  const ch = { channels: [{ id: "sandbox", name: "沙盒百炼", driver: "dashscope", endpoint: `http://${ASR_ADDR}`, models: [{ id: "qwen-audio-3.1-asr-flash" }, { id: "qwen3-asr-flash-realtime" }] }] };
   fs.writeFileSync(`${CONFIG}/app-channels.json`, JSON.stringify(ch), { mode: 0o600 });
   fs.writeFileSync(`${CONFIG}/app-keys.json`, JSON.stringify({ sandbox: "sk-sandbox" }), { mode: 0o600 });
   const set = { model: "sandbox/qwen-audio-3.1-asr-flash", output: "paste", stripPunctuation: true, sentenceBreak: false, hotkey: false };
@@ -447,6 +455,33 @@ async function dictation(kind) {
       setSettings({ microphone: "" });
     }
 
+    // 边说边出字（假的实时识别服务）：按住时托盘提示里出预览；松开后只把定稿全文粘进独立的输入框一次。
+    setSettings({ model: "sandbox/qwen3-asr-flash-realtime" });
+    try {
+      const target2 = daemon("zenity", ["--entry", "--title=PasteTarget", "--text=Vox"]);
+      let got = "";
+      target2.stdout.setEncoding("utf8").on("data", (text) => (got += text));
+      await waitFor(() => windows("PasteTarget").some((w) => w.focused), "粘贴目标获得焦点");
+      const a3 = asrLog.length, h3 = history().length;
+      fake("press", "dictate");
+      await waitFor(() => /沙盒里/.test(trayTooltip()), "托盘提示里出现实时预览", 8000);
+      check(history().length === h3, "预览阶段不该出结果");
+      await delay(1000);
+      fake("release", "dictate");
+      await waitFor(() => history().length === h3 + 1, "实时识别结果记进历史", 15000);
+      const re = history()[h3];
+      check(re.text === "沙盒里的一句话" && re.realtime && re.delivery === "已粘贴（wtype）", "实时识别历史：" + JSON.stringify(re));
+      await waitFor(() => asrLog.length > a3, "实时识别连接结束");
+      const rt = asrLog[a3];
+      check(asrLog.length === a3 + 1 && rt.realtime && rt.auth && rt.closed === "finished" && rt.partials >= 3 && rt.peak > 3000 && rt.bytes >= re.durationMs * 32 * 0.8,
+        "实时识别服务收到的：" + JSON.stringify(rt));
+      keys("Return");
+      await waitFor(() => got.endsWith("\n") || target2.exitCode !== null, "提交输入框");
+      check(got === "沙盒里的一句话\n", "目标窗口只该收到一次定稿全文：" + JSON.stringify(got));
+    } finally {
+      setSettings({ model: "sandbox/qwen-audio-3.1-asr-flash" });
+    }
+
     trayClick("退出");
     check((await a.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
@@ -464,7 +499,7 @@ async function dictation(kind) {
     trayClick("退出");
     check((await b.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
-    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消、按一下开始再按一下结束、选麦克风、重启后自动绑定`);
+    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消、按一下开始再按一下结束、选麦克风、边说边出字（托盘预览、只粘一次）、重启后自动绑定`);
   } catch (e) {
     a.p.kill("SIGKILL");
     b?.p.kill("SIGKILL");

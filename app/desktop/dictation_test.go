@@ -931,7 +931,10 @@ func TestKeptAudioRetry(t *testing.T) {
 
 	// 录音中关掉开关 / 清除 / 取消：这段都不会写回来。
 	for _, act := range []func(){
-		func() { h.call("updateSettings", map[string]bool{"keepAudio": false}); h.call("updateSettings", map[string]bool{"keepAudio": true}) },
+		func() {
+			h.call("updateSettings", map[string]bool{"keepAudio": false})
+			h.call("updateSettings", map[string]bool{"keepAudio": true})
+		},
 		func() { h.call("clearKeptAudio", nil) },
 	} {
 		h.call("clearKeptAudio", nil)

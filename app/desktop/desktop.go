@@ -302,6 +302,9 @@ func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 		if p.KeepAudio != nil {
 			s.KeepAudio = *p.KeepAudio
 		}
+		if p.Streaming != nil {
+			s.Streaming = *p.Streaming
+		}
 		return nil
 	})
 	if err != nil {
@@ -334,6 +337,7 @@ type SettingsPatch struct {
 	Microphone       *string `json:"microphone"` // "" = 系统默认
 	HistoryLimit     *int    `json:"historyLimit"`
 	KeepAudio        *bool   `json:"keepAudio"`
+	Streaming        *bool   `json:"streaming"`
 }
 
 // CopyHistory 把一条历史复制到剪贴板。

@@ -3,6 +3,7 @@
 //	sni watch          充当 org.kde.StatusNotifierWatcher（相当于有托盘的面板），每登记一个图标打印一行 "registered <服务> <路径>"
 //	sni click <菜单项>   找到已登记的图标，经 com.canonical.dbusmenu 点它菜单里文字为 <菜单项> 的一项（像真面板一样，灰掉的项点不了：报错退出）
 //	sni enabled <菜单项> 打印这一项现在能不能点（true / false）
+//	sni tooltip         打印已登记图标的提示文字（StatusNotifierItem 的 ToolTip，标题和正文）
 //
 // 外壳是真的向它登记图标、真的导出菜单，所以「托盘注册」「托盘打开 / 退出」都是走真实的 D-Bus 调用。
 package main
@@ -33,6 +34,8 @@ func main() {
 	switch os.Args[1] {
 	case "watch":
 		watch(conn)
+	case "tooltip":
+		tooltip(conn)
 	case "click", "enabled":
 		if len(os.Args) != 3 {
 			fail("用法：sni click|enabled <菜单项>")
@@ -90,6 +93,35 @@ func watch(conn *dbus.Conn) {
 	}
 	fmt.Println("watching")
 	select {}
+}
+
+func tooltip(conn *dbus.Conn) {
+	v, err := conn.Object(watcherName, watcherPath).GetProperty(watcherName + ".RegisteredStatusNotifierItems")
+	if err != nil {
+		fail(err)
+	}
+	items, _ := v.Value().([]string)
+	for _, item := range items {
+		i := strings.Index(item, "/")
+		tv, err := conn.Object(item[:i], dbus.ObjectPath(item[i:])).GetProperty("org.kde.StatusNotifierItem.ToolTip")
+		if err != nil {
+			continue
+		}
+		// (sa(iiay)ss)：图标名、图标、标题、正文
+		var tip struct {
+			Icon   string
+			Pixmap []struct {
+				W, H int32
+				Data []byte
+			}
+			Title, Body string
+		}
+		if dbus.Store([]any{tv.Value()}, &tip) == nil {
+			fmt.Println(strings.TrimSpace(tip.Title + " " + tip.Body))
+			return
+		}
+	}
+	fail("没有图标或读不到提示文字")
 }
 
 type layout struct {

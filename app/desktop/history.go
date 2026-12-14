@@ -35,6 +35,7 @@ type HistoryEntry struct {
 	Error      string    `json:"error,omitempty"`
 	Delivery   string    `json:"delivery,omitempty"` // 文字送到了哪里（已粘贴 / 已复制 / 只记历史……）
 	Retry      bool      `json:"retry,omitempty"`    // 用保留的录音重新识别出来的
+	Realtime   bool      `json:"realtime,omitempty"` // 边说边出字（实时识别）的
 }
 
 // HistoryPage 是一次查询的结果：最新的在前。

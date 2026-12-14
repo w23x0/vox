@@ -46,6 +46,7 @@ interface TranscribeModel {
   languages?: string[];
   autoLanguage: boolean;
   anyLanguage?: boolean;
+  realtime?: boolean;
   unavailable?: string;
 }
 interface Result {
@@ -62,6 +63,8 @@ interface Dictation {
   since?: string;
   level: number;
   pending: number;
+  live?: boolean;
+  preview?: string;
   last?: Result;
 }
 interface Settings {
@@ -75,6 +78,7 @@ interface Settings {
   microphone?: string;
   historyLimit?: number;
   keepAudio?: boolean;
+  streaming: boolean;
 }
 interface Microphone {
   id: string;
@@ -288,6 +292,8 @@ function renderDictation(d: Dictation) {
     }
   }
   $("rec-cancel").hidden = d.state === "idle";
+  $("preview-box").hidden = !d.preview;
+  $("preview").textContent = d.preview ?? "";
 
   const last = d.last;
   $("last").hidden = !last;
@@ -402,7 +408,7 @@ function renderSettings(st: State) {
     modelsKey = key;
     const opts: HTMLOptionElement[] = [el("option", { value: "", textContent: st.models.length ? "（请选择）" : "（没有可用的识别模型）" })];
     for (const m of st.models) {
-      opts.push(el("option", { value: m.profile, textContent: m.label + (m.unavailable ? `（${m.unavailable}）` : "") }));
+      opts.push(el("option", { value: m.profile, textContent: m.label + (m.realtime ? "（实时）" : "") + (m.unavailable ? `（${m.unavailable}）` : "") }));
     }
     if (s.model && !st.models.some((m) => m.profile === s.model)) {
       opts.push(el("option", { value: s.model, textContent: `${s.model}（已不在）` }));
@@ -453,6 +459,14 @@ function renderSettings(st: State) {
   const sentence = $<HTMLInputElement>("sentence");
   sentence.checked = s.sentenceBreak;
   sentence.disabled = !!st.settingsError || !s.stripPunctuation;
+  const streaming = $<HTMLInputElement>("streaming");
+  streaming.checked = s.streaming;
+  streaming.disabled = !!st.settingsError;
+  $("streaming-note").textContent = !cur
+    ? ""
+    : cur.realtime
+      ? s.streaming ? "这个模型能边说边出字：录音时显示预览；实时识别中断时自动改用整段识别。" : "这个模型能边说边出字，现在关着：松开后整段识别。"
+      : "这个模型只能整段识别：松开后才出字。";
 }
 
 function setupDictate() {
@@ -513,6 +527,7 @@ function setupDictate() {
   });
   $("strip").addEventListener("change", () => change("updateSettings", { stripPunctuation: $<HTMLInputElement>("strip").checked }));
   $("sentence").addEventListener("change", () => change("updateSettings", { sentenceBreak: $<HTMLInputElement>("sentence").checked }));
+  $("streaming").addEventListener("change", () => change("updateSettings", { streaming: $<HTMLInputElement>("streaming").checked }));
 }
 
 async function copyEntry(id?: string) {

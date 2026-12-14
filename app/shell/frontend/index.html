@@ -54,6 +54,10 @@
           <button type="button" id="rec-cancel" hidden>取消</button>
           <span id="rec-note" class="note grow"></span>
         </div>
+        <div id="preview-box" class="preview" hidden>
+          <p class="note">实时预览（还会修正，不会粘贴；松开后送出定稿的文字）</p>
+          <div id="preview" class="text"></div>
+        </div>
         <div id="last" class="last" hidden>
           <p id="last-message" class="note"></p>
           <div id="last-text" class="text"></div>
@@ -95,6 +99,8 @@
         <div>
           <label class="switch"><input type="checkbox" id="strip"><span>去掉标点（换成空格）</span></label>
           <label class="switch"><input type="checkbox" id="sentence"><span>句末标点换成换行</span></label>
+          <label class="switch"><input type="checkbox" id="streaming"><span>边说边出字（模型支持实时识别时）</span></label>
+          <p id="streaming-note" class="note"></p>
         </div>
       </div>
       <div class="card">

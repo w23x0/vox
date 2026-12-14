@@ -11,6 +11,7 @@ import (
 	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/transcribe"
 )
 
 // 渠道（协议 + 地址 + 密钥 → 模型）的增删改走底座库的 channel 包：同一份文件、同样的 0600 权限和「坏文件不覆盖」。
@@ -52,6 +53,7 @@ type TranscribeModel struct {
 	AutoLanguage bool     `json:"autoLanguage"`
 	AnyLanguage  bool     `json:"anyLanguage,omitempty"`
 	Rate         int      `json:"rate"`
+	Realtime     bool     `json:"realtime,omitempty"` // 能边说边出字（声明了 Duplex 识别）
 	Unavailable  string   `json:"unavailable,omitempty"`
 }
 
@@ -171,7 +173,8 @@ func (c *Core) transcribeModel(ch channel.Channel, m channel.Model, unavailable 
 		return TranscribeModel{}, false
 	}
 	tm := TranscribeModel{Profile: p, Label: ch.Name + " / " + m.Label(), Languages: spec.Transcribe.Languages,
-		AutoLanguage: spec.Transcribe.AutoLanguage, AnyLanguage: spec.Transcribe.AnyLanguage, Rate: spec.AudioIn.Rate, Unavailable: unavailable}
+		AutoLanguage: spec.Transcribe.AutoLanguage, AnyLanguage: spec.Transcribe.AnyLanguage, Rate: spec.AudioIn.Rate,
+		Realtime: transcribe.CanStream(spec), Unavailable: unavailable}
 	if tm.Unavailable == "" && (spec.AudioIn.Codec != contract.CodecPCM16 || spec.AudioIn.Channels != 1) {
 		tm.Unavailable = "录音格式不适配（需要 16 位单声道 PCM 输入）"
 	}
