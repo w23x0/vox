@@ -1,4 +1,5 @@
-// Package desktop 是各桌面客户端外壳共用的 Go 应用核心：单实例、开机自启、托盘可用性、给界面看的状态。
+// Package desktop 是各桌面客户端外壳共用的 Go 应用核心：单实例、开机自启、托盘可用性、渠道和密钥的配置、
+// 语音输入（全局热键 → 录音 → 识别 → 粘贴 / 剪贴板 / 历史），以及给界面看的状态。
 //
 // 外壳只管窗口和托盘，业务都在这里，界面经同一组方法（Call）拿数据：
 //   - Wails 外壳在进程内直接用 Core；
@@ -8,20 +9,25 @@
 // 后起的那个把已常驻的窗口叫出来后自己退出。开机自启项也只有一个文件（$XDG_CONFIG_HOME/autostart/vox.desktop），
 // 哪个外壳打开自启就指向哪个外壳。
 //
+// 核心有变化时经 OnEvent 推给外壳（外壳转给界面、更新托盘图标），界面不用轮询。
+//
 // 窗口策略（ShowAtStart、QuitOnClose）也在这里定，两套外壳照着做：有托盘时关窗只销毁窗口、进程留在托盘；
 // 没有托盘（例如没装扩展的 GNOME）时关窗就退出，以免唯一的界面被藏起来再也找不回。
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/w23x0/Vox/channel"
+	"github.com/w23x0/Vox/engine"
 )
 
 // Options 配置一个 Core。零值字段用缺省值。
@@ -29,20 +35,51 @@ type Options struct {
 	Shell string   // 外壳名："wails" 或 "electron"，显示给用户、写进自启项
 	Exec  []string // 开机自启时要执行的命令（不含 --background，自启项会自己加上）
 
-	ConfigDir    string // 渠道配置目录，缺省 channel.DefaultDir()
+	ConfigDir    string // 渠道和语音输入设置的目录，缺省 channel.DefaultDir()
 	AutostartDir string // 自启项目录，缺省 $XDG_CONFIG_HOME/autostart
+	HistoryPath  string // 语音输入历史，缺省 DefaultHistoryPath()
+
+	// 下面这些换成假的就能在测试里不碰真实的麦克风、剪贴板、按键和通知。
+	Recorder Recorder                   // 缺省录系统默认输入设备
+	Output   *Output                    // 缺省 SystemOutput()
+	Notify   func(summary, body string) // 缺省发桌面通知
 }
 
 // Core 是桌面应用核心。方法可以并发调用。
 type Core struct {
 	opts      Options
 	store     *channel.Store
+	settings  *settingsStore
+	history   *History
 	autostart Autostart
 	started   time.Time
 	tray      atomic.Bool
+
+	recorder Recorder
+	output   Output
+	notify   func(summary, body string)
+	notifier notifier
+
+	eng    *engine.Engine
+	tenant *engine.Tenant
+	chMu   sync.Mutex // 串行化渠道的读-改-写和重建
+	built  atomic.Pointer[built]
+
+	dict       dictation
+	hk         hotkeys
+	windowOpen atomic.Bool
+	closing    atomic.Bool
+	ctx        context.Context
+	cancel     context.CancelFunc
+	workerDone chan struct{}
+	started2   atomic.Bool
+
+	evMu    sync.Mutex
+	onEvent func(name string, data any)
 }
 
-// New 建一个 Core。只读不写：普通运行不改用户的任何配置，只有用户切换开机自启时才写自启项。
+// New 建一个 Core。只读不写：普通运行不改用户的任何配置；用户在界面里改设置、切换自启时才写。
+// 建好后调用 Start 开始语音输入和全局热键，退出前调用 Close。
 func New(o Options) (*Core, error) {
 	if o.Shell == "" || len(o.Exec) == 0 {
 		return nil, errors.New("desktop: 缺少 Shell 或 Exec")
@@ -61,13 +98,106 @@ func New(o Options) (*Core, error) {
 		}
 		o.AutostartDir = dir + "/autostart"
 	}
-	return &Core{
-		opts:      o,
-		store:     channel.NewStore(o.ConfigDir),
-		autostart: Autostart{Dir: o.AutostartDir, Shell: o.Shell, Exec: o.Exec},
-		started:   time.Now(),
-	}, nil
+	if o.HistoryPath == "" {
+		p, err := DefaultHistoryPath()
+		if err != nil {
+			return nil, err
+		}
+		o.HistoryPath = p
+	}
+	eng, ten, err := newTenant()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Core{
+		opts:       o,
+		store:      channel.NewStore(o.ConfigDir),
+		settings:   newSettingsStore(o.ConfigDir),
+		history:    NewHistory(o.HistoryPath),
+		autostart:  Autostart{Dir: o.AutostartDir, Shell: o.Shell, Exec: o.Exec},
+		started:    time.Now(),
+		recorder:   o.Recorder,
+		notify:     o.Notify,
+		eng:        eng,
+		tenant:     ten,
+		ctx:        ctx,
+		cancel:     cancel,
+		workerDone: make(chan struct{}),
+	}
+	if c.recorder == nil {
+		c.recorder = newRecorder()
+	}
+	if o.Output != nil {
+		c.output = *o.Output
+	} else {
+		c.output = SystemOutput()
+	}
+	if c.notify == nil {
+		c.notify = c.notifier.send
+	}
+	c.dict.jobs = make(chan *job, maxQueued)
+	c.chMu.Lock()
+	c.rebuild(false)
+	c.chMu.Unlock()
+	return c, nil
 }
+
+// OnEvent 设置推送给外壳的事件（在核心的协程里调用，要立即返回）：
+//
+//	"dictation"  DictationStatus  语音输入状态变了（录音电平约每 100 ms 一次）
+//	"changed"    nil              配置、热键等变了，界面重新取 state
+//	"history"    nil              历史多了一条，界面重新取历史
+func (c *Core) OnEvent(fn func(name string, data any)) {
+	c.evMu.Lock()
+	c.onEvent = fn
+	c.evMu.Unlock()
+}
+
+func (c *Core) emit(name string, data any) {
+	c.evMu.Lock()
+	fn := c.onEvent
+	c.evMu.Unlock()
+	if fn != nil {
+		fn(name, data)
+	}
+}
+
+// Start 开始语音输入（后台识别协程）和全局热键（在后台探测 portal，上次启用过就重新绑定）。只能调一次。
+func (c *Core) Start() {
+	if c.started2.Swap(true) {
+		return
+	}
+	go c.worker()
+	c.startHotkeys()
+}
+
+// Close 停止录音、取消识别、放开全局热键和音频连接。退出前调用。
+func (c *Core) Close() {
+	if c.closing.Swap(true) {
+		return
+	}
+	c.CancelDictation()
+	c.cancel()
+	if c.started2.Load() {
+		c.dict.mu.Lock()
+		close(c.dict.jobs)
+		c.dict.mu.Unlock()
+		select {
+		case <-c.workerDone:
+		case <-time.After(3 * time.Second):
+		}
+		c.closeHotkeys()
+	}
+	c.recorder.Close()
+	c.notifier.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = c.eng.Shutdown(ctx)
+}
+
+// SetWindowOpen 由外壳在开窗、关窗时调用：窗口关着时语音输入失败会发桌面通知。
+func (c *Core) SetWindowOpen(open bool) { c.windowOpen.Store(open) }
 
 // WatchTray 盯着会话总线上的托盘服务，托盘可用性变化时更新 Tray() 并调用 changed（可为 nil）。
 // 先同步查一次再返回；ctx 结束时停止。没有会话总线时当作没有托盘。
@@ -88,57 +218,36 @@ func ShowAtStart(background, tray bool) bool { return !background || !tray }
 // QuitOnClose：关掉窗口时要不要退出。没有托盘就退出，免得留一个看不见也找不回的进程。
 func QuitOnClose(tray bool) bool { return !tray }
 
-// State 是界面显示的真实状态。
+// State 是界面显示的真实状态。不含任何密钥。
 type State struct {
-	Shell     string         `json:"shell"`
-	PID       int            `json:"pid"`
-	Started   time.Time      `json:"started"`
-	Tray      bool           `json:"tray"`
-	Autostart AutostartState `json:"autostart"`
-	Channels  ChannelsState  `json:"channels"`
-}
-
-// ChannelsState 是渠道配置的概况（不含密钥本身）。
-type ChannelsState struct {
-	Dir   string        `json:"dir"`
-	Fresh bool          `json:"fresh"`           // 还没有配置文件，列出的是内置默认渠道
-	Error string        `json:"error,omitempty"` // 配置读不出来
-	List  []ChannelInfo `json:"list"`
-}
-
-// ChannelInfo 是一个渠道的概况。
-type ChannelInfo struct {
-	Name     string `json:"name"`
-	Driver   string `json:"driver"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Models   int    `json:"models"`
-	Key      bool   `json:"key"` // 有没有填密钥
+	Shell         string             `json:"shell"`
+	PID           int                `json:"pid"`
+	Started       time.Time          `json:"started"`
+	Tray          bool               `json:"tray"`
+	Autostart     AutostartState     `json:"autostart"`
+	Channels      ChannelsState      `json:"channels"`
+	Protocols     []channel.Protocol `json:"protocols"`
+	Models        []TranscribeModel  `json:"models"` // 能做语音输入的模型
+	Settings      Settings           `json:"settings"`
+	SettingsError string             `json:"settingsError,omitempty"`
+	Hotkey        HotkeyState        `json:"hotkey"`
+	Output        OutputTools        `json:"output"`
+	Dictation     DictationStatus    `json:"dictation"`
+	HistoryPath   string             `json:"historyPath"`
 }
 
 // State 读取当前状态。
 func (c *Core) State() State {
-	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started, Tray: c.Tray()}
-	s.Autostart = c.autostart.State()
-	s.Channels = c.channels()
-	return s
-}
-
-func (c *Core) channels() ChannelsState {
-	cs := ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}
-	chs, fresh, err := c.store.Load()
+	b := c.current()
+	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started, Tray: c.Tray(),
+		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
+		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.Dictation(), HistoryPath: c.history.path}
+	st, err := c.settings.get()
 	if err != nil {
-		cs.Error = err.Error()
-		return cs
+		s.SettingsError = err.Error()
 	}
-	cs.Fresh = fresh
-	keys, kerr := c.store.Keys()
-	if kerr != nil {
-		cs.Error = kerr.Error()
-	}
-	for _, ch := range chs {
-		cs.List = append(cs.List, ChannelInfo{Name: ch.Name, Driver: ch.Driver, Endpoint: ch.Endpoint, Models: len(ch.Models), Key: keys[ch.ID] != ""})
-	}
-	return cs
+	s.Settings = st
+	return s
 }
 
 // SetAutostart 打开或关掉开机自启，返回新状态。
@@ -149,9 +258,68 @@ func (c *Core) SetAutostart(on bool) (State, error) {
 	return c.State(), nil
 }
 
+// UpdateSettings 改语音输入的设置（只改给了的字段），立即生效。
+func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
+	st, err := c.settings.update(func(s *Settings) error {
+		if p.Model != nil {
+			s.Model = *p.Model
+		}
+		if p.Language != nil {
+			s.Language = *p.Language
+		}
+		if p.Output != nil {
+			s.Output = *p.Output
+		}
+		if p.StripPunctuation != nil {
+			s.StripPunctuation = *p.StripPunctuation
+			if !s.StripPunctuation {
+				s.SentenceBreak = false
+			}
+		}
+		if p.SentenceBreak != nil {
+			s.SentenceBreak = *p.SentenceBreak
+		}
+		return nil
+	})
+	if err == nil {
+		c.emit("changed", nil)
+	}
+	return st, err
+}
+
+// SettingsPatch 是 UpdateSettings 的参数：nil 字段不改。热键开关走 EnableHotkey。
+type SettingsPatch struct {
+	Model            *string `json:"model"`
+	Language         *string `json:"language"`
+	Output           *string `json:"output"`
+	StripPunctuation *bool   `json:"stripPunctuation"`
+	SentenceBreak    *bool   `json:"sentenceBreak"`
+}
+
+// CopyHistory 把一条历史复制到剪贴板。
+func (c *Core) CopyHistory(id string) error {
+	e, ok := c.history.Get(id)
+	if !ok {
+		return errors.New("这条历史已经不在了")
+	}
+	if e.Text == "" {
+		return errors.New("这条没有识别出文字，没什么可复制的")
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	_, err := c.output.Copy(ctx, e.Text)
+	return err
+}
+
 // Call 是界面调用核心的唯一入口：方法名 + JSON 参数 → 可编码成 JSON 的结果。
-// 两套外壳都把界面的调用原样转到这里，所以界面拿到的东西完全一样。
+// 两套外壳都把界面的调用原样转到这里，所以界面拿到的东西完全一样。参数里多出来的字段报错，不悄悄忽略。
 func (c *Core) Call(method string, params json.RawMessage) (any, error) {
+	ok := func(err error) (any, error) {
+		if err != nil {
+			return nil, err
+		}
+		return c.State(), nil
+	}
 	switch method {
 	case "state":
 		return c.State(), nil
@@ -159,11 +327,127 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		var p struct {
 			Enabled *bool `json:"enabled"`
 		}
-		if err := json.Unmarshal(params, &p); err != nil || p.Enabled == nil {
+		if err := decode(params, &p); err != nil || p.Enabled == nil {
 			return nil, errors.New("setAutostart 需要参数 {\"enabled\": true|false}")
 		}
 		return c.SetAutostart(*p.Enabled)
+	case "saveChannel":
+		var p struct {
+			Channel *channel.Channel `json:"channel"`
+		}
+		if err := decode(params, &p); err != nil || p.Channel == nil {
+			return nil, fmt.Errorf("saveChannel 需要参数 {\"channel\": {...}}：%v", err)
+		}
+		id, err := c.SaveChannel(*p.Channel)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "state": c.State()}, nil
+	case "deleteChannel", "clearKey":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := decode(params, &p); err != nil || p.ID == "" {
+			return nil, fmt.Errorf("%s 需要参数 {\"id\": \"渠道 ID\"}", method)
+		}
+		if method == "clearKey" {
+			return ok(c.SetKey(p.ID, ""))
+		}
+		return ok(c.DeleteChannel(p.ID))
+	case "setKey":
+		var p struct {
+			ID  string `json:"id"`
+			Key string `json:"key"`
+		}
+		if err := decode(params, &p); err != nil || p.ID == "" {
+			return nil, errors.New("setKey 需要参数 {\"id\": \"渠道 ID\", \"key\": \"密钥\"}") // 不带解析错误：里面可能有密钥片段
+		}
+		if p.Key == "" {
+			return nil, errors.New("密钥是空的；要清除请用「清除密钥」")
+		}
+		return ok(c.SetKey(p.ID, p.Key))
+	case "updateSettings":
+		var p SettingsPatch
+		if err := decode(params, &p); err != nil {
+			return nil, fmt.Errorf("updateSettings 参数不对：%v", err)
+		}
+		_, err := c.UpdateSettings(p)
+		return ok(err)
+	case "setHotkey":
+		var p struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := decode(params, &p); err != nil || p.Enabled == nil {
+			return nil, errors.New("setHotkey 需要参数 {\"enabled\": true|false}")
+		}
+		_, err := c.EnableHotkey(*p.Enabled)
+		return ok(err)
+	case "configureHotkey":
+		return ok(c.ConfigureHotkey())
+	case "record":
+		var p struct {
+			Action string `json:"action"`
+		}
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		switch p.Action {
+		case "start":
+			// 失败原因已经记在语音输入状态里，界面按状态显示
+			_ = c.StartRecording(SourceWindow)
+		case "stop":
+			c.StopRecording()
+		case "cancel":
+			c.CancelDictation()
+		default:
+			return nil, fmt.Errorf("record 的 action 只能是 start / stop / cancel，收到 %q", p.Action)
+		}
+		return c.Dictation(), nil
+	case "history":
+		var p struct {
+			Query string `json:"query"`
+			Limit int    `json:"limit"`
+		}
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return c.history.List(p.Query, p.Limit), nil
+	case "copyHistory", "deleteHistory":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if err := decode(params, &p); err != nil || p.ID == "" {
+			return nil, fmt.Errorf("%s 需要参数 {\"id\": \"…\"}", method)
+		}
+		if method == "copyHistory" {
+			return nil, c.CopyHistory(p.ID)
+		}
+		err := c.history.Delete(p.ID)
+		return nil, err
+	case "clearHistory":
+		return nil, c.history.Clear()
+	case "windowOpen":
+		var p struct {
+			Open bool `json:"open"`
+		}
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		c.SetWindowOpen(p.Open)
+		return nil, nil
 	default:
 		return nil, fmt.Errorf("不支持的方法 %q", method)
 	}
 }
+
+// decode 严格解析参数：多出来的字段报错。空参数当 {}。
+func decode(params json.RawMessage, v any) error {
+	if len(params) == 0 || string(params) == "null" {
+		params = json.RawMessage("{}")
+	}
+	d := json.NewDecoder(bytesReader(params))
+	d.DisallowUnknownFields()
+	return d.Decode(v)
+}
+
+func bytesReader(b []byte) *bytes.Reader { return bytes.NewReader(b) }

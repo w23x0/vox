@@ -33,16 +33,21 @@ func start(t *testing.T, env []string, args ...string) (*exec.Cmd, *json.Encoder
 	return cmd, json.NewEncoder(stdin), bufio.NewScanner(stdout), func() { stdin.Close() }
 }
 
+// next 读下一条回复或外壳事件，跳过核心推的事件（{"event":"core",...}，时机不定）。
 func next(t *testing.T, sc *bufio.Scanner) map[string]any {
 	t.Helper()
-	if !sc.Scan() {
-		t.Fatal("子进程没有输出：", sc.Err())
+	for {
+		if !sc.Scan() {
+			t.Fatal("子进程没有输出：", sc.Err())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["event"] != "core" {
+			return m
+		}
 	}
-	var m map[string]any
-	if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-		t.Fatal(err)
-	}
-	return m
 }
 
 func TestHost(t *testing.T) {

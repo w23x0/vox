@@ -7,7 +7,7 @@
 // 一次绑定的生命周期挂在一个 portal 会话上（CreateSession）：连接断开、会话关闭后信号就不再来，
 // 下次启动要重新建会话、重新 BindShortcuts（桌面记得上次的选择，一般不会再弹框，KDE 上已真测）。
 //
-// 本包不认识 Vox 的动作，只负责和 portal 打交道；动作的意义在 App 里定（app/hotkeys.go）。
+// 本包不认识 Vox 的动作，只负责和 portal 打交道；动作的意义在桌面核心里定（app/desktop/hotkey.go）。
 package shortcuts
 
 import "errors"

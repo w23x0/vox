@@ -9,8 +9,11 @@
 //	                       {"event":"running"}                         已有 Vox 常驻，已叫它开窗口；随后本进程退出
 //	                       {"event":"activate"}                        别的进程请求开窗口
 //	                       {"event":"tray","available":false}          托盘可用性变了
+//	                       {"event":"core","name":"dictation","data":{...}}  核心推的事件（见 desktop.Core.OnEvent），
+//	                                                                          Electron 更新托盘图标并转给界面
 //
-// 标准输入关闭（Electron 退出或崩溃）时放开单实例锁退出，不会留下孤儿进程。
+// 每个请求在自己的协程里处理（启用全局热键要等桌面的对话框，不能挡住别的调用），回复按 id 对应。
+// 标准输入关闭（Electron 退出或崩溃）时停掉语音输入、放开单实例锁退出，不会留下孤儿进程。
 package main
 
 import (
@@ -72,6 +75,9 @@ func run(shell, execJSON string, background bool) error {
 	if err != nil {
 		return err
 	}
+	defer core.Close()
+	core.OnEvent(func(name string, data any) { send(map[string]any{"event": "core", "name": name, "data": data}) })
+	core.Start()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer cancel()
 	core.WatchTray(ctx, func(ok bool) { send(map[string]any{"event": "tray", "available": ok}) })
@@ -98,12 +104,14 @@ func run(shell, execJSON string, background bool) error {
 				send(map[string]string{"error": "请求不是 JSON：" + err.Error()})
 				continue
 			}
-			res, err := core.Call(r.Method, r.Params)
-			if err != nil {
-				send(map[string]any{"id": r.ID, "error": err.Error()})
-			} else {
-				send(map[string]any{"id": r.ID, "result": res})
-			}
+			go func() {
+				res, err := core.Call(r.Method, r.Params)
+				if err != nil {
+					send(map[string]any{"id": r.ID, "error": err.Error()})
+				} else {
+					send(map[string]any{"id": r.ID, "result": res})
+				}
+			}()
 		}
 	}()
 	<-ctx.Done()

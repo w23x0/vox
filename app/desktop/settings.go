@@ -1,0 +1,113 @@
+package desktop
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+// 语音输入的设置存在配置目录（和渠道同一个目录）的 app-dictation.json 里，权限 0600。
+// 和渠道文件一样：文件坏了原样留着，读和写都报错，不拿缺省值把它冲掉。
+
+const settingsFile = "app-dictation.json"
+
+// 文字送到哪里。
+const (
+	OutputPaste     = "paste"     // 写剪贴板 + 模拟粘贴到当前窗口（粘不上时留在剪贴板）
+	OutputClipboard = "clipboard" // 只写剪贴板
+	OutputHistory   = "history"   // 只记历史
+)
+
+// Settings 是语音输入的设置。
+type Settings struct {
+	Model    string `json:"model"`              // 识别模型的 profile 名（"<渠道 ID>/<模型名>"）；空 = 还没选
+	Language string `json:"language,omitempty"` // 语种提示，空 = 自动识别
+	Output   string `json:"output"`
+	// StripPunctuation：标点换成空格（dictate 的默认做法）；SentenceBreak：句末标点换成换行（要先开 StripPunctuation）。
+	StripPunctuation bool `json:"stripPunctuation"`
+	SentenceBreak    bool `json:"sentenceBreak"`
+	// Hotkey：启用全局热键。上次启用成功时为 true，启动时自动重新绑定（桌面记得按键，一般不再弹框）。
+	Hotkey bool `json:"hotkey"`
+}
+
+// DefaultSettings 是还没有设置文件时的设置。
+func DefaultSettings() Settings {
+	return Settings{Output: OutputPaste, StripPunctuation: true}
+}
+
+func (s Settings) validate() error {
+	switch s.Output {
+	case OutputPaste, OutputClipboard, OutputHistory:
+	default:
+		return fmt.Errorf("不认识的输出方式 %q（可选 paste / clipboard / history）", s.Output)
+	}
+	if s.SentenceBreak && !s.StripPunctuation {
+		return errors.New("句末换行要先打开「去掉标点」")
+	}
+	return nil
+}
+
+type settingsStore struct {
+	path string
+	mu   sync.Mutex
+}
+
+func (s *settingsStore) load() (Settings, error) {
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return DefaultSettings(), nil
+	}
+	if err != nil {
+		return Settings{}, err
+	}
+	st := DefaultSettings()
+	if err := json.Unmarshal(b, &st); err != nil {
+		return Settings{}, fmt.Errorf("设置文件 %s 内容损坏（没有改动它，请修好或挪走）：%w", s.path, err)
+	}
+	if err := st.validate(); err != nil {
+		return Settings{}, fmt.Errorf("设置文件 %s 内容不对（没有改动它，请修好或挪走）：%w", s.path, err)
+	}
+	return st, nil
+}
+
+// update 读 → 改 → 检查 → 写。文件坏了不写。
+func (s *settingsStore) update(fn func(*Settings) error) (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.load()
+	if err != nil {
+		return st, err
+	}
+	next := st
+	if err := fn(&next); err != nil {
+		return st, err
+	}
+	if err := next.validate(); err != nil {
+		return st, err
+	}
+	if next == st {
+		return st, nil
+	}
+	b, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		return st, err
+	}
+	if err := writeFileAtomic(s.path, append(b, '\n')); err != nil {
+		return st, err
+	}
+	return next, nil
+}
+
+func (s *settingsStore) get() (Settings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.load()
+}
+
+func newSettingsStore(dir string) *settingsStore {
+	return &settingsStore{path: filepath.Join(dir, settingsFile)}
+}
