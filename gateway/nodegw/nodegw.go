@@ -1,5 +1,5 @@
 // Package nodegw 是本机的节点入口：别的 Vox 节点带着本机签发的凭证连进来，握手（node 包）通过后，
-// 这里管放行名单（Admit）、撤销名单、凭证到期，再把连接交给上层（现在是 gateway/peergw 的 talk）。
+// 这里管放行名单（Admit）、撤销名单、凭证到期，再把连接交给对应的上层入口。
 // 常开节点的牵线入口（SignalHandler）和把本机挂到常开节点上（Register）也在这里。
 //
 // 鉴权全在节点协议里（凭证 + 机器身份证明），这一层不看 HTTP 头、不看本机令牌，
@@ -30,7 +30,7 @@ const (
 	SignalPath = "/v1/node/signal" // 常开节点的牵线入口（SignalHandler）
 )
 
-// Server 把节点协议连接接到上层（Talk）。
+// Server 把节点协议连接接到上层，未配置的操作关闭。
 type Server struct {
 	Tenant *engine.Tenant
 	// TenantFunc 非 nil 时代替 Tenant，每次连接现取：换密钥会重建租户时，节点入口要跟着用新的。
@@ -41,8 +41,10 @@ type Server struct {
 	Revoked func(stream.TokenID) bool
 	// Talk 非 nil 时接 talk（两个互相允许的节点之间「起点说话、终点看字」，见 gateway/peergw）：
 	// 握手（凭证要 talk 权限）、撤销名单、Admit、凭证到期由这里管，之后整条连接交给它。
-	// ctx 跟着凭证到期和 Recheck 走，断开原因见 context.Cause。nil = 现在这个入口不接任何连接。
+	// ctx 跟着凭证到期和 Recheck 走，断开原因见 context.Cause。
 	Talk func(ctx context.Context, sc *node.ServerConn, ten *engine.Tenant) error
+	// Caption 接字幕中继，同样受撤销、到期和 Admit 约束，不需要模型租户。
+	Caption func(ctx context.Context, sc *node.ServerConn) error
 	// Admit 在握手通过、交给上层之前调用，可以做限流、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的连接会再调一次。
 	Admit func(node.Caller, node.Request) error
@@ -91,7 +93,7 @@ func (s *Server) untrack(c *activeCall) {
 // Recheck 按当前的撤销名单和 Admit 重新检查每条进行中的连接，不再允许的立即断开，返回断开了几条。
 //
 // 握手时的检查只管「能不能开始」；节点主人撤销凭证、把机器移出名单之后，已经在跑的长连接（实时翻译一开就是几小时）
-// 也应该停下，所以主人改了规则后要调它（cmd/vox 每秒调一次）。
+// 也应该停下，所以主人改了规则后要调它（cmd/vox 定时调）。
 func (s *Server) Recheck() int {
 	s.mu.Lock()
 	calls := make([]*activeCall, 0, len(s.calls))
@@ -143,22 +145,26 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		return err
 	}
 	req, caller := sc.Request(), sc.Caller()
-	if req.Op != node.OpTalk || s.Talk == nil {
-		// 牵线归常开节点（node.Rendezvous），这个入口只接 talk（而且要上层接了才行）。
+	var ten *engine.Tenant
+	switch {
+	case req.Op == node.OpTalk && s.Talk != nil:
+		ten, err = s.tenant()
+		if err != nil {
+			sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
+			return err
+		}
+	case req.Op == node.OpCaption && s.Caption != nil:
+		// 转发现成的译文，不查模型配置。
+	default:
 		sc.Reject(fmt.Errorf("%w：这里不接 %q", node.ErrBadRequest, req.Op))
 		return node.ErrBadRequest
 	}
-	ten, err := s.tenant()
-	if err != nil {
-		sc.Reject(fmt.Errorf("%w：%v", node.ErrNoRoute, err))
-		return err
-	}
 
 	// 凭证到期就断开：连接 ctx 的期限跟着凭证走（长连接的实时翻译不会因为开始时有效就一直用下去）。
-	// 加上和验证时一样的时钟偏差容忍，否则「刚过期、还在容忍范围内」的凭证会握手成功、连接却立刻被掐掉。
+	// 截止时间和握手告知对方的一致。
 	pctx, cut := context.WithCancelCause(ctx)
 	defer cut(nil)
-	cctx, cancel := context.WithDeadline(pctx, caller.Grant.NotAfter.Add(stream.DefaultSkew))
+	cctx, cancel := context.WithDeadlineCause(pctx, sc.ExpiresAt(), stream.ErrExpired)
 	defer cancel()
 	live := &activeCall{caller: caller, req: req, cut: cut}
 	s.track(live)
@@ -167,6 +173,9 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 	if err := s.allowed(caller, req); err != nil {
 		sc.Reject(err)
 		return err
+	}
+	if req.Op == node.OpCaption {
+		return s.Caption(cctx, sc)
 	}
 	return s.Talk(cctx, sc, ten)
 }

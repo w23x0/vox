@@ -17,7 +17,8 @@ import (
 // 行里第一个空格之后的内容和 # 开头的行都忽略（可以写备注）。
 //
 // 用文件而不是接口，是因为撤销要在节点不重启、甚至另一个进程（vox node revoke）里也能生效；
-// 文件改了（修改时间变了）下一次验证时重读，最多每秒看一次。读不到文件按「没有撤销」处理——
+// 文件改了下一次验证时重读，握手时最多每秒看一次，检查长连接前用 Refresh 主动刷新。
+// 读不到文件按「没有撤销」处理——
 // 节点第一次撤销之前文件本来就不存在。文件存在但读出错时保留上一次的名单，宁可旧也不清空。
 type RevocationFile struct {
 	path string
@@ -37,16 +38,21 @@ func NewRevocationFile(path string) *RevocationFile {
 func (r *RevocationFile) Revoked(id stream.TokenID) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.reload()
+	if time.Since(r.checked) >= time.Second {
+		r.reload()
+	}
 	return r.ids[id]
 }
 
+// Refresh 在一次 Recheck 前统一检查磁盘，避免握手的节流再推迟一轮撤权。
+func (r *RevocationFile) Refresh() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reload()
+}
+
 func (r *RevocationFile) reload() {
-	now := time.Now()
-	if now.Sub(r.checked) < time.Second && !r.checked.IsZero() {
-		return
-	}
-	r.checked = now
+	r.checked = time.Now()
 	st, err := os.Stat(r.path)
 	if err != nil {
 		if os.IsNotExist(err) {

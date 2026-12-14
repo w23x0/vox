@@ -144,7 +144,7 @@ func TestRevocationFileReload(t *testing.T) {
 	if err := AppendRevocation(path, id, "x"); err != nil {
 		t.Fatal(err)
 	}
-	r.checked = time.Time{} // 跳过每秒一次的节流
+	r.Refresh() // 上次握手刚读过空名单，下一次 Recheck 也应立即看到撤销。
 	if !r.Revoked(id) {
 		t.Fatal("not reloaded")
 	}
@@ -152,7 +152,7 @@ func TestRevocationFileReload(t *testing.T) {
 	os.WriteFile(path, []byte("zz\n"), 0o600)
 	future := time.Now().Add(time.Minute)
 	os.Chtimes(path, future, future)
-	r.checked = time.Time{}
+	r.Refresh()
 	if !r.Revoked(id) {
 		t.Fatal("bad file cleared the list")
 	}

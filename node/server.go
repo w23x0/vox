@@ -92,6 +92,11 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	switch h.Op {
 	case OpTalk:
 		need = stream.RightTalk
+	case OpCaption:
+		need = stream.RightCaption
+		if h.Target != "" || len(h.Params) != 0 {
+			return nil, fmt.Errorf("%w：字幕中继的收发范围由凭证指定", ErrBadRequest)
+		}
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
@@ -109,9 +114,22 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		return nil, err
 	}
 	// 先验签名链和权限，再验身份证明：凭证不对的请求不值得做后面的事。
-	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: now(), Revoked: o.Revoked})
+	at := now()
+	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: at, Revoked: o.Revoked})
 	if err != nil {
 		return nil, err
+	}
+	if h.Op == OpCaption {
+		if !tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil {
+			return nil, fmt.Errorf("%w：字幕凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
+		}
+		// 由本机签发、本机执行，到期即停，无需为另一台机器预留时钟偏差。
+		if !at.Before(grant.NotAfter) {
+			return nil, stream.ErrExpired
+		}
+		if at.Before(grant.NotBefore) {
+			return nil, stream.ErrNotYetValid
+		}
 	}
 	binding := bindingOf(conn)
 	pub := ed25519.PublicKey(h.Pub)
@@ -134,9 +152,17 @@ func (s *ServerConn) Request() Request { return s.req }
 // Caller 返回验证过的调用方。
 func (s *ServerConn) Caller() Caller { return s.caller }
 
+// ExpiresAt 是本次连接的截止时间。字幕凭证严格到期，既有协议沿用握手的时钟容差。
+func (s *ServerConn) ExpiresAt() time.Time {
+	if s.req.Op == OpCaption {
+		return s.caller.Grant.NotAfter
+	}
+	return s.caller.Grant.NotAfter.Add(stream.DefaultSkew)
+}
+
 // Welcome 接受请求。NotAfter 和签名由这里填。
 func (s *ServerConn) Welcome(ctx context.Context, w Welcome) error {
-	w.NotAfter = s.caller.Grant.NotAfter.Add(stream.DefaultSkew).Unix()
+	w.NotAfter = s.ExpiresAt().Unix()
 	w.Proof = stream.HolderProof(s.id, s.addr, s.trans)
 	return sendJSON(ctx, s.conn, msgWelcome, w)
 }

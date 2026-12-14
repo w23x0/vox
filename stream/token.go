@@ -32,9 +32,11 @@ const (
 	rightReservedCall
 	// RightSignal：在这个节点上登记、请它牵线点对点（地址用 NodeAddr）。
 	RightSignal
+	// RightCaption：经这个节点中继特定的一路译文，收发方向由 Scope 和持有者共同限定。
+	RightCaption
 
 	// rightsIssuable 是现在能签发的权限；rightsAll 还包括保留位（解析和叠加时接受）。
-	rightsIssuable = RightTalk | RightSignal
+	rightsIssuable = RightTalk | RightSignal | RightCaption
 	rightsAll      = rightsIssuable | rightReservedSubscribe | rightReservedCall
 )
 
@@ -51,6 +53,9 @@ func (r Rights) String() string {
 	}
 	if r&RightSignal != 0 {
 		s = append(s, "signal")
+	}
+	if r&RightCaption != 0 {
+		s = append(s, "caption")
 	}
 	if len(s) == 0 {
 		return "none"
@@ -94,7 +99,7 @@ type Caveats struct {
 	// （HolderProof），凭证泄露了别人也用不了。零值表示沿用上一层（没绑过就是不绑）。
 	// 已绑定的凭证往下分时可以改绑给另一台机器（持有者把它转交出去），但不能解绑。
 	Holder ed25519.PublicKey
-	// Scope：只允许这些名字（目前没有权限用它，旧的「调模型」用它限定 profile 名；格式保留）；为空表示不限（往下分时表示沿用上一层）。
+	// Scope：只允许这些名字。为空表示不限（往下分时表示沿用上一层）。字幕中继要求明确指定一路。
 	// 往下分只能取上一层的子集。每个名字 1–255 字节，最多 MaxScope 个。
 	Scope []string
 }
@@ -554,7 +559,7 @@ type Grant struct {
 	scope  []string
 }
 
-// AllowsScope 报告这张凭证是否允许 name（调模型时是 profile 名）。
+// AllowsScope 报告这张凭证是否允许 name。
 func (g *Grant) AllowsScope(name string) bool {
 	return g.scope == nil || slices.Contains(g.scope, name)
 }

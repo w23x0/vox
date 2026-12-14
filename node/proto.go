@@ -1,15 +1,16 @@
-// Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后做两件事：
+// Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后按操作分流：
 //
 //   - talk：两个互相允许的节点之间「起点说话、终点看字」（见 talk.go，上层在 gateway/peergw）；
+//   - caption：指定两端经服务器传译文字幕，复用 talk 的帧和结束消息（gateway/captiongw）；
 //   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
 //
 // 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket 直连，
 // 也能走牵线之后的 WebRTC 点对点。鉴权沿用「流与凭证」：调用方出示节点主人签的凭证
-// （地址 stream.NodeAddr，权限 RightTalk 或 RightSignal），并用自己的机器身份签服务端的挑战。
+// （地址 stream.NodeAddr），并用自己的机器身份签服务端的挑战。
 // 签挑战而不是在请求头里放令牌，是因为一次握手的证明挪不到别的连接上用（防重放），点对点连上之后也没有
 // HTTP 头可放。
 //
-// 一条连接 = 一次 talk（或一次牵线）。消息 = 类型(1) + 内容；握手和收尾用 JSON，帧用二进制。
+// 一条连接 = 一次操作。消息 = 类型(1) + 内容；握手和收尾用 JSON，帧用二进制。
 //
 //	服务端 → 调用方  challenge  32 字节随机数
 //	调用方 → 服务端  hello      op、凭证、机器公钥 + 对挑战的签名、params
@@ -53,6 +54,7 @@ const (
 	OpRegister = "register"
 	OpConnect  = "connect"
 	OpTalk     = "talk"
+	OpCaption  = "caption"
 )
 
 const challengeSize = 32
