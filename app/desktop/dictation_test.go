@@ -16,12 +16,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/app/shortcuts"
 	"github.com/w23x0/Vox/transcribe"
 )
@@ -36,14 +38,29 @@ type fakeRecorder struct {
 	health error // stop 时报的错
 	sent   []byte
 	opened int
+	mics   []audio.Device // nil = 列不出设备
+	device string         // 最近一次录的设备
 }
 
-func (f *fakeRecorder) Record(rate int, onData func([]byte)) (func() error, error) {
+func (f *fakeRecorder) Microphones() ([]audio.Device, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mics == nil {
+		return nil, errors.New("没有连上音频服务（测试）")
+	}
+	return append([]audio.Device(nil), f.mics...), nil
+}
+
+func (f *fakeRecorder) Record(device string, rate int, onData func([]byte)) (func() error, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
+	if device != "" && !slices.ContainsFunc(f.mics, func(d audio.Device) bool { return d.ID == device }) {
+		return nil, ErrMicrophoneGone // 和 pulseRecorder 一样：选的设备不在就报，不改录默认设备
+	}
+	f.device = device
 	f.opened++
 	f.sent = nil
 	stop := make(chan struct{})
@@ -93,7 +110,9 @@ type delayedRecorder struct {
 	stops  atomic.Int32
 }
 
-func (r *delayedRecorder) Record(int, func([]byte)) (func() error, error) {
+func (r *delayedRecorder) Microphones() ([]audio.Device, error) { return nil, nil }
+
+func (r *delayedRecorder) Record(string, int, func([]byte)) (func() error, error) {
 	close(r.opened)
 	<-r.finish
 	if r.err != nil {
@@ -139,6 +158,12 @@ func TestCancelWhileOpeningRecorder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (f *fakeRecorder) lastDevice() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.device
 }
 
 func (f *fakeRecorder) count() int {
@@ -716,5 +741,72 @@ func TestDictationClose(t *testing.T) {
 	}
 	if err := h.core.StartRecording(SourceHotkey); err != nil || h.core.Dictation().State != "idle" {
 		t.Fatal("退出后不该再开始录音")
+	}
+}
+
+// 选麦克风：列出设备、按设置录选中的那个；选的设备不在了如实报错，不悄悄改录系统默认设备。
+func TestMicrophoneChoice(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	if m := h.call("microphones", nil).(Microphones); m.Error == "" || len(m.List) != 0 {
+		t.Fatalf("音频服务没连上时要说原因：%+v", m)
+	}
+	h.rec.set(func(f *fakeRecorder) {
+		f.mics = []audio.Device{{ID: "builtin", Name: "内置麦克风", Default: true}, {ID: "usb", Name: "USB 麦克风"}}
+	})
+	if m := h.call("microphones", nil).(Microphones); m.Error != "" || len(m.List) != 2 || m.List[1].Name != "USB 麦克风" {
+		t.Fatalf("设备列表：%+v", m)
+	}
+	if err := h.callErr("microphones", map[string]any{"x": 1}); err == nil {
+		t.Fatal("多余参数应当报错")
+	}
+	h.call("updateSettings", map[string]string{"microphone": "usb"})
+	if r := h.say(SourceHotkey, 400*time.Millisecond); !r.OK || h.rec.lastDevice() != "usb" {
+		t.Fatalf("录选中的设备：%+v %q", r, h.rec.lastDevice())
+	}
+	// 设备拔掉了：开始录音就报出来，不调上游。
+	h.rec.set(func(f *fakeRecorder) { f.mics = f.mics[:1] })
+	calls := h.up.count()
+	if err := h.core.StartRecording(SourceHotkey); !errors.Is(err, ErrMicrophoneGone) || h.core.Dictation().State != "idle" {
+		t.Fatalf("设备不在：%v %+v", err, h.core.Dictation())
+	}
+	if l := h.core.Dictation().Last; l == nil || !strings.Contains(l.Message, "系统默认") || h.up.count() != calls {
+		t.Fatalf("要提示换设备：%+v", l)
+	}
+	// 没录到声音时说清楚录的是哪个设备。
+	h.call("updateSettings", map[string]string{"microphone": ""})
+	h.rec.set(func(f *fakeRecorder) { f.tone = false })
+	if r := h.say(SourceHotkey, 400*time.Millisecond); r.OK || !strings.Contains(r.Message, "系统默认输入设备") || h.rec.lastDevice() != "" {
+		t.Fatalf("静音：%+v", r)
+	}
+	st, err := newSettingsStore(filepath.Join(h.dir, "config")).get()
+	if err != nil || st.Microphone != "" || st.HotkeyMode != HotkeyHold {
+		t.Fatalf("设置：%+v %v", st, err)
+	}
+	if err := h.callErr("updateSettings", map[string]string{"hotkeyMode": "double"}); err == nil {
+		t.Fatal("不认识的热键用法应当报错")
+	}
+}
+
+// 托盘开始的录音：照设置粘贴（焦点还在用户的窗口上）；托盘里再点开始不会另起一段。
+func TestTrayRecording(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	before := h.core.Dictation().Last
+	if _, err := h.core.Call("record", json.RawMessage(`{"action":"start","source":"tray"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if s := h.core.Dictation(); s.State != "recording" || s.Source != SourceTray || !strings.Contains(s.Tooltip, "托盘") {
+		t.Fatalf("托盘开始：%+v", s)
+	}
+	h.core.Call("record", json.RawMessage(`{"action":"start","source":"tray"}`))
+	time.Sleep(400 * time.Millisecond)
+	h.core.Call("record", json.RawMessage(`{"action":"stop","source":"tray"}`))
+	r := h.waitResult(before)
+	if r.Message != "已粘贴（ydotool）" || h.rec.count() != 1 {
+		t.Fatalf("托盘录音：%+v（打开设备 %d 次）", r, h.rec.count())
+	}
+	if _, err := h.core.Call("record", json.RawMessage(`{"action":"start","source":"hotkey"}`)); err == nil {
+		t.Fatal("界面不能冒充热键来源")
 	}
 }

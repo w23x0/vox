@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/w23x0/Vox/app/audio"
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/transcribe"
@@ -25,18 +26,42 @@ import (
 // 验证：只用假录音 + 本地假的百炼服务（dictation_test.go）和隔离沙盒（私有 PipeWire、假 portal、假识别服务，
 // app/shell/test）跑过；真麦克风、真识别模型、真桌面的 portal **都还没用过**。
 
-// Recorder 录系统默认输入设备的 16 位单声道 PCM。onData 在音频线程里调用，必须立即返回。
-// stop 停止录音并报告录音过程中设备有没有出问题。
+// Recorder 录输入设备的 16 位单声道 PCM。device 是 audio.Device.ID，空 = 系统默认输入设备。
+// onData 在音频线程里调用，必须立即返回。stop 停止录音并报告录音过程中设备有没有出问题。
 type Recorder interface {
-	Record(rate int, onData func([]byte)) (stop func() error, err error)
+	Record(device string, rate int, onData func([]byte)) (stop func() error, err error)
+	Microphones() ([]audio.Device, error)
 	Close()
 }
+
+// ErrMicrophoneGone：设置里选的麦克风现在不在了。不悄悄换成系统默认设备，让用户自己选。
+var ErrMicrophoneGone = errors.New("选的麦克风现在不在（拔掉了或改了名）：请在「语音输入」里换一个，或改回「系统默认」")
 
 // 录音来源。
 const (
 	SourceHotkey = "hotkey"
 	SourceWindow = "window" // 界面上的按钮：这时焦点在 Vox 窗口自己身上，不自动粘贴
+	SourceTray   = "tray"   // 托盘菜单：焦点还在用户原来的窗口上，照设置粘贴
 )
+
+// Microphones 是界面上选麦克风用的设备列表。
+type Microphones struct {
+	List  []audio.Device `json:"list"`
+	Error string         `json:"error,omitempty"` // 列不出来的原因（音频服务没连上等）
+}
+
+// Microphones 列出现在能用的输入设备。
+func (c *Core) Microphones() Microphones {
+	list, err := c.recorder.Microphones()
+	m := Microphones{List: list}
+	if m.List == nil {
+		m.List = []audio.Device{}
+	}
+	if err != nil {
+		m.Error = err.Error()
+	}
+	return m
+}
 
 const (
 	minRecording   = 300 * time.Millisecond // 短于它当误触，不识别
@@ -70,6 +95,7 @@ type DictationResult struct {
 type recording struct {
 	gen    uint64
 	source string
+	hold   bool // 热键按住说话：松开热键就结束
 	start  time.Time
 	model  dictModel
 	set    Settings
@@ -151,7 +177,7 @@ func (c *Core) Dictation() DictationStatus {
 	}
 	switch {
 	case st.State == "recording":
-		st.Tooltip = "Vox：正在录音，松开热键结束"
+		st.Tooltip = "Vox：正在录音，" + stopHint(d.rec)
 	case st.State == "transcribing":
 		st.Tooltip = "Vox：正在识别"
 	case st.Last != nil && !st.Last.OK:
@@ -162,6 +188,19 @@ func (c *Core) Dictation() DictationStatus {
 		st.Tooltip = "Vox"
 	}
 	return st
+}
+
+// stopHint 说明正在录的这段怎么结束。
+func stopHint(r *recording) string {
+	switch {
+	case r.hold:
+		return "松开热键结束"
+	case r.source == SourceHotkey:
+		return "再按一次热键结束"
+	case r.source == SourceTray:
+		return "在托盘菜单里点「结束并识别」"
+	}
+	return "在窗口里点「结束并识别」"
 }
 
 func (c *Core) dictationChanged() { c.emit("dictation", c.Dictation()) }
@@ -205,7 +244,8 @@ func (c *Core) pickModel(st Settings) (dictModel, error) {
 	return dictModel{}, fmt.Errorf("选的识别模型 %s 已经不在了（渠道或模型被删了），请重新选一个", st.Model)
 }
 
-// StartRecording 开始录一段。已经在录时：热键再按一次 = 结束这段（有的桌面只发「按下」不发「松开」，靠它兜底）。
+// StartRecording 开始录一段。已经在录时：热键再按一次 = 结束这段（按一下开始、再按一下结束的用法；
+// 按住说话时也靠它兜底：有的桌面只发「按下」不发「松开」）。
 func (c *Core) StartRecording(source string) error {
 	d := &c.dict
 	d.mu.Lock()
@@ -228,7 +268,7 @@ func (c *Core) StartRecording(source string) error {
 		c.fail(err)
 		return err
 	}
-	r := &recording{source: source, start: time.Now(), model: m, set: st, done: make(chan struct{})}
+	r := &recording{source: source, hold: source == SourceHotkey && st.HotkeyMode == HotkeyHold, start: time.Now(), model: m, set: st, done: make(chan struct{})}
 	d.mu.Lock()
 	if d.rec != nil || c.closing.Load() { // 并发的另一次按下抢先了，或者正在退出
 		d.mu.Unlock()
@@ -239,7 +279,7 @@ func (c *Core) StartRecording(source string) error {
 	d.level = 0
 	d.mu.Unlock()
 
-	stop, err := c.recorder.Record(m.rate, r.write)
+	stop, err := c.recorder.Record(st.Microphone, m.rate, r.write)
 	// 在同一把锁下把 stop 交给 detach。打开期间已取消的录音由这里单独收尾。
 	d.mu.Lock()
 	if d.rec != r {
@@ -327,10 +367,10 @@ func (c *Core) stopRecording(want *recording) {
 		c.finish(DictationResult{OK: true, Message: "按得太短（不到 0.3 秒），当作误触，没有识别"})
 		return
 	case len(pcm) == 0:
-		c.fail(errors.New("没有收到任何录音数据：请检查系统的默认输入设备"))
+		c.fail(errors.New("没有收到任何录音数据：请检查" + micName(r.set.Microphone)))
 		return
 	case peak < silentPeak:
-		c.fail(errors.New("没有录到声音：麦克风可能静音了，或者系统默认输入设备不对"))
+		c.fail(errors.New("没有录到声音：麦克风可能静音了，或者选的输入设备不对（现在录的是" + micName(r.set.Microphone) + "）"))
 		return
 	}
 	d := &c.dict
@@ -349,6 +389,24 @@ func (c *Core) stopRecording(want *recording) {
 	d.jobs <- &job{gen: r.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
 	d.mu.Unlock()
 	c.dictationChanged()
+}
+
+func micName(id string) string {
+	if id == "" {
+		return "系统默认输入设备"
+	}
+	return "设备 " + id
+}
+
+// hotkeyReleased 处理热键松开：正在录的是按住说话开始的那段就结束它；其他情况（按一下开始的用法、
+// 从窗口或托盘开始的录音）不管。
+func (c *Core) hotkeyReleased() {
+	c.dict.mu.Lock()
+	r := c.dict.rec
+	c.dict.mu.Unlock()
+	if r != nil && r.hold {
+		c.stopRecording(r)
+	}
 }
 
 // CancelDictation 丢掉正在录的这段，并取消正在识别和排队中的段。

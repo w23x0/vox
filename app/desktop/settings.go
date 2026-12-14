@@ -15,6 +15,12 @@ import (
 
 const settingsFile = "app-dictation.json"
 
+// 全局热键怎么用。
+const (
+	HotkeyHold   = "hold"   // 按住说话，松开结束
+	HotkeyToggle = "toggle" // 按一下开始，再按一下结束
+)
+
 // 文字送到哪里。
 const (
 	OutputPaste     = "paste"     // 写剪贴板 + 模拟粘贴到当前窗口（粘不上时留在剪贴板）
@@ -32,11 +38,15 @@ type Settings struct {
 	SentenceBreak    bool `json:"sentenceBreak"`
 	// Hotkey：启用全局热键。上次启用成功时为 true，启动时自动重新绑定（桌面记得按键，一般不再弹框）。
 	Hotkey bool `json:"hotkey"`
+	// HotkeyMode：hold（按住说话，缺省）或 toggle（按一下开始、再按一下结束）。
+	HotkeyMode string `json:"hotkeyMode"`
+	// Microphone：录音设备的系统内部名（audio.Device.ID）；空 = 跟着系统默认输入设备走。
+	Microphone string `json:"microphone,omitempty"`
 }
 
 // DefaultSettings 是还没有设置文件时的设置。
 func DefaultSettings() Settings {
-	return Settings{Output: OutputPaste, StripPunctuation: true}
+	return Settings{Output: OutputPaste, StripPunctuation: true, HotkeyMode: HotkeyHold}
 }
 
 func (s Settings) validate() error {
@@ -44,6 +54,11 @@ func (s Settings) validate() error {
 	case OutputPaste, OutputClipboard, OutputHistory:
 	default:
 		return fmt.Errorf("不认识的输出方式 %q（可选 paste / clipboard / history）", s.Output)
+	}
+	switch s.HotkeyMode {
+	case HotkeyHold, HotkeyToggle:
+	default:
+		return fmt.Errorf("不认识的热键用法 %q（可选 hold / toggle）", s.HotkeyMode)
 	}
 	if s.SentenceBreak && !s.StripPunctuation {
 		return errors.New("句末换行要先打开「去掉标点」")

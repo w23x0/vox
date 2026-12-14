@@ -1,7 +1,8 @@
 // Command sni 是隔离测试用的假托盘面板，只在私有会话总线里跑（见 ../sandbox.sh），不对真实桌面用。
 //
 //	sni watch          充当 org.kde.StatusNotifierWatcher（相当于有托盘的面板），每登记一个图标打印一行 "registered <服务> <路径>"
-//	sni click <菜单项>   找到已登记的图标，经 com.canonical.dbusmenu 点它菜单里文字为 <菜单项> 的一项
+//	sni click <菜单项>   找到已登记的图标，经 com.canonical.dbusmenu 点它菜单里文字为 <菜单项> 的一项（像真面板一样，灰掉的项点不了：报错退出）
+//	sni enabled <菜单项> 打印这一项现在能不能点（true / false）
 //
 // 外壳是真的向它登记图标、真的导出菜单，所以「托盘注册」「托盘打开 / 退出」都是走真实的 D-Bus 调用。
 package main
@@ -32,11 +33,11 @@ func main() {
 	switch os.Args[1] {
 	case "watch":
 		watch(conn)
-	case "click":
+	case "click", "enabled":
 		if len(os.Args) != 3 {
-			fail("用法：sni click <菜单项>")
+			fail("用法：sni click|enabled <菜单项>")
 		}
-		click(conn, os.Args[2])
+		click(conn, os.Args[2], os.Args[1] == "enabled")
 	default:
 		fail("未知子命令 " + os.Args[1])
 	}
@@ -97,7 +98,7 @@ type layout struct {
 	Children []dbus.Variant
 }
 
-func click(conn *dbus.Conn, label string) {
+func click(conn *dbus.Conn, label string, query bool) {
 	var items []string
 	v, err := conn.Object(watcherName, watcherPath).GetProperty(watcherName + ".RegisteredStatusNotifierItems")
 	if err != nil {
@@ -120,7 +121,14 @@ func click(conn *dbus.Conn, label string) {
 		if err := menu.Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{}).Store(&revision, &root); err != nil {
 			continue
 		}
-		if id, ok := find(root, label); ok {
+		if id, enabled, ok := find(root, label); ok {
+			if query {
+				fmt.Println(enabled)
+				return
+			}
+			if !enabled {
+				fail(fmt.Sprintf("菜单项 %q 是灰的，点不了", label))
+			}
 			if err := menu.Call("com.canonical.dbusmenu.Event", 0, id, "clicked", dbus.MakeVariant(int32(0)), uint32(0)).Err; err != nil {
 				fail(err)
 			}
@@ -131,17 +139,24 @@ func click(conn *dbus.Conn, label string) {
 	fail(fmt.Sprintf("在 %d 个托盘图标里没找到菜单项 %q", len(items), label))
 }
 
-func find(l layout, label string) (int32, bool) {
+// find 找文字为 label 的菜单项，返回它的 ID 和能不能点（dbusmenu 的 enabled 属性缺省为 true）。
+func find(l layout, label string) (int32, bool, bool) {
 	if s, ok := l.Props["label"].Value().(string); ok && strings.ReplaceAll(s, "_", "") == label {
-		return l.ID, true
+		enabled := true
+		if v, ok := l.Props["enabled"]; ok {
+			if b, ok := v.Value().(bool); ok {
+				enabled = b
+			}
+		}
+		return l.ID, enabled, true
 	}
 	for _, c := range l.Children {
 		var child layout
 		if dbus.Store([]any{c.Value()}, &child) == nil {
-			if id, ok := find(child, label); ok {
-				return id, true
+			if id, enabled, ok := find(child, label); ok {
+				return id, enabled, true
 			}
 		}
 	}
-	return 0, false
+	return 0, false, false
 }

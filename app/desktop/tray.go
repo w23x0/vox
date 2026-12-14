@@ -65,3 +65,18 @@ func watchTray(ctx context.Context, set func(bool)) {
 		}
 	}()
 }
+
+// 托盘菜单里语音输入的三项（两套外壳用同样的文字和启用规则）。
+const (
+	TrayStart  = "开始录音"
+	TrayStop   = "结束并识别"
+	TrayCancel = "取消录音和识别"
+)
+
+// TrayMenu 是托盘菜单里这三项现在能不能点。
+type TrayMenu struct{ Start, Stop, Cancel bool }
+
+// TrayMenuFor 按语音输入状态决定托盘菜单：没在录时能开始；在录时能结束；录音或识别中都能取消。
+func TrayMenuFor(st DictationStatus) TrayMenu {
+	return TrayMenu{Start: st.State != "recording", Stop: st.State == "recording", Cancel: st.State != "idle"}
+}

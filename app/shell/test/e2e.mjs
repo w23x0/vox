@@ -3,7 +3,8 @@
 // 托盘注册、后台启动不开窗、托盘打开 / 退出、开机自启项的添加与取消、关窗后常驻、同一外壳和跨外壳的单实例唤起、
 // 没有托盘时关窗即退出、被 SIGTERM / SIGKILL 后不留子进程。顺便记下启动时间和内存（PSS）。
 // 语音输入：界面里用键盘启用全局热键（经假 portal 绑定）、关窗后按住热键说话（私有 PipeWire 里放正弦波）、
-// 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；重启后热键自动重新绑定。
+// 松开后经真的 Vox 核心送到假识别服务，看历史、剪贴板、误触和上游拒绝；托盘菜单开始 / 结束 / 取消（按状态灰掉）、
+// 按一下开始再按一下结束、在私有 PipeWire 里换默认设备 / 选麦克风；重启后热键自动重新绑定。
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import readline from "node:readline";
@@ -119,6 +120,7 @@ function startWatcher() {
   return w;
 }
 const trayClick = (label) => execFileSync("/lab/bin/sni", ["click", label], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+const trayEnabled = (label) => execFileSync("/lab/bin/sni", ["enabled", label], { encoding: "utf8" }).trim() === "true";
 
 async function noLeftovers(what) {
   await waitFor(() => voxProcs().length === 0, what + "后没有残留进程（还在：" + voxProcs().map((p) => p.comm).join(",") + "）", 8000);
@@ -315,6 +317,9 @@ function writeConfig() {
   fs.rmSync(HISTORY, { force: true });
 }
 const settings = () => JSON.parse(fs.readFileSync(`${CONFIG}/app-dictation.json`, "utf8"));
+// 核心每段录音前都重读设置文件，改文件等于在界面里改（界面写的也是这个文件）。
+const setSettings = (patch) => fs.writeFileSync(`${CONFIG}/app-dictation.json`, JSON.stringify({ ...settings(), ...patch }), { mode: 0o600 });
+const pactl = (...args) => execFileSync("pactl", args, { encoding: "utf8" }).trim();
 const history = () => (fs.existsSync(HISTORY) ? fs.readFileSync(HISTORY, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 async function say(ms) {
@@ -373,6 +378,66 @@ async function dictation(kind) {
     check(!e.text && /不认这把密钥/.test(e.error ?? ""), "失败记录：" + JSON.stringify(e));
     fs.writeFileSync(ASR_MODE, "ok");
 
+    // 托盘菜单（窗口关着）：开始 / 结束 / 取消按状态灰掉。
+    check(trayEnabled("开始录音") && !trayEnabled("结束并识别") && !trayEnabled("取消录音和识别"), "空闲时托盘只能开始录音");
+    let n = history().length, a0 = asrLog.length;
+    trayClick("开始录音");
+    await waitFor(() => trayEnabled("结束并识别") && !trayEnabled("开始录音"), "托盘开始录音后能结束");
+    await delay(800);
+    trayClick("结束并识别");
+    await waitFor(() => history().length === n + 1, "托盘录音记进历史", 15000);
+    check(history()[n].text === "沙盒里的一句话" && asrLog.length === a0 + 1, "托盘录音：" + JSON.stringify(history()[n]));
+    await waitFor(() => !trayEnabled("取消录音和识别"), "识别完回到空闲");
+    trayClick("开始录音");
+    await waitFor(() => trayEnabled("取消录音和识别"), "录音中能取消");
+    await delay(600);
+    trayClick("取消录音和识别");
+    await waitFor(() => trayEnabled("开始录音") && !trayEnabled("取消录音和识别"), "取消后回到空闲");
+    await delay(1000);
+    check(history().length === n + 1 && asrLog.length === a0 + 1, "取消的录音不识别、不记历史");
+
+    // 按一下开始、再按一下结束：松开不结束。
+    setSettings({ hotkeyMode: "toggle" });
+    fake("press", "dictate");
+    fake("release", "dictate");
+    await delay(1000);
+    check(trayEnabled("结束并识别") && history().length === n + 1, "toggle：松开后还在录");
+    fake("press", "dictate");
+    fake("release", "dictate");
+    await waitFor(() => history().length === n + 2, "toggle：再按一下结束并识别", 15000);
+    check(history()[n + 1].text === "沙盒里的一句话" && history()[n + 1].durationMs >= 900, "toggle 录音：" + JSON.stringify(history()[n + 1]));
+    setSettings({ hotkeyMode: "hold" });
+
+    // 选麦克风（真的私有 PipeWire）：系统默认换成没声音的设备，跟着默认走就录不到声音、不送识别；
+    // 在设置里选一个有声音的输入设备（vt.monitor 上的 remap 源：monitor 本身不算麦克风，Vox 不列它）就能识别。
+    const sources = () => pactl("list", "short", "sources").split("\n").map((l) => l.split("\t")[1]);
+    if (!pactl("list", "short", "sinks").split("\n").some((l) => l.split("\t")[1] === "quiet")) {
+      pactl("load-module", "module-null-sink", "sink_name=quiet");
+    }
+    if (!sources().includes("sandbox_mic")) {
+      pactl("load-module", "module-remap-source", "master=vt.monitor", "source_name=sandbox_mic", "source_properties=device.description=SandboxMic");
+      await waitFor(() => sources().includes("sandbox_mic"), "建 remap 输入设备");
+    }
+    pactl("set-default-source", "quiet.monitor");
+    try {
+      const a1 = asrLog.length;
+      await say(800);
+      await delay(1500);
+      check(history().length === n + 2 && asrLog.length === a1, "默认设备没声音时不该送识别");
+      setSettings({ microphone: "sandbox_mic" });
+      await say(800);
+      await waitFor(() => history().length === n + 3, "选了有声音的麦克风后识别", 15000);
+      check(asrLog.length === a1 + 1 && asrLog[a1].peak > 3000, "选的设备录到了声音：" + JSON.stringify(asrLog[a1]));
+      // 选的设备不在了：不悄悄改录默认设备，不送识别。
+      setSettings({ microphone: "gone_mic" });
+      await say(800);
+      await delay(1500);
+      check(history().length === n + 3 && asrLog.length === a1 + 1, "选的设备不在时不该录别的设备去识别");
+    } finally {
+      pactl("set-default-source", "vt.monitor");
+      setSettings({ microphone: "" });
+    }
+
     trayClick("退出");
     check((await a.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
@@ -383,13 +448,14 @@ async function dictation(kind) {
     b = launch(kind, ["--background"]);
     await waitFor(() => registered > r && binds() > b1, "重启后自动重新绑定热键");
     check(windows().length === 0, "--background 不开窗口");
+    const n1 = history().length;
     await say(800);
-    await waitFor(() => history().length === 3, "重启后热键说话", 15000);
-    check(history()[2].text === "沙盒里的一句话", "重启后：" + JSON.stringify(history()[2]));
+    await waitFor(() => history().length === n1 + 1, "重启后热键说话", 15000);
+    check(history()[n1].text === "沙盒里的一句话", "重启后：" + JSON.stringify(history()[n1]));
     trayClick("退出");
     check((await b.exit("托盘退出")) === 0, "退出码 0");
     await noLeftovers("托盘退出");
-    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、重启后自动绑定`);
+    log(`  ok  ${kind} 语音输入：界面启用热键、关窗后按住说话 → 识别 → 粘贴 / 剪贴板 / 历史、误触、上游拒绝、托盘开始 / 结束 / 取消、按一下开始再按一下结束、选麦克风、重启后自动绑定`);
   } catch (e) {
     a.p.kill("SIGKILL");
     b?.p.kill("SIGKILL");

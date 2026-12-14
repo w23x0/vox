@@ -279,6 +279,12 @@ func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 		if p.SentenceBreak != nil {
 			s.SentenceBreak = *p.SentenceBreak
 		}
+		if p.HotkeyMode != nil {
+			s.HotkeyMode = *p.HotkeyMode
+		}
+		if p.Microphone != nil {
+			s.Microphone = *p.Microphone
+		}
 		return nil
 	})
 	if err == nil {
@@ -294,6 +300,8 @@ type SettingsPatch struct {
 	Output           *string `json:"output"`
 	StripPunctuation *bool   `json:"stripPunctuation"`
 	SentenceBreak    *bool   `json:"sentenceBreak"`
+	HotkeyMode       *string `json:"hotkeyMode"`
+	Microphone       *string `json:"microphone"` // "" = 系统默认
 }
 
 // CopyHistory 把一条历史复制到剪贴板。
@@ -387,14 +395,22 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 	case "record":
 		var p struct {
 			Action string `json:"action"`
+			Source string `json:"source"` // window（缺省，界面按钮）或 tray（托盘菜单）
 		}
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
+		switch p.Source {
+		case "":
+			p.Source = SourceWindow
+		case SourceWindow, SourceTray:
+		default:
+			return nil, fmt.Errorf("record 的 source 只能是 window / tray，收到 %q", p.Source)
+		}
 		switch p.Action {
 		case "start":
 			// 失败原因已经记在语音输入状态里，界面按状态显示
-			_ = c.StartRecording(SourceWindow)
+			_ = c.StartRecording(p.Source)
 		case "stop":
 			c.StopRecording()
 		case "cancel":
@@ -403,6 +419,11 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("record 的 action 只能是 start / stop / cancel，收到 %q", p.Action)
 		}
 		return c.Dictation(), nil
+	case "microphones":
+		if err := decode(params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return c.Microphones(), nil
 	case "history":
 		var p struct {
 			Query string `json:"query"`

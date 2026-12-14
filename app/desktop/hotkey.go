@@ -14,16 +14,21 @@ import (
 	"github.com/w23x0/Vox/app/shortcuts"
 )
 
-// 全局热键走 xdg-desktop-portal 的 GlobalShortcuts（app/shortcuts）：Vox 声明一个动作「按住说话」，
+// 全局热键走 xdg-desktop-portal 的 GlobalShortcuts（app/shortcuts）：Vox 声明一个动作「说话」，
 // 桌面弹对话框让用户选键（或沿用上次选的），之后按下 / 松开由桌面经 D-Bus 告诉 Vox。
 // 按键由桌面保管、桌面授权：Vox 不预设按键，也不绕过 portal 去读键盘设备。
 // 绑定成功才算启用，失败（不支持、用户取消、桌面拒绝）如实报出来，不显示成「已启用」。
+//
+// 两种用法（Settings.HotkeyMode）：按住说话（按下开始、松开结束）和按一下开始、再按一下结束。
+// 两种用法下「录音中再按一次」都是结束；区别只在松开：按住说话才管松开。桌面的按键事件有几种不规矩的情况，这里统一处理：
+//   - 只发按下、不发松开：按住说话靠「再按一次结束」兜底；
+//   - 按住期间重复发按下（自动连发）：见过松开事件之后，没松开之前的按下都当连发丢掉，免得一按就开了又关。
 
 // AppID 报给 portal 的程序 ID，也是 .desktop 文件名。
 const AppID = "io.github.w23x0.vox"
 
 // hotkeyAction 是唯一的动作。ID 发布后别改：桌面按 ID 记用户选的键。
-var hotkeyAction = shortcuts.Shortcut{ID: "dictate", Description: "按住说话（Vox 语音输入）"}
+var hotkeyAction = shortcuts.Shortcut{ID: "dictate", Description: "说话（Vox 语音输入）"}
 
 // HotkeyState 是全局热键的状态。
 type HotkeyState struct {
@@ -57,12 +62,18 @@ func (c *Core) startHotkeys() {
 	h.ready = make(chan struct{})
 	h.events = make(chan bool, 16)
 	go func() {
+		var held, sawRelease bool
 		for pressed := range h.events {
-			if pressed {
-				_ = c.StartRecording(SourceHotkey)
-			} else if st := c.Dictation(); st.State == "recording" && st.Source == SourceHotkey {
-				c.StopRecording()
+			if !pressed {
+				held, sawRelease = false, true
+				c.hotkeyReleased()
+				continue
 			}
+			if held && sawRelease {
+				continue // 按住时桌面重复发的「按下」
+			}
+			held = true
+			_ = c.StartRecording(SourceHotkey)
 		}
 	}()
 	go func() {

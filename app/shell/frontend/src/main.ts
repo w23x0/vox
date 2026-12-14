@@ -71,6 +71,13 @@ interface Settings {
   stripPunctuation: boolean;
   sentenceBreak: boolean;
   hotkey: boolean;
+  hotkeyMode: "hold" | "toggle";
+  microphone?: string;
+}
+interface Microphone {
+  id: string;
+  name: string;
+  default: boolean;
 }
 interface Hotkey {
   supported: boolean;
@@ -255,7 +262,10 @@ function renderDictation(d: Dictation) {
     clock = window.setInterval(tick, 500);
     rec.textContent = "结束并识别";
     rec.classList.add("recording");
-    recNote.textContent = d.source === "hotkey" ? "热键开始的录音：松开热键结束" : "说完点「结束并识别」";
+    recNote.textContent =
+      d.source === "hotkey"
+        ? state?.settings.hotkeyMode === "toggle" ? "热键开始的录音：再按一次热键结束" : "热键开始的录音：松开热键结束"
+        : d.source === "tray" ? "托盘开始的录音：在托盘菜单或这里结束" : "说完点「结束并识别」";
   } else {
     rec.textContent = "开始录音";
     rec.classList.remove("recording");
@@ -301,13 +311,46 @@ function renderHotkey(h: Hotkey, s: Settings) {
   } else if (h.binding) note.textContent = "正在等桌面的对话框：请在弹出的窗口里选一个按键并确认。取消勾选可以放弃。";
   else if (h.active) {
     note.textContent = h.trigger
-      ? `按住 ${h.trigger} 说话，松开识别。桌面不发「松开」时，再按一次结束。`
+      ? s.hotkeyMode === "toggle"
+        ? `按一下 ${h.trigger} 开始说话，再按一下结束并识别。`
+        : `按住 ${h.trigger} 说话，松开识别。桌面不发「松开」时，再按一次结束。`
       : "已启用，但桌面还没给这个动作分配按键：" + (h.canConfigure ? "点「更改按键」去设置。" : "请到系统设置的快捷键里给「Vox 语音输入」设一个。");
     if (!h.trigger) note.className = "note warn";
   } else if (h.error) {
     note.textContent = h.error;
     note.className = "note error";
   } else note.textContent = s.hotkey ? "正在重新绑定…" : "启用后桌面会弹出对话框，让你选按键。";
+  $<HTMLSelectElement>("hotkey-mode").value = s.hotkeyMode;
+}
+
+// ---- 麦克风：列表要连音频服务，不放进 state，打开页面、窗口拿到焦点时单独取 ----
+let mics: { list: Microphone[]; error?: string } = { list: [] };
+async function loadMicrophones() {
+  try {
+    mics = await call<{ list: Microphone[]; error?: string }>("microphones");
+  } catch (e) {
+    mics = { list: [], error: message(e) };
+  }
+  if (state) renderMicrophones(state);
+}
+
+function renderMicrophones(st: State) {
+  const sel = $<HTMLSelectElement>("microphone");
+  if (document.activeElement === sel) return; // 正在选，别打断
+  const cur = st.settings.microphone ?? "";
+  const def = mics.list.find((m) => m.default);
+  const opts = [el("option", { value: "", textContent: "系统默认" + (def ? `（现在是 ${def.name}）` : "") })];
+  for (const m of mics.list) opts.push(el("option", { value: m.id, textContent: m.name }));
+  const missing = cur !== "" && !mics.list.some((m) => m.id === cur);
+  if (missing) opts.push(el("option", { value: cur, textContent: `${cur}（现在不可用）` }));
+  sel.replaceChildren(...opts);
+  sel.value = cur;
+  sel.disabled = !!st.settingsError;
+  const note = $("microphone-note");
+  note.className = "note warn";
+  if (missing && !mics.error) note.textContent = "选的麦克风现在不在（拔掉了或改了名），录音会报错：请换一个或改回系统默认。";
+  else if (mics.error) note.textContent = "列不出麦克风：" + mics.error;
+  else note.textContent = "";
 }
 
 let modelsKey = "";
@@ -316,7 +359,7 @@ function renderSettings(st: State) {
   const err = $("settings-error");
   err.textContent = st.settingsError ?? "";
   err.hidden = !st.settingsError;
-  for (const id of ["model", "language", "language-code", "output", "strip", "sentence"]) {
+  for (const id of ["model", "language", "language-code", "output", "strip", "sentence", "hotkey-mode"]) {
     ($(id) as HTMLInputElement).disabled = !!st.settingsError;
   }
 
@@ -373,6 +416,7 @@ function renderSettings(st: State) {
     out.textContent = `用 ${st.output.paste[0]} 模拟 Ctrl+V，文字粘到松开热键后拿焦点的窗口；粘不上时留在剪贴板。`;
     out.className = "note";
   }
+  renderMicrophones(st);
   $<HTMLInputElement>("strip").checked = s.stripPunctuation;
   const sentence = $<HTMLInputElement>("sentence");
   sentence.checked = s.sentenceBreak;
@@ -421,6 +465,13 @@ function setupDictate() {
   $("language").addEventListener("change", () => change("updateSettings", { language: $<HTMLSelectElement>("language").value }));
   $("language-code").addEventListener("change", () => change("updateSettings", { language: $<HTMLInputElement>("language-code").value.trim() }));
   $("output").addEventListener("change", () => change("updateSettings", { output: $<HTMLSelectElement>("output").value }));
+  $("hotkey-mode").addEventListener("change", () => change("updateSettings", { hotkeyMode: $<HTMLSelectElement>("hotkey-mode").value }));
+  const mic = $<HTMLSelectElement>("microphone");
+  mic.addEventListener("change", async () => {
+    await change("updateSettings", { microphone: mic.value });
+    mic.blur();
+    await loadMicrophones();
+  });
   $("strip").addEventListener("change", () => change("updateSettings", { stripPunctuation: $<HTMLInputElement>("strip").checked }));
   $("sentence").addEventListener("change", () => change("updateSettings", { sentenceBreak: $<HTMLInputElement>("sentence").checked }));
 }
@@ -816,8 +867,12 @@ async function main() {
     }
   });
   // 窗口重新拿到焦点时刷新：自启项、渠道配置可能在别处改过。
-  window.addEventListener("focus", refresh);
+  window.addEventListener("focus", () => {
+    void refresh();
+    void loadMicrophones();
+  });
   await refresh();
+  await loadMicrophones();
 }
 
 main();

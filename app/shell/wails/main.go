@@ -6,7 +6,8 @@
 //   - 有托盘：关窗只销毁窗口（释放 WebKit 进程的内存），进程留在托盘，托盘「打开 Vox」或再次启动时重建窗口；
 //   - 没有托盘：关窗即退出；
 //   - 带 --background（开机自启）且有托盘时启动不开窗口；
-//   - 核心推的事件原样转给界面（事件名 "vox"），语音输入状态同时改托盘图标和提示文字。
+//   - 核心推的事件原样转给界面（事件名 "vox"），语音输入状态同时改托盘图标、提示文字和托盘菜单
+//     （开始录音 / 结束并识别 / 取消，按状态启用，窗口关着也能用）。
 package main
 
 import (
@@ -123,6 +124,18 @@ func run() error {
 	}
 	menu := app.NewMenu()
 	menu.Add("打开 Vox").OnClick(func(*application.Context) { open() })
+	menu.AddSeparator()
+	record := func(action string) {
+		go func() {
+			if _, err := core.Call("record", json.RawMessage(`{"action":"`+action+`","source":"tray"}`)); err != nil {
+				fmt.Fprintln(os.Stderr, "vox-wails:", err)
+			}
+		}()
+	}
+	startItem := menu.Add(desktop.TrayStart).OnClick(func(*application.Context) { record("start") })
+	stopItem := menu.Add(desktop.TrayStop).OnClick(func(*application.Context) { record("stop") }).SetEnabled(false)
+	cancelItem := menu.Add(desktop.TrayCancel).OnClick(func(*application.Context) { record("cancel") }).SetEnabled(false)
+	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
 	tray := app.SystemTray.New()
 	tray.SetIcon(icons["idle"])
@@ -143,6 +156,10 @@ func run() error {
 		if st.State != lastState { // 电平更新很频繁，变了才动托盘
 			lastState = st.State
 			tray.SetIcon(icons[st.State])
+			m := desktop.TrayMenuFor(st)
+			startItem.SetEnabled(m.Start)
+			stopItem.SetEnabled(m.Stop)
+			cancelItem.SetEnabled(m.Cancel)
 		}
 		if st.Tooltip != lastTip {
 			lastTip = st.Tooltip

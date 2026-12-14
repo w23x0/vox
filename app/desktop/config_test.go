@@ -239,6 +239,43 @@ func TestHotkeyPortal(t *testing.T) {
 	if r := h.waitResult(before); r.Text != "你好 世界" || !r.OK {
 		t.Fatalf("热键说话：%+v", r)
 	}
+	// 桌面按住时重复发「按下」（见过松开之后）：当连发，只录一段，松开才结束。
+	before = h.core.Dictation().Last
+	fp.Press("dictate")
+	waitState(t, h, func(s DictationStatus) bool { return s.State == "recording" })
+	for range 3 {
+		time.Sleep(100 * time.Millisecond)
+		fp.Press("dictate")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if s := h.core.Dictation(); s.State != "recording" {
+		t.Fatalf("连发的按下不该结束录音：%+v", s)
+	}
+	fp.Release("dictate")
+	if r := h.waitResult(before); !r.OK || r.Text == "" {
+		t.Fatalf("连发后松开：%+v", r)
+	}
+
+	// 按一下开始、再按一下结束：松开不结束。
+	h.call("updateSettings", map[string]string{"hotkeyMode": "toggle"})
+	before = h.core.Dictation().Last
+	calls := h.up.count()
+	fp.Press("dictate")
+	waitState(t, h, func(s DictationStatus) bool {
+		return s.State == "recording" && strings.Contains(s.Tooltip, "再按一次")
+	})
+	fp.Release("dictate")
+	time.Sleep(400 * time.Millisecond)
+	if s := h.core.Dictation(); s.State != "recording" {
+		t.Fatalf("toggle 下松开不该结束：%+v", s)
+	}
+	fp.Press("dictate")
+	fp.Release("dictate")
+	if r := h.waitResult(before); !r.OK || r.Text != "你好 世界" || h.up.count() != calls+1 {
+		t.Fatalf("toggle 说话：%+v", r)
+	}
+	h.call("updateSettings", map[string]string{"hotkeyMode": "hold"})
+
 	// 窗口按钮开始的录音，松开热键不影响它。
 	h.core.StartRecording(SourceWindow)
 	fp.Release("dictate")

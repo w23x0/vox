@@ -34,7 +34,13 @@
       <div class="card">
         <label class="switch">
           <input type="checkbox" id="hotkey" disabled>
-          <span>全局热键：按住说话，松开识别</span>
+          <span>全局热键</span>
+        </label>
+        <label class="inline">用法
+          <select id="hotkey-mode">
+            <option value="hold">按住说话，松开识别</option>
+            <option value="toggle">按一下开始，再按一下结束</option>
+          </select>
         </label>
         <p id="hotkey-note" class="note"></p>
         <div class="row" id="hotkey-actions" hidden>
@@ -64,6 +70,11 @@
         <div>
           <select id="model"></select>
           <p id="model-note" class="note"></p>
+        </div>
+        <label for="microphone">麦克风</label>
+        <div>
+          <select id="microphone"></select>
+          <p id="microphone-note" class="note"></p>
         </div>
         <label for="language">语种</label>
         <div>

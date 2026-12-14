@@ -99,3 +99,4 @@ ul { list-style: none; padding: 0; margin: 0; }
 dl { display: grid; grid-template-columns: 4em 1fr; gap: 4px 12px; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; }
+.inline { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
