@@ -39,7 +39,7 @@ func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions
 	if err != nil || !plan.Addr().Equal(proof.Addr()) {
 		return nil, stream.ErrWrongStream
 	}
-	var who captiongw.Participant
+	who := captiongw.Participant{EstimateTransport: true}
 	if data.Identity.ID() == r.To {
 		if p.track != "" {
 			return nil, errors.New("接收端只需选择译文语言，不能指定发声者的 -track")

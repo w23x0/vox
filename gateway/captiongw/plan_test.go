@@ -360,3 +360,31 @@ func TestPlanStopsInFlightWhenControlLost(t *testing.T) {
 		})
 	}
 }
+
+func TestNegotiationUsesReceiptTimesOnlyAfterAuthorization(t *testing.T) {
+	f := setup(t)
+	f.planning(true, fakeTenant(t, "ok"), servicePolicy())
+	need := captiongw.Need{Language: "en", Listener: routing.Listener{GameTrack: "a", GameDelay: known(50), Model: local(30), Receive: true}}
+	need.Listener.Observed = routing.Samples{
+		Relay:     routing.Timing{First: known(20), Final: known(110)},
+		Translate: routing.Timing{First: known(20), Final: known(70)},
+	}
+	o, _ := f.translation(routing.Service)
+	supply := captiongw.Supply{Track: "a", Speaker: routing.Speaker{Model: local(200), SendCaptions: true, SendVoice: true}, RelayToken: f.issue(f.route, f.a).String(), TranslationToken: o.Token}
+	for _, want := range []string{routing.Translate, routing.Relay, routing.Game} {
+		link := f.open(f.b, f.issue(f.route, f.b))
+		p := f.agree(need, supply, want)
+		d, _ := p.a.Proposal().Decision()
+		if want != routing.Game && d.Paths[d.Index].Timing.First.Basis != routing.Measured {
+			t.Fatal(d)
+		}
+		p.close()
+		link.Close()
+		f.drained()
+		if want == routing.Translate {
+			supply.Speaker.SendVoice = false
+		} else {
+			supply.Speaker.SendCaptions = false
+		}
+	}
+}

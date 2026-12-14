@@ -76,7 +76,7 @@ func (p Proposal) Decision() (routing.Decision, error) {
 
 func (n Need) valid() bool {
 	l := n.Listener
-	return l.GameDelay.Valid() && l.Downlink.Valid() && l.Model.Elapsed.Valid() && len(n.Language) <= 35 && languageTag.MatchString(n.Language) && n.Language == strings.ToLower(n.Language) && (n.Listener.GameTrack == "" || sessionName.MatchString(n.Listener.GameTrack))
+	return l.Observed.Valid() && l.GameDelay.Valid() && l.Downlink.Valid() && l.Model.Elapsed.Valid() && len(n.Language) <= 35 && languageTag.MatchString(n.Language) && n.Language == strings.ToLower(n.Language) && (n.Listener.GameTrack == "" || sessionName.MatchString(n.Listener.GameTrack))
 }
 
 func (p Proposal) valid() bool {
@@ -90,6 +90,9 @@ type Participant struct {
 	Need   *Need
 	Offer  func(language string) (Supply, error)
 	Accept func(Proposal) bool
+	// 控制和数据走同一网络时，可用握手耗时的一半粗估到服务端的单向时间。
+	// 只填本端缺失的分段，不估算游戏和直连通道，不覆盖传入的样本。
+	EstimateTransport bool
 }
 
 // Agreement 有效期跟随协商连接。对端退出、撤权或断线会取消 Context。
@@ -154,7 +157,12 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 	}
 	wait, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
+	opened := time.Now()
 	call, err := node.Open(wait, conn, o, node.Request{Op: node.OpPlan})
+	transport := routing.Delay{}
+	if who.EstimateTransport {
+		transport = routing.Delay{Duration: time.Since(opened) / 2, Basis: routing.Estimated}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +185,12 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 		supply, err = who.Offer(need.Language)
 		if err != nil {
 			return nil, err
+		}
+		if supply.Speaker.TextUplink == (routing.Delay{}) && supply.Speaker.SendCaptions {
+			supply.Speaker.TextUplink = transport
+		}
+		if supply.Speaker.VoiceUplink == (routing.Delay{}) && supply.Speaker.SendVoice {
+			supply.Speaker.VoiceUplink = transport
 		}
 		if !sessionName.MatchString(supply.Track) {
 			return nil, node.ErrBadRequest
@@ -203,6 +217,9 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 	} else {
 		need = *who.Need
 		need.Language = strings.ToLower(need.Language)
+		if need.Listener.Receive && need.Listener.Downlink == (routing.Delay{}) {
+			need.Listener.Downlink = transport
+		}
 		if !need.valid() {
 			return nil, node.ErrBadRequest
 		}

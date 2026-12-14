@@ -15,6 +15,14 @@ type Local struct {
 	Elapsed    Timing
 }
 
+// Samples 是同一路线、同一模型和通道条件下，接收端记录的近期端到端耗时。
+// 没有可靠起点的路线应留空。调用方切换来源、模型或网络后需丢弃旧样本。
+type Samples struct{ Game, Direct, Relay, Translate Timing }
+
+func (s Samples) Valid() bool {
+	return s.Game.Valid() && s.Direct.Valid() && s.Relay.Valid() && s.Translate.Valid()
+}
+
 // Listener 描述听者这次可以取得和愿意接收的内容。
 // GameTrack 只有在能确认对应发声者同一份输入时才填相同标识。
 type Listener struct {
@@ -24,6 +32,7 @@ type Listener struct {
 	Direct    bool
 	Receive   bool  // 愿意从服务端接收译文
 	Downlink  Delay // 服务端到听者的字幕
+	Observed  Samples
 }
 
 // Speaker 区分已有译文、愿意自己翻译、允许发字幕、允许把原声交给服务端。
@@ -74,12 +83,15 @@ func Candidates(d Demand, a Speaker, b Listener, s ServiceOffer) []Path {
 	}
 	game := path(Game, b.Model.Elapsed)
 	game.Source.Track = b.GameTrack
+	game.Observed = b.Observed.Game
 	game.Voice = []Hop{hop(from, to, Voice, b.GameTrack != "", true, b.GameDelay)}
 	game.Model = local(to, b.Model)
 
 	direct := path(Direct, a.Model.Elapsed)
+	direct.Observed = b.Observed.Direct
 	direct.Text = []Hop{hop(from, to, Captions, a.Direct && b.Direct, a.SendCaptions, a.DirectDelay)}
 	relay := path(Relay, a.Model.Elapsed)
+	relay.Observed = b.Observed.Relay
 	downstream := hop(s.ID, to, Captions, s.Receivable, b.Receive, b.Downlink)
 	relay.Text = []Hop{hop(from, s.ID, Captions, s.Relay, a.SendCaptions && s.RelayAllowed, a.TextUplink), downstream}
 	if a.Existing {
@@ -89,6 +101,7 @@ func Candidates(d Demand, a Speaker, b Listener, s ServiceOffer) []Path {
 	relay.Model = local(from, a.Model)
 
 	server := path(Translate, s.Elapsed)
+	server.Observed = b.Observed.Translate
 	server.Voice = []Hop{hop(from, s.ID, Voice, s.Translate, a.SendVoice && s.TranslationAllowed, a.VoiceUplink)}
 	server.Model = &Model{At: s.ID, Name: s.Profile, Payment: s.Payment, Available: s.Translate, Authorized: s.TranslationAllowed}
 	server.Text = []Hop{downstream}
