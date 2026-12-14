@@ -56,6 +56,7 @@ interface Result {
   message: string;
   warning?: boolean;
   entryId?: string;
+  canRetry?: boolean;
 }
 interface Dictation {
   state: "idle" | "recording" | "transcribing";
@@ -296,6 +297,8 @@ function renderDictation(d: Dictation) {
   $("preview").textContent = d.preview ?? "";
 
   const last = d.last;
+  const haveAudio = !!state?.settings.keepAudio && !!state.keptAudio;
+  $<HTMLButtonElement>("retry").disabled = !haveAudio || d.state !== "idle";
   $("last").hidden = !last;
   if (last) {
     const msg = $("last-message");
@@ -304,7 +307,7 @@ function renderDictation(d: Dictation) {
     $("last-text").textContent = last.text ?? "";
     $("last-text").hidden = !last.text;
     $("last-copy").hidden = !last.entryId || !last.text;
-    $("last-retry").hidden = last.ok || !state?.keptAudio;
+    $("last-retry").hidden = !last.canRetry || !haveAudio || d.state !== "idle";
   }
 }
 
@@ -320,7 +323,6 @@ function renderKeep(st: State) {
   if (on) text += k ? ` 现在保留着 ${fmtTime(k.at)} 的一段（${secs(k.durationMs)}）。` : " 现在还没有保留的录音。";
   else if (k) text += ` 还有一段 ${fmtTime(k.at)} 的录音没删，可以点「清除」。`;
   $("keep-note").textContent = text;
-  $<HTMLButtonElement>("retry").disabled = !on || !k;
   $<HTMLButtonElement>("keep-clear").disabled = !k;
   if (dictation) renderDictation(dictation);
 }
@@ -328,7 +330,7 @@ function renderKeep(st: State) {
 async function retry() {
   try {
     renderDictation(await call<Dictation>("retry", {}));
-    toast("开始重新识别（结果只复制到剪贴板，不自动粘贴）");
+    toast(state?.settings.output === "history" ? "开始重新识别，结果只记进历史" : "开始重新识别，结果只复制到剪贴板");
   } catch (e) {
     toast(message(e), true);
   }

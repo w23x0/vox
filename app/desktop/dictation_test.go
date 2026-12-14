@@ -745,6 +745,63 @@ func TestDictationClose(t *testing.T) {
 	}
 }
 
+func TestCancelDuringDelivery(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	copyStarted := make(chan struct{})
+	h.core.output.Run = func(ctx context.Context, name string, args []string, stdin string) error {
+		if name != "wl-copy" {
+			t.Errorf("取消后不应继续尝试粘贴，调用了 %s", name)
+			return nil
+		}
+		close(copyStarted)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err := h.core.StartRecording(SourceHotkey); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(350 * time.Millisecond)
+	h.core.StopRecording()
+	select {
+	case <-copyStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("未开始复制")
+	}
+	h.core.CancelDictation()
+	waitState(t, h, func(s DictationStatus) bool { return s.Pending == 0 })
+	if s := h.core.Dictation(); s.Last == nil || s.Last.Message != "已取消" || h.history().All != 0 {
+		t.Fatalf("取消后不能再交付文字或记历史：%+v，历史 %d 条", s.Last, h.history().All)
+	}
+}
+
+func TestClearKeptWhileTranscribing(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	h.call("updateSettings", map[string]bool{"keepAudio": true})
+	block := make(chan struct{})
+	h.up.set(func(u *upstream) {
+		u.block = block
+		u.reply = func(w http.ResponseWriter) { w.WriteHeader(401) }
+	})
+	if err := h.core.StartRecording(SourceWindow); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(350 * time.Millisecond)
+	h.core.StopRecording()
+	waitState(t, h, func(s DictationStatus) bool { return s.Pending == 1 && h.up.count() == 1 })
+	retryErr := h.callErr("retry", nil)
+	h.call("clearKeptAudio", nil)
+	close(block)
+	r := h.waitResult(nil)
+	if retryErr == nil || h.up.count() != 1 {
+		t.Errorf("正在识别的录音被重复提交，调用 %d 次", h.up.count())
+	}
+	if r.OK || strings.Contains(r.Message, "录音已保留") || h.core.State().KeptAudio != nil {
+		t.Errorf("清除后不应继续提示保留录音：%+v", r)
+	}
+}
+
 // 选麦克风：列出设备、按设置录选中的那个；选的设备不在了如实报错，不悄悄改录系统默认设备。
 func TestMicrophoneChoice(t *testing.T) {
 	noPortal(t)

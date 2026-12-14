@@ -91,12 +91,13 @@ type DictationStatus struct {
 
 // DictationResult 是一段语音输入的结果。
 type DictationResult struct {
-	At      time.Time `json:"at"`
-	OK      bool      `json:"ok"`
-	Text    string    `json:"text,omitempty"`
-	Message string    `json:"message"`           // 送到了哪里，或失败的原因
-	Warning bool      `json:"warning,omitempty"` // 成功了但没完全按设置做到（比如只复制没粘贴）
-	EntryID string    `json:"entryId,omitempty"` // 记进历史的那一条
+	At       time.Time `json:"at"`
+	OK       bool      `json:"ok"`
+	Text     string    `json:"text,omitempty"`
+	Message  string    `json:"message"`            // 送到了哪里，或失败的原因
+	Warning  bool      `json:"warning,omitempty"`  // 成功了但没完全按设置做到（比如只复制没粘贴）
+	EntryID  string    `json:"entryId,omitempty"`  // 记进历史的那一条
+	CanRetry bool      `json:"canRetry,omitempty"` // 这次失败对应的录音仍是保留的那段
 }
 
 type recording struct {
@@ -173,7 +174,6 @@ type dictation struct {
 	rec       *recording
 	level     float64
 	pending   int
-	retrying  bool // 有一段重新识别在排队或进行中
 	last      *DictationResult
 	gen       uint64             // Cancel 加一：排队中旧一代的段直接丢掉
 	cancelJob context.CancelFunc // 正在识别的那段
@@ -291,14 +291,19 @@ func (c *Core) StartRecording(source string) error {
 	d := &c.dict
 	d.mu.Lock()
 	if d.rec != nil {
+		rec := d.rec
 		d.mu.Unlock()
 		if source == SourceHotkey {
-			c.StopRecording()
+			c.stopRecording(rec)
 		}
 		return nil
 	}
+	gen := d.gen
 	d.mu.Unlock()
 
+	// 保存上一段时，kept.save 会在文件锁内检查 dict 的取消状态。
+	// 在拿 dict.mu 之前读取，避免连续说话时两把锁互相等待。
+	keepGen := c.kept.generation()
 	st, err := c.settings.get()
 	if err != nil {
 		c.fail(err)
@@ -311,12 +316,12 @@ func (c *Core) StartRecording(source string) error {
 	}
 	r := &recording{source: source, hold: source == SourceHotkey && st.HotkeyMode == HotkeyHold, start: time.Now(), model: m, set: st, done: make(chan struct{})}
 	d.mu.Lock()
-	if d.rec != nil || c.closing.Load() { // 并发的另一次按下抢先了，或者正在退出
+	if d.rec != nil || d.gen != gen || c.closing.Load() {
 		d.mu.Unlock()
 		return nil
 	}
 	r.gen = d.gen
-	r.keepGen = c.kept.generation()
+	r.keepGen = keepGen
 	d.nextID++
 	r.id = d.nextID
 	d.rec = r // 先占住，录音设备打开期间的「松开」也能找到这段
@@ -490,7 +495,7 @@ func (c *Core) stopRecording(want *recording) {
 	j := &job{recID: r.id, live: r.live, liveErr: r.liveErr, gen: r.gen, source: r.source, model: r.model, set: r.set, pcm: pcm, duration: dur, released: time.Now()}
 	if r.set.KeepAudio {
 		// 写之前再查：开关还开着、这段没被取消、也没在退出（见 keep.go）。
-		_, err := c.kept.save(r.keepGen, wavFile(pcm, r.model.rate), func() bool {
+		saved, err := c.kept.save(r.keepGen, r.id, wavFile(pcm, r.model.rate), func() bool {
 			st, err := c.settings.get()
 			d.mu.Lock()
 			defer d.mu.Unlock()
@@ -499,41 +504,47 @@ func (c *Core) stopRecording(want *recording) {
 		if err != nil {
 			j.keepErr = err.Error()
 		}
+		if saved {
+			defer c.emit("changed", nil) // 窗口一直开着时也要刷新保留的录音和重试按钮
+		}
 	}
-	if !c.enqueue(j) {
+	if err := c.enqueue(j); err != nil {
 		c.dropLive(j.live)
+		if !errors.Is(err, context.Canceled) {
+			c.fail(err)
+		}
 		return
 	}
 	c.dictationChanged()
 }
 
-// enqueue 把一段交给后台识别。被取消、正在退出、队列满了时返回 false（满了会报出来）。
-func (c *Core) enqueue(j *job) bool {
+// enqueue 把一段交给后台识别。检查和入队在同一把锁下，两个重试请求不能同时通过。
+func (c *Core) enqueue(j *job) error {
 	d := &c.dict
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if c.closing.Load() || j.gen != d.gen {
-		d.mu.Unlock()
-		return false
+		return context.Canceled
+	}
+	if j.retry && (d.rec != nil || d.pending != 0) {
+		return errors.New("录音或识别还没完成，请稍后再重新识别")
 	}
 	if d.pending >= maxQueued {
-		d.mu.Unlock()
-		c.fail(errors.New("前面还有好几段在识别，这段没有排上，请稍后再说"))
-		return false
+		return errors.New("前面还有好几段在识别，这段没有排上，请稍后再说")
 	}
 	d.pending++
-	if j.retry {
-		d.retrying = true
-	}
 	// 和 Close 在同一把锁下发送，队列容量为 maxQueued。
 	d.jobs <- j
-	d.mu.Unlock()
-	return true
+	return nil
 }
 
 // Retry 用保留的录音、按现在的设置（模型、语种、输出）重新识别一次，结果照常记进历史。
 // 重新识别的结果不自动粘贴（那时焦点在哪个窗口说不准，免得粘错地方），只复制到剪贴板；
 // 同一时刻只排一段重新识别，免得连点几下重复输出。
 func (c *Core) Retry(source string) error {
+	c.dict.mu.Lock()
+	gen := c.dict.gen
+	c.dict.mu.Unlock()
 	st, err := c.settings.get()
 	if err != nil {
 		return err
@@ -553,16 +564,9 @@ func (c *Core) Retry(source string) error {
 	if err != nil {
 		return fmt.Errorf("保留的录音不能交给 %s：%v", m.label, err)
 	}
-	d := &c.dict
-	d.mu.Lock()
-	busy, gen := d.retrying, d.gen
-	d.mu.Unlock()
-	if busy {
-		return errors.New("上一次重新识别还没完成")
-	}
 	dur := time.Duration(len(pcm)/2) * time.Second / time.Duration(m.rate)
-	if !c.enqueue(&job{gen: gen, retry: true, source: source, model: m, set: st, pcm: pcm, duration: dur, released: time.Now()}) {
-		return errors.New("没能开始重新识别（正在退出，或者前面排队的太多）")
+	if err := c.enqueue(&job{gen: gen, retry: true, source: source, model: m, set: st, pcm: pcm, duration: dur, released: time.Now()}); err != nil {
+		return err
 	}
 	c.dictationChanged()
 	return nil
@@ -591,12 +595,12 @@ func (c *Core) CancelDictation() {
 	d := &c.dict
 	d.mu.Lock()
 	d.gen++
+	r, pending := d.rec, d.pending
 	cancel := d.cancelJob
 	lives := d.lives
 	d.lives = nil
 	d.preview, d.previewID = "", 0
 	d.mu.Unlock()
-	r, _ := c.detach(nil)
 	if cancel != nil {
 		cancel()
 	}
@@ -605,7 +609,10 @@ func (c *Core) CancelDictation() {
 		l.Cancel()
 		stop()
 	}
-	if r != nil || cancel != nil {
+	if r != nil {
+		c.detach(r)
+	}
+	if r != nil || pending > 0 {
 		c.finish(DictationResult{OK: true, Message: "已取消"})
 	}
 }
@@ -617,9 +624,6 @@ func (c *Core) worker() {
 		c.process(j)
 		c.dict.mu.Lock()
 		c.dict.pending--
-		if j.retry {
-			c.dict.retrying = false
-		}
 		c.dict.mu.Unlock()
 		c.dictationChanged()
 	}
@@ -637,6 +641,11 @@ func (c *Core) process(j *job) {
 	}
 	d.cancelJob = cancel
 	d.mu.Unlock()
+	cancelled := func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return j.gen != d.gen || c.closing.Load()
+	}
 	defer func() {
 		d.mu.Lock()
 		d.cancelJob = nil
@@ -654,16 +663,16 @@ func (c *Core) process(j *job) {
 	}
 	if j.live != nil {
 		res, err = j.live.Wait(ctx)
-		d.mu.Lock()
-		cancelled := j.gen != d.gen
-		d.mu.Unlock()
-		if err != nil && !cancelled && ctx.Err() == nil && canFallBack(err) {
+		if err != nil && !cancelled() && ctx.Err() == nil && canFallBack(err) {
 			// 用整段录音再识别一次（已经实时送过的那部分音频服务商可能也计了费）。
 			liveNote = "（实时识别中断：" + explainTranscribeError(err) + "，已改用整段识别）"
 			res, err = c.transcribeWhole(ctx, j)
 		}
 	} else {
 		res, err = c.transcribeWhole(ctx, j)
+	}
+	if cancelled() {
+		return
 	}
 	entry := HistoryEntry{Time: j.released.Add(-j.duration), DurationMs: j.duration.Milliseconds(), LatencyMs: time.Since(j.released).Milliseconds(),
 		Model: j.model.label, Retry: j.retry, Realtime: j.live != nil}
@@ -683,12 +692,13 @@ func (c *Core) process(j *job) {
 		if herr != nil {
 			msg += "（" + herr.Error() + "）"
 		}
+		canRetry := j.set.KeepAudio && c.kept.matches(j.recID)
 		if j.keepErr != "" {
 			msg += "（没能保留这段录音：" + j.keepErr + "）"
-		} else if j.set.KeepAudio && !j.retry {
+		} else if canRetry {
 			msg += "。录音已保留，可以换个设置后「重新识别上一段」"
 		}
-		c.finish(DictationResult{Message: msg, EntryID: e.ID})
+		c.finish(DictationResult{Message: msg, EntryID: e.ID, CanRetry: canRetry})
 		c.emit("history", nil)
 		return
 	}
@@ -711,6 +721,9 @@ func (c *Core) process(j *job) {
 	}
 	note += liveNote
 	del, derr := c.output.Deliver(ctx, text, mode)
+	if cancelled() {
+		return // 取消可能发生在写剪贴板或等候粘贴时，不能又报成功、把文字记进历史
+	}
 	r := DictationResult{OK: true, Text: text, Message: del.Summary + note, Warning: del.Warning}
 	if derr != nil {
 		r.Warning, r.Message = true, "识别出来了，但没能送出："+derr.Error()+"。文字在历史里，可以从那里复制"

@@ -381,6 +381,10 @@ async function dictation(kind) {
 
     // 识别服务不认密钥：如实记失败。打开了「保留录音」：这段录音存在私有目录里（0700 / 0600），内容就是送去识别的那段。
     setSettings({ keepAudio: true });
+    // 让窗口在保留第一段录音之前就开着，验证保留成功后界面立即提供重试按钮。
+    trayClick("打开 Vox");
+    await waitFor(() => windows().some((w) => w.focused), "打开语音输入页");
+    await delay(900);
     fs.writeFileSync(ASR_MODE, "deny");
     const a2 = asrLog.length;
     await say(800);
@@ -391,9 +395,24 @@ async function dictation(kind) {
     check(fs.existsSync(kept) && (fs.statSync(kept).mode & 0o777) === 0o600 && (fs.statSync(KEPT_DIR()).mode & 0o777) === 0o700,
       "保留的录音应当在私有目录、权限 600");
     check(fs.statSync(kept).size === 44 + asrLog[a2].bytes, "保留的就是送去识别的那段");
-    setSettings({ keepAudio: false });
-    fs.rmSync(kept);
     fs.writeFileSync(ASR_MODE, "ok");
+    // 页签 → 热键 → 用法 → 更改按键 → 开始录音 → 失败结果的「换好设置后重新识别」
+    keys("Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Return");
+    await waitFor(() => history().length === 3, "失败后用界面重新识别上一段", 5000);
+    const retry = history()[2];
+    check(retry.retry && retry.text === "沙盒里的一句话" && /已复制/.test(retry.delivery) && !/已粘贴/.test(retry.delivery)
+      && asrLog.length === a2 + 2 && asrLog[a2 + 1].bytes === asrLog[a2].bytes, "界面重试应只复制一次：" + JSON.stringify(retry));
+    closeWindow();
+    await waitFor(() => windows().length === 0, "重试后关窗");
+    await delay(500);
+    trayClick("打开 Vox");
+    await waitFor(() => windows().some((w) => w.focused), "再次打开语音输入页");
+    await delay(900);
+    // 从新窗口反向依次到「清除保留的录音」「重新识别」「保留最近一段录音」，取消勾选。
+    execFileSync("wtype", ["-M", "shift", "-k", "Tab", "-k", "Tab", "-k", "Tab", "-m", "shift", "-s", "100", "-k", "space"]);
+    await waitFor(() => !settings().keepAudio && !fs.existsSync(kept), "界面关闭保留录音并删除文件", 4000);
+    closeWindow();
+    await waitFor(() => windows().length === 0, "关闭保留后关窗");
 
     // 托盘菜单（窗口关着）：开始 / 结束 / 取消按状态灰掉。
     check(trayEnabled("开始录音") && !trayEnabled("结束并识别") && !trayEnabled("取消录音和识别"), "空闲时托盘只能开始录音");

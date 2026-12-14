@@ -20,9 +20,10 @@ import (
 // 这段录音之后没有清除过、这段没有被取消」，所以关掉或清除之后，之前已经开始的录音不会再把文件写回来。
 // 录音中途取消的段不保留；识别中取消的段在取消前已经保留了，留着它（可以用它重新识别）。
 type keptAudio struct {
-	dir string
-	mu  sync.Mutex
-	gen uint64 // 每次清除加一：清除之前开始的录音不再写进来
+	dir   string
+	mu    sync.Mutex
+	gen   uint64 // 每次清除加一：清除之前开始的录音不再写进来
+	recID uint64 // 当前录音在本次运行中的编号。只有这一段失败时才能提示「重新识别」
 }
 
 const keptFile = "last-recording.wav"
@@ -42,7 +43,7 @@ func (k *keptAudio) generation() uint64 {
 }
 
 // save 在 ok() 为真、而且 gen 之后没有清除过时写入 wav。返回是否写了。
-func (k *keptAudio) save(gen uint64, wav []byte, ok func() bool) (bool, error) {
+func (k *keptAudio) save(gen, recID uint64, wav []byte, ok func() bool) (bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if gen != k.gen || !ok() {
@@ -59,7 +60,17 @@ func (k *keptAudio) save(gen uint64, wav []byte, ok func() bool) (bool, error) {
 			return false, fmt.Errorf("保留录音的目录 %s 别人也能读，改不了权限：%w", k.dir, err)
 		}
 	}
-	return true, writeFileAtomic(k.path(), wav)
+	if err := writeFileAtomic(k.path(), wav); err != nil {
+		return false, err
+	}
+	k.recID = recID
+	return true, nil
+}
+
+func (k *keptAudio) matches(recID uint64) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return recID != 0 && k.recID == recID
 }
 
 // clear 删掉保留的录音；之前开始、还没写的录音也不会再写进来。
@@ -67,6 +78,7 @@ func (k *keptAudio) clear() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.gen++
+	k.recID = 0
 	err := os.Remove(k.path())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
