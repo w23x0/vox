@@ -1,0 +1,53 @@
+nav {overflow-x:auto; scrollbar-width:thin}
+nav button {white-space:nowrap; flex:none}
+@media(max-width:460px) {nav {padding:0 6px} nav button {padding-inline:7px}}
+.outbound {margin-left:8px; font-size:12px; color:var(--accent); border-color:color-mix(in srgb,var(--accent) 45%,transparent); border-radius:20px; padding:3px 11px}
+.outbound.paused {color:var(--warn); border-color:currentColor}
+.plug-stack {display:grid; gap:10px; grid-template-columns:minmax(0,1fr)}
+.group-heading {letter-spacing:.02em; padding:4px 0 0; margin:0}
+.plug-title {font-size:16px}
+.plug-card, .send-bar {background:var(--card);border:1px solid var(--line); border-radius:12px; padding:13px 15px}
+.send-bar {display:flex; align-items:center;gap:10px; background:color-mix(in srgb, var(--accent) 7%,var(--card)); border-color:color-mix(in srgb,var(--accent) 19%,var(--card))}
+.send-bar.paused {background:color-mix(in srgb,var(--warn) 8%,var(--card)); border-color:color-mix(in srgb,var(--warn) 26%,var(--card));color:var(--warn)}
+.send-bar strong::before {content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin:0 8px 2px 0}
+.paused strong::before {background:var(--warn)}
+.plug-card .note,.send-bar .note {font-size:12px;line-height:1.65}
+.plug-card > .note {margin-top:5px}
+.plug-icon {display:grid; place-items:center; height:36px;width:36px;border-radius:10px;flex:none; margin-right:3px;color:var(--accent);background:color-mix(in srgb,currentColor 11%,var(--card))}
+.plug-icon.network {color:var(--ok)}
+.plug-icon.chat {color:var(--warn)}
+.plug-icon svg {width:21px;height:21px;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round;fill:none}
+.plug-open {border:0;display:flex;gap:8px;align-items:center;flex:1;min-width:0;text-align:left;padding:0}
+.plug-open:hover strong {color:var(--accent)}
+.plug-route {display:flex;gap:8px;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12px}
+.scope {font-weight:500;font-size:12px;padding:2px 8px;border-radius:6px;background:color-mix(in srgb,currentColor 9%,var(--card));flex:none}
+.scope.public {color:var(--error)}
+.scope.private {color:var(--accent)}
+.scope.local {color:var(--ok)}
+.flat {background:transparent;border:0;padding:4px 2px}
+.flat:not(.danger) {color:var(--accent)}
+.flat:hover {text-decoration:underline}
+.plug-form {display:grid;gap:12px;margin-top:12px}
+.plug-form label {display:grid;gap:4px;font-size:13px}
+.plug-form input {font-size:14px}
+.plug-card summary {cursor:pointer;font-weight:500}
+.plug-page {border-top:3px solid var(--accent)}
+.page-actions,.tag-list,.bind-row{margin-top:10px}
+.page-actions form {flex:1 1 100%}
+.plug-rows {max-height:290px;overflow:auto}
+.plug-line {display:grid;grid-template-columns:minmax(54px,22%) 1fr;gap:10px;padding-top:10px;margin-top:10px;border-top:1px solid var(--line);white-space:pre-wrap;user-select:text}
+.plugin-empty {padding:18px;border-radius:10px;color:var(--muted);border:1px dashed var(--line);font-size:13px;text-align:center}
+.tag-list {display:flex;gap:6px;flex-wrap:wrap}
+.caption-sample {padding:16px 20px;background:#202739;border-radius:12px;color:#f6f8ff;line-height:1.65;font-size:16px;max-height:220px;overflow:auto;white-space:pre-wrap}
+.caption-sample .preview {color:#a6caff}
+.listen-form {display:grid;gap:12px}
+.listen-form > label {display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;gap:10px;font-size:13px}
+.listen-form .switch {font-size:13px;margin-right:10px}
+
+@media (min-width:860px) {
+  header, nav, main {max-width:850px; margin-inline:auto}
+  .plug-card {padding:16px 18px}
+}
+
+.outbound.danger {color:var(--error);border-color:currentColor}
+header {flex-wrap:wrap}

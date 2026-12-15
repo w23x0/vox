@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <title>Vox 字幕</title>
+  <link rel="stylesheet" href="overlay.css">
+  <script type="module" src="overlay.js"></script>
+</head>
+<body>
+  <header>
+    <span class="live"></span>
+    <span id="stream">Vox 字幕</span>
+    <button id="dismiss" title="关闭悬浮窗，继续接收字幕" aria-label="关闭悬浮窗">×</button>
+  </header>
+  <main id="lines" aria-live="polite"></main>
+</body>
+</html>

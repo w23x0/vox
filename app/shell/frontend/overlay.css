@@ -1,0 +1,15 @@
+:root {color-scheme:dark;font:14px/1.5 system-ui,"Noto Sans CJK SC",sans-serif}
+* {box-sizing:border-box}
+body {margin:0;color:#f6f8ff;background:#151b29;display:flex;flex-direction:column;height:100vh;overflow:hidden;border:1px solid #3c475d}
+header {display:flex;align-items:center;gap:8px;padding:4px 6px 0 15px;font-size:12px;color:#a8b5cf;user-select:none;--wails-draggable:drag;app-region:drag;-webkit-app-region:drag;cursor:move}
+.live {height:6px;width:6px;border-radius:50%;background:#79e1c0;box-shadow:0 0 10px #79e1c05e;flex:none}
+#stream {flex:1;min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+button {font:22px/1 system-ui;color:#a8b5cf;background:transparent;border:none;border-radius:6px;height:27px;width:30px;padding:0 0 3px;cursor:pointer;--wails-draggable:no-drag;app-region:no-drag;-webkit-app-region:no-drag}
+button:hover,button:focus-visible {background:#ffffff16;color:#fff}
+main {display:flex;flex-direction:column;justify-content:flex-end;gap:5px;padding:0 20px 14px;min-height:0;flex:1;overflow:hidden}
+p {font-size:clamp(17px,3.6vw,27px);line-height:1.45;text-wrap:pretty;overflow-wrap:anywhere;margin:0;white-space:pre-wrap}
+p.older {font-size:clamp(14px,2.8vw,20px);color:#bac6df;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:none}
+p.wait {font-size:16px;color:#bac6df;margin:auto}
+p.preview {color:#bedbff}
+p.preview::after {content:"";display:inline-block;width:2px;height:.9em;background:currentColor;margin-left:4px;vertical-align:-1px}
+.speaker {font-size:.74em;font-weight:600;color:#79e1c0;margin-right:9px}

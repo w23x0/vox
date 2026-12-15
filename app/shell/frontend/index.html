@@ -7,12 +7,15 @@
   <title>Vox</title>
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="workspace.css">
   <script type="module" src="main.js"></script>
 </head>
 <body>
   <header>
     <img src="icon.png" alt="" width="24" height="24">
     <h1>Vox</h1>
+    <button id="mic-active" class="outbound danger" hidden>关闭协作麦克风</button>
+    <button id="outbound" class="outbound" hidden></button>
     <div id="status" class="status" role="status" aria-live="polite">
       <span class="dot"></span><span id="status-text">正在连接…</span>
       <span id="meter" class="meter" hidden><span id="meter-bar"></span></span>
@@ -23,6 +26,8 @@
     <button role="tab" id="tab-dictate" aria-controls="panel-dictate" aria-selected="true">语音输入</button>
     <button role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1">历史</button>
     <button role="tab" id="tab-models" aria-controls="panel-models" aria-selected="false" tabindex="-1">模型</button>
+    <button role="tab" id="tab-listen" aria-controls="panel-listen" aria-selected="false" tabindex="-1">字幕</button>
+    <button role="tab" id="tab-plugins" aria-controls="panel-plugins" aria-selected="false" tabindex="-1">插件</button>
     <button role="tab" id="tab-app" aria-controls="panel-app" aria-selected="false" tabindex="-1">常驻</button>
   </nav>
 
@@ -200,6 +205,15 @@
       </form>
     </section>
 
+    <section id="panel-listen" role="tabpanel" aria-labelledby="tab-listen" hidden>
+      <div id="listening"></div>
+      <div id="mic-source"></div>
+      <div id="local-subs"></div>
+    </section>
+    <section id="panel-plugins" role="tabpanel" aria-labelledby="tab-plugins" hidden>
+      <div id="plugin-overview"></div>
+      <div id="plugin-detail" hidden></div>
+    </section>
     <section id="panel-app" role="tabpanel" aria-labelledby="tab-app" hidden>
       <div class="card">
         <label class="switch">

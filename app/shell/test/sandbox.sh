@@ -9,10 +9,10 @@
 # 仓库只读挂到 /lab，测试不会改到仓库，也碰不到用户真实的配置、自启项和桌面会话。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for t in wtype wl-copy wl-paste zenity pipewire wireplumber pipewire-pulse pactl paplay; do
+for t in python3 wtype wl-copy wl-paste zenity pipewire wireplumber pipewire-pulse pactl paplay; do
   [ -x "/usr/bin/$t" ] || { echo "隔离测试需要 /usr/bin/$t" >&2; exit 1; }
 done
-for f in bin/vox-wails bin/voxdesktop bin/sni bin/fake frontend/dist/index.html node_modules/electron/dist/electron; do
+for f in bin/plugins/notebook/notebook.py bin/vox-wails bin/voxdesktop bin/sni bin/fake frontend/dist/index.html node_modules/electron/dist/electron; do
   [ -e "$f" ] || { echo "缺少 $f，先运行 make" >&2; exit 1; }
 done
 exec env -i PATH=/usr/bin:/bin HOME=/tmp/home USER=vox LANG=C.UTF-8 \

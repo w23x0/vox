@@ -35,6 +35,9 @@ type Bridge struct {
 }
 
 func (b *Bridge) Call(method string, params json.RawMessage) (any, error) {
+	if method == "choosePlugin" {
+		return application.Get().Dialog.OpenFile().CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
+	}
 	if method == "quit" {
 		go b.quit()
 		return nil, nil
@@ -143,6 +146,19 @@ func run() error {
 		}()
 	}).SetEnabled(false)
 	menu.AddSeparator()
+	operation := func(method, params string) func(*application.Context) {
+		return func(*application.Context) {
+			go func() {
+				if _, err := core.Call(method, json.RawMessage(params)); err != nil {
+					fmt.Fprintln(os.Stderr, "vox-wails:", err)
+				}
+			}()
+		}
+	}
+	menu.Add("暂停对外发送").OnClick(operation("pauseSending", `{"paused":true}`))
+	stopMic := menu.Add("关闭协作麦克风").OnClick(operation("collaborationMic", `{"enabled":false}`)).SetEnabled(false)
+	stopLive := menu.Add("停止实时翻译").OnClick(operation("stopListening", "{}")).SetEnabled(false)
+	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
 	tray := app.SystemTray.New()
 	tray.SetIcon(icons["idle"])
@@ -171,7 +187,53 @@ func run() error {
 			tray.SetTooltip(st.Tooltip)
 		}
 	}
+	// 悬浮窗独立于主窗口。换来源复用窗口，关窗不触碰任何输入或处理。
+	var overlayMu sync.Mutex
+	var overlay *application.WebviewWindow
+	var current uint64
+	setOverlay := func(state desktop.OverlayState) {
+		overlayMu.Lock()
+		current = state.Stream
+		if current == 0 {
+			old := overlay
+			overlay = nil
+			overlayMu.Unlock()
+			if old != nil {
+				old.Close()
+			}
+			return
+		}
+		if overlay != nil {
+			overlayMu.Unlock()
+			return
+		}
+		w := app.Window.NewWithOptions(application.WebviewWindowOptions{
+			Title: "Vox 字幕", Width: 600, Height: 156, DisableResize: true,
+			AlwaysOnTop: true, Frameless: true, URL: "/overlay.html",
+		})
+		overlay = w
+		overlayMu.Unlock()
+		w.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+			overlayMu.Lock()
+			if overlay == w {
+				overlay = nil
+				core.DismissOverlay(current)
+			}
+			overlayMu.Unlock()
+		})
+	}
 	core.OnEvent(func(name string, data any) {
+		if state, ok := data.(desktop.Workspace); ok {
+			setOverlay(state.Overlay)
+			trayMu.Lock()
+			stopMic.SetEnabled(state.MicrophoneOn())
+			trayMu.Unlock()
+		}
+		if state, ok := data.(desktop.Listening); ok {
+			trayMu.Lock()
+			stopLive.SetEnabled(state.Active)
+			trayMu.Unlock()
+		}
 		app.Event.Emit("vox", map[string]any{"name": name, "data": data})
 		if st, ok := data.(desktop.DictationStatus); ok {
 			setTray(st)

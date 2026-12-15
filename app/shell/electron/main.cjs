@@ -7,7 +7,7 @@
 // 窗口策略照核心给的做：有托盘时关窗销毁窗口（渲染进程随之退出、释放内存），进程留在托盘；
 // 没有托盘时关窗即退出；--background（开机自启）且有托盘时启动不开窗口。
 // 单实例锁在子进程里，和 Wails 外壳共用：已有 Vox 常驻时子进程叫它开窗口并报 running，本进程随即退出。
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, nativeTheme } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, nativeTheme } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const os = require("node:os");
@@ -88,6 +88,19 @@ readline.createInterface({ input: host.stdout }).on("line", (line) => {
       break;
     case "core":
       if (msg.name === "dictation") updateTray(msg.data);
+      if (msg.name === "listening" && listening !== msg.data.active) {
+        listening = msg.data.active;
+        if (tray) tray.setContextMenu(trayMenu());
+      }
+      if (msg.name === "workspace") {
+        const mic = msg.data.streams.some(/** @param {{provider?:string,kind:string}} s */(s)=>!s.provider && s.kind==="voice");
+        if (mic !== microphone) {
+          microphone = mic;
+          if (tray) tray.setContextMenu(trayMenu());
+        }
+        setOverlay(msg.data.overlay.stream);
+        if (overlay && !overlay.isDestroyed()) overlay.webContents.send("vox:event", {name:msg.name,data:msg.data});
+      }
       if (win && !win.isDestroyed()) win.webContents.send("vox:event", { name: msg.name, data: msg.data });
       break;
   }
@@ -103,6 +116,37 @@ function call(method, params) {
 }
 
 // ---- 窗口和托盘 ----
+/** @type {BrowserWindow | null} */
+let overlay = null;
+let overlayStream = 0;
+let microphone = false;
+let listening = false;
+/** @param {number} stream */
+function setOverlay(stream) {
+  overlayStream = stream;
+  if (!stream || quitting) {
+    const old = overlay;
+    overlay = null;
+    if (old && !old.isDestroyed()) old.close();
+    return;
+  }
+  if (overlay) return;
+  const w = new BrowserWindow({
+    title: "Vox 字幕", width: 600, height: 156, resizable: false,
+    backgroundColor: "#151b29", alwaysOnTop: true, frame: false, skipTaskbar: true,
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true },
+  });
+  overlay = w;
+  w.setMenu(null);
+  w.on("closed", () => {
+    if (overlay === w) {
+      overlay = null;
+      if (!quitting) call("dismissOverlay", {stream:overlayStream}).catch(()=>{});
+    }
+  });
+  void w.loadFile(path.join(frontend, "overlay.html"));
+}
+
 function open() {
   if (win) {
     if (win.isMinimized()) win.restore();
@@ -128,6 +172,7 @@ function open() {
     if (win === w) {
       win = null;
       call("windowOpen", { open: false }).catch(() => {});
+      if (!quitting && !trayAvailable && overlay) quit();
     }
   });
   call("windowOpen", { open: true }).catch(() => {});
@@ -141,6 +186,10 @@ function quit() {
 }
 
 ipcMain.handle("vox:call", (_event, method, params) => {
+  if (method === "choosePlugin") {
+    return dialog.showOpenDialog({ title: "选择含有 plugin.json 的文件夹", properties: ["openDirectory"] })
+      .then((result) => result.filePaths[0] ?? "");
+  }
   if (method === "quit") {
     setImmediate(quit);
     return null;
@@ -198,6 +247,10 @@ function trayMenu() {
       click: () => call("retry", { source: "tray" }).catch((e) => console.error("托盘重新识别：", e.message)),
     },
     { type: "separator" },
+    { label: "暂停对外发送", click: () => call("pauseSending", {paused:true}).catch(()=>{}) },
+    { label: "关闭协作麦克风", enabled:microphone, click: () => call("collaborationMic", {enabled:false}).catch(()=>{}) },
+    { label: "停止实时翻译", enabled:listening, click: () => call("stopListening", {}).catch(()=>{}) },
+    { type:"separator" },
     { label: "退出", click: quit },
   ]);
 }

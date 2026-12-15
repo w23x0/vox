@@ -365,6 +365,7 @@ async function dictation(kind) {
     await waitFor(() => history().length === 1, "识别结果记进历史", 15000);
     let e = history()[0];
     check(e.text === "沙盒里的一句话" && e.delivery === "已粘贴（wtype）" && !e.error && e.durationMs >= 1200, "历史：" + JSON.stringify(e));
+    await waitFor(() => asrLog.length > n0, "收到识别服务的请求记录");
     const req = asrLog[n0];
     check(asrLog.length === n0 + 1 && req.auth && req.rate === 16000 && req.peak > 3000 && req.bytes >= 16000 * 2 * 1.2 && req.model === "qwen-audio-3.1-asr-flash",
       "识别服务收到的录音：" + JSON.stringify(req));
@@ -395,6 +396,8 @@ async function dictation(kind) {
     check(fs.existsSync(kept) && (fs.statSync(kept).mode & 0o777) === 0o600 && (fs.statSync(KEPT_DIR()).mode & 0o777) === 0o700,
       "保留的录音应当在私有目录、权限 600");
     // 保留的是原始录音；送去识别的是整理过（调音量、裁首尾静音）的，裁掉的只会是首尾的静音。
+    // 历史由独立进程写入，在 Node 读到模拟服务的 stdout 前就可能出现。
+    await waitFor(() => asrLog.length > a2, "收到失败请求的音频记录");
     check(fs.statSync(kept).size >= 44 + asrLog[a2].bytes && fs.statSync(kept).size <= 44 + asrLog[a2].bytes + 16000 * 2 * 0.5, "保留的就是送去识别的那段");
     fs.writeFileSync(ASR_MODE, "ok");
     // 页签 → 热键 → 用法 → 更改按键 → 开始录音 → 失败结果的「换好设置后重新识别」
@@ -573,6 +576,43 @@ async function dictation(kind) {
   }
 }
 
+// 通过可见控件安装、启用实际插件，连续输入两句，并关闭和重新打开独立字幕窗。
+async function plugins(kind) {
+  const file = `${CONFIG}/app-plugins.json`;
+  const settings = () => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).plugins["vox.notebook"];
+  const overlay = () => [...windows("Vox 字幕"),...windows("vox")].find(w => w.rect.height < 300);
+  const before = registered;
+  const a = launch(kind);
+  try {
+    await waitFor(() => windows().length === 1 && registered > before, "启动插件页面");
+    await delay(1000);
+    keys("Tab","End","Left","Tab","Tab","Tab","Tab","Return");
+    await waitFor(() => settings() && !settings().enabled, "安装后未自动运行");
+    keys("Tab","Return");
+    await waitFor(() => settings()?.enabled && procs().some(p => p.cmdline.includes("/vox.notebook/notebook.py")), "启用独立插件");
+    await delay(550);
+    execFileSync("wtype", ["First line", "-k","Return","-s","250","Second line","-k","Return"]);
+    keys("Tab","Tab","Tab","Return");
+    await waitFor(overlay,"字幕小窗");
+    await delay(600);
+    keys("Escape");
+    await waitFor(() => !overlay(),"关闭小窗");
+    keys("Return");
+    await waitFor(overlay,"再次打开小窗");
+    trayClick("退出");
+    check((await a.exit("退出插件页")) === 0, "退出码 0");
+    await noLeftovers("关闭插件页");
+    await waitFor(() => !procs().some(p=>p.state!=="Z" && p.cmdline.includes("/vox.notebook/notebook.py")),"独立进程随宿主退出");
+    log(`  ok  ${kind} 插件：安装、启用字幕便笺、连续发言、关闭和重开悬浮窗、退出清理`);
+  } catch(e) {
+    a.p.kill("SIGKILL");
+    throw Object.assign(e,{out:a.out});
+  } finally {
+    fs.rmSync(file,{force:true});
+    fs.rmSync(`${CONFIG}/plugins`,{force:true,recursive:true});
+  }
+}
+
 async function step(name, fn) {
   try {
     await fn();
@@ -636,13 +676,17 @@ async function main() {
   await startAudio();
   await startFakes();
   for (const k of kinds) {
-    const keyboard = spawn("wtype", ["-s", "120000"]);
-    try {
-      await waitFor(hasKeyboard, "虚拟键盘就绪");
-      await step(`${k} 语音输入`, () => dictation(k));
-    } finally {
-      keyboard.kill();
-      await waitFor(() => !hasKeyboard(), "虚拟键盘移除");
+    // 插件页会用 wtype 输入文字，留下的虚拟键盘状态可使下一次启动的
+    // Electron 在创建窗口前崩溃。与上面的外壳用例一样，每组使用独立键盘。
+    for (const [name, run] of [["插件",plugins], ["语音输入",dictation]]) {
+      const keyboard = spawn("wtype", ["-s", "120000"]);
+      try {
+        await waitFor(hasKeyboard, "虚拟键盘就绪");
+        await step(`${k} ${name}`, () => run(k));
+      } finally {
+        keyboard.kill();
+        await waitFor(() => !hasKeyboard(), "虚拟键盘移除");
+      }
     }
   }
   watcher2.kill();

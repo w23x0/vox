@@ -4,15 +4,8 @@
 //   - Electron：preload 挂上 window.voxElectron，经 IPC 转给 Go 子进程 voxdesktop；
 //   - Wails：调进程内绑定的 Go 方法 main.Bridge.Call，事件名 "vox"（运行时脚本由 Wails 在 /wails/runtime.js 提供）。
 
-interface CoreEvent {
-  name: "dictation" | "changed" | "history";
-  data: unknown;
-}
-
-interface Bridge {
-  call(method: string, params?: unknown): Promise<unknown>;
-  onEvent(cb: (ev: CoreEvent) => void): void;
-}
+import { connect, type Bridge } from "./bridge.js";
+import { WorkspaceUI } from "./workspace.js";
 
 interface Model {
   id: string;
@@ -161,17 +154,6 @@ const langNames: Record<string, string> = {
   it: "意大利语", pt: "葡萄牙语", ar: "阿拉伯语",
 };
 
-async function connect(): Promise<Bridge> {
-  const electron = (window as unknown as { voxElectron?: Bridge }).voxElectron;
-  if (electron) return electron;
-  const url = "/wails/runtime.js"; // 写成变量，TypeScript 不去解析这个运行时才有的模块
-  const rt = await import(url);
-  return {
-    call: (method, params) => rt.Call.ByName("main.Bridge.Call", method, params ?? {}),
-    onEvent: (cb) => rt.Events.On("vox", (ev: { data: CoreEvent }) => cb(ev.data)),
-  };
-}
-
 // ---- 小工具 ----
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -246,7 +228,7 @@ async function refresh() {
 }
 
 // ---- 页签（方向键在页签之间移动，Tab 进入页面内容） ----
-const tabs = ["dictate", "history", "models", "app"];
+const tabs = ["dictate", "history", "models", "listen", "plugins", "app"];
 function selectTab(name: string, focus = false) {
   for (const t of tabs) {
     const b = $(`tab-${t}`);
@@ -1028,6 +1010,7 @@ async function main() {
     showError(e);
     return;
   }
+  const workspace = new WorkspaceUI(bridge, toast);
   setupTabs();
   setupDictate();
   setupHistory();
@@ -1035,7 +1018,8 @@ async function main() {
   setupApp();
   let pending = 0;
   bridge.onEvent((ev) => {
-    if (ev.name === "dictation") renderDictation(ev.data as Dictation);
+    if (ev.name === "workspace" || ev.name === "listening") workspace.event(ev.name, ev.data);
+    else if (ev.name === "dictation") renderDictation(ev.data as Dictation);
     else if (ev.name === "history") {
       if (!$("panel-history").hidden) void loadHistory();
     } else if (ev.name === "changed") {
@@ -1050,6 +1034,7 @@ async function main() {
     void loadMicrophones();
   });
   await refresh();
+  await workspace.start();
   await loadMicrophones();
 }
 
