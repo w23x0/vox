@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -164,6 +165,71 @@ func (f *setup) end(l *flowgw.Link) {
 	if _, err := l.Recv(f.ctx); err != io.EOF {
 		f.t.Fatal(err)
 	}
+}
+
+func TestOversizeOfferCanBeCorrected(t *testing.T) {
+	f := newSetup(t)
+	topic := f.topic(routing.Info{Kind: routing.Text})
+	f.reader(topic, f.b)
+	small := f.offer(topic, f.publisher(topic, f.b))
+	id, err := f.member(f.b).Request(f.ctx, f.request(topic, f.b))
+	f.must(err)
+	f.next(f.a, flowgw.Requested)
+	large := small
+	for i := range 100 {
+		in := routing.Original(topic.Source, topic.Info)
+		in.ID = strconv.Itoa(i)
+		large.Send.Inputs = append(large.Send.Inputs, in)
+	}
+	if err := f.member(f.a).Offer(f.ctx, id, large); !errors.Is(err, node.ErrBadRequest) {
+		t.Fatalf("oversize offer: %v", err)
+	}
+	// 大消息在本机被拒，另一端仍在等同一项需求的回应。
+	f.must(f.member(f.a).Offer(f.ctx, id, small))
+	f.next(f.a, flowgw.Proposed)
+	f.next(f.b, flowgw.Proposed)
+}
+
+func TestCancelledContextDoesNotConsumeOfferOrVote(t *testing.T) {
+	f := newSetup(t)
+	topic := f.topic(routing.Info{Kind: routing.Text})
+	f.reader(topic, f.b)
+	offer := f.offer(topic, f.publisher(topic, f.b))
+	id, err := f.member(f.b).Request(f.ctx, f.request(topic, f.b))
+	f.must(err)
+	f.next(f.a, flowgw.Requested)
+	ctx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	a := f.member(f.a)
+	if err := a.Offer(ctx, id, offer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("offer with cancelled context: %v", err)
+	}
+	f.must(a.Offer(f.ctx, id, offer))
+	f.next(f.a, flowgw.Proposed)
+	f.next(f.b, flowgw.Proposed)
+	if err := a.Accept(ctx, id); !errors.Is(err, context.Canceled) {
+		t.Fatalf("vote with cancelled context: %v", err)
+	}
+	f.must(a.Accept(f.ctx, id))
+	f.must(f.member(f.b).Accept(f.ctx, id))
+	f.next(f.a, flowgw.Ready)
+	f.next(f.b, flowgw.Ready)
+}
+
+func TestRevokedUploadLeavesOtherAuthorizedChannelUsable(t *testing.T) {
+	f := newSetup(t)
+	topic := f.topic(routing.Info{Kind: routing.Text})
+	down, _ := f.reader(topic, f.b)
+	revoked := f.publisher(topic, f.b)
+	f.rev.Revoke(revoked.IDs()[0], revoked.NotAfter())
+	other := f.issue(flowgw.Permit{Topic: topic, Channel: "other", Audience: []string{f.b.ID()}}, f.a)
+	offer := f.offer(topic, revoked)
+	offer.Send.Channels = append(offer.Send.Channels, flowgw.Channel{ID: "other", Peer: f.srv.Identity.ID(), Info: topic.Info})
+	offer.Tokens["other"] = other.String()
+	f.agree(f.a, f.b, f.request(topic, f.b), offer)
+	up := f.open(f.a, other)
+	f.must(up.Send(f.ctx, contract.Text("ok")))
+	f.check(down, contract.Text("ok"))
 }
 
 func TestOneUploadMultipleRecipientsAndLateJoin(t *testing.T) {

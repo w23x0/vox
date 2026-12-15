@@ -2,7 +2,6 @@ package flowgw
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"sync"
 	"time"
@@ -328,7 +327,7 @@ func (s *Server) propose(r *match, supply Supply, server string) {
 	}
 	r.hash = digest(r.id, p, path)
 	msg := message{Op: Proposed, ID: r.id, Proposal: &p}
-	if raw, err := json.Marshal(msg); err != nil || len(raw) > maxControl {
+	if _, err := encodeControl(msg); err != nil {
 		s.end(r, "too_large")
 		return
 	}

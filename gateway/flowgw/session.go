@@ -38,12 +38,20 @@ type message struct {
 	Shared   bool            `json:",omitempty"`
 }
 
-func send(ctx context.Context, c *node.TalkConn, m message) error {
+func encodeControl(m message) (json.RawMessage, error) {
 	b, err := json.Marshal(m)
 	if err != nil || len(b) > maxControl {
-		return node.ErrBadRequest
+		return nil, node.ErrBadRequest
 	}
-	return c.SendJSON(ctx, json.RawMessage(b))
+	return b, nil
+}
+
+func send(ctx context.Context, c *node.TalkConn, m message) error {
+	b, err := encodeControl(m)
+	if err != nil {
+		return err
+	}
+	return c.SendJSON(ctx, b)
 }
 
 func read(ctx context.Context, c *node.TalkConn) (message, error) {
@@ -129,6 +137,9 @@ func copyResources(r Resources) Resources {
 }
 
 func (s *Session) Request(ctx context.Context, r Request) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	d := r.Demand
 	if !r.valid(s.server) || d.Source.Session != s.membership.Session || d.Receiver != s.identity.ID() || !slices.Contains(s.membership.Peers, d.Source.Origin) {
 		return "", stream.ErrForbidden
@@ -179,6 +190,14 @@ func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 		clean.Tokens[ch.ID] = raw
 		permits[ch.ID] = p
 	}
+	// 本地校验失败仍可修改后回应。开始写连接前须登记，避免漏掉立即到达的提案。
+	b, err := encodeControl(message{Op: "offer", ID: id, Supply: &clean})
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.requests[id] != r || r.cancelled || r.offer != nil {
 		s.mu.Unlock()
@@ -187,7 +206,7 @@ func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 	r.offer = &pub
 	r.permits = permits
 	s.mu.Unlock()
-	return send(ctx, s.conn, message{Op: "offer", ID: id, Supply: &clean})
+	return s.conn.SendJSON(ctx, b)
 }
 
 func (p Permit) matches(d routing.Demand, ch Channel) bool {
@@ -197,6 +216,10 @@ func (p Permit) matches(d routing.Demand, ch Channel) bool {
 // Accept 确认本机重算过的完整提案。调用之后仍需等 Ready。
 func (s *Session) Accept(ctx context.Context, id string) error {
 	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	r := s.requests[id]
 	if r == nil || r.cancelled || r.hash == "" || r.accepted {
 		s.mu.Unlock()
