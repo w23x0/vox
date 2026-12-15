@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -168,7 +169,7 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 		model:  model,
 		spec:   spec,
 		stat:   used,
-		param:  o.Params,
+		param:  slices.Clone(o.Params),
 		thread: o.Thread,
 		info: SessionInfo{
 			Tenant: t.id, ID: newID(), Profile: o.Profile, Driver: bm.driver,
@@ -219,10 +220,10 @@ func (s *Session) ID() string { return s.info.ID }
 // Info 返回会话描述。
 func (s *Session) Info() SessionInfo { return s.info }
 
-// Spec 返回会话所用模型的能力声明；模型未声明时 ok 为 false。
+// Spec 返回会话所用模型的独立能力快照；模型未声明时 ok 为 false。
 func (s *Session) Spec() (spec contract.Spec, ok bool) {
 	if s.spec != nil {
-		return *s.spec, true
+		return s.spec.Clone(), true
 	}
 	return contract.Spec{}, false
 }

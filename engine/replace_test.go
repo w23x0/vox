@@ -17,6 +17,83 @@ func echoProfile(upstream string) Profile {
 	return Profile{Driver: "echo", Config: json.RawMessage(fmt.Sprintf(`{"upstream":%q}`, upstream))}
 }
 
+// 宿主可以复用原配置来编辑下一版。只有 Replace 成功才能改变当前路线。
+func TestRouteKeepsValidatedCandidates(t *testing.T) {
+	candidates := []string{"a"}
+	profiles := map[string]Profile{
+		"a": echoProfile("p/a"), "b": echoProfile("p/b"),
+		"r": {Route: &RouteConfig{Candidates: candidates}},
+	}
+	ten, err := New(nil).AddTenant(TenantConfig{ID: "t", Profiles: profiles})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ten.Close()
+	candidates[0] = "b"
+	if info, err := runOnce(t, ten, "r"); err != nil || info.Via != "a" {
+		t.Errorf("after AddTenant: via %q, err %v", info.Via, err)
+	}
+	if err := ten.Replace(profiles); err != nil {
+		t.Fatal(err)
+	}
+	candidates[0] = "a"
+	if info, err := runOnce(t, ten, "r"); err != nil || info.Via != "b" {
+		t.Errorf("after Replace: via %q, err %v", info.Via, err)
+	}
+}
+
+func TestSpecIsASnapshot(t *testing.T) {
+	ten, err := New(nil).AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
+		"asr": {Driver: "echo", Config: json.RawMessage(`{"asr":true}`)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ten.Close()
+	s, err := ten.Open(t.Context(), OpenOptions{Profile: "asr", Mode: contract.Unary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Cancel()
+	pi, _ := ten.Profile("asr")
+	pi.Spec.Modes[0] = contract.ServerStream
+	ten.Profiles()[0].Spec.AudioIn.Rate = 1
+	sp, _ := s.Spec()
+	sp.Transcribe.AnyLanguage = false
+	again, _ := s.Spec()
+	fresh, _ := ten.Profile("asr")
+	for _, got := range []contract.Spec{again, *fresh.Spec} {
+		if got.Modes[0] != contract.Unary || got.AudioIn.Rate != 16000 || !got.Transcribe.AnyLanguage {
+			t.Fatalf("changed spec: modes %v, audio %+v, transcription %+v", got.Modes, got.AudioIn, got.Transcribe)
+		}
+	}
+}
+
+func TestOpenKeepsParamsUntilStart(t *testing.T) {
+	ten, err := New(nil).AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{"m": echoProfile("p/m")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ten.Close()
+	params := json.RawMessage(`{"max_tokens":2}`)
+	s, err := ten.Open(t.Context(), OpenOptions{Profile: "m", Mode: contract.Unary, Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Cancel()
+	copy(params, `{"max_tokens":1}`)
+	sub := s.Subscribe(queue.Reliable, 4, contract.KindText)
+	s.Start()
+	if err := s.Send(t.Context(), contract.Text("abc")); err != nil {
+		t.Fatal(err)
+	}
+	s.CloseInput()
+	<-s.Done()
+	if got := <-sub.C(); s.Err() != nil || string(got.Data) != "ab" {
+		t.Fatalf("got %q, err %v", got.Data, s.Err())
+	}
+}
+
 // Replace 整体换掉 profile：开着的会话继续用旧模型直到结束，新会话用新配置。
 func TestReplaceKeepsOpenSessions(t *testing.T) {
 	e := New(nil)

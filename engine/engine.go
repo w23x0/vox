@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -156,14 +157,16 @@ func openProfiles(profiles map[string]Profile) (*profileSet, error) {
 			if p.Hidden {
 				return nil, fmt.Errorf("engine: profile %q: a route cannot be hidden (only its candidates can)", name)
 			}
-			routes[name] = *p.Route
+			rc := *p.Route
+			rc.Candidates = slices.Clone(rc.Candidates)
+			routes[name] = rc
 			continue
 		}
 		d, ok := contract.Lookup(p.Driver)
 		if !ok {
 			return nil, fmt.Errorf("engine: profile %q: driver %q not compiled in (have %v)", name, p.Driver, contract.Drivers())
 		}
-		m, err := d.Open(p.Config)
+		m, err := d.Open(slices.Clone(p.Config))
 		if err != nil {
 			return nil, fmt.Errorf("engine: profile %q: %w", name, err)
 		}
@@ -260,7 +263,7 @@ func (t *Tenant) ID() string { return t.id }
 // profiles 取当前这一份 profile。
 func (t *Tenant) profiles() *profileSet { return t.set.Load() }
 
-// ProfileInfo 是对外展示的 profile 摘要（不含配置，配置里可能有敏感项）。
+// ProfileInfo 是独立的 profile 快照（不含配置，配置里可能有敏感项）。
 type ProfileInfo struct {
 	Name   string         `json:"name"`
 	Driver string         `json:"driver,omitempty"`
@@ -280,13 +283,7 @@ func (t *Tenant) profileInfos(ps *profileSet) []ProfileInfo {
 		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
 	}
 	for n, rc := range ps.routes {
-		pi := ProfileInfo{Name: n, Route: t.routeInfo(rc)}
-		for _, c := range rc.Candidates {
-			if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
-				break
-			}
-		}
-		out = append(out, pi)
+		out = append(out, t.routeProfile(ps, n, rc))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -299,15 +296,19 @@ func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
 		return ProfileInfo{Name: name, Driver: m.driver, Spec: specOf(m.model)}, true
 	}
 	if rc, ok := ps.routes[name]; ok {
-		pi := ProfileInfo{Name: name, Route: t.routeInfo(rc)}
-		for _, c := range rc.Candidates {
-			if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
-				break
-			}
-		}
-		return pi, true
+		return t.routeProfile(ps, name, rc), true
 	}
 	return ProfileInfo{}, false
+}
+
+func (t *Tenant) routeProfile(ps *profileSet, name string, rc RouteConfig) ProfileInfo {
+	pi := ProfileInfo{Name: name, Route: t.routeInfo(rc)}
+	for _, c := range rc.Candidates {
+		if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
+			break
+		}
+	}
+	return pi
 }
 
 // UpstreamLatency 返回本机直连某个上游模型（模型目录里的 "provider/id"，即 Spec.Upstream）连上厂商要多久的统计。
@@ -382,17 +383,9 @@ func (t *Tenant) Close() {
 
 func specOf(m contract.Model) *contract.Spec {
 	if d, ok := m.(contract.Describer); ok {
-		s := d.Spec()
-		return &s
+		return new(d.Spec().Clone())
 	}
 	return nil
-}
-
-func upstreamOf(m contract.Model) string {
-	if p := specOf(m); p != nil {
-		return p.Upstream
-	}
-	return ""
 }
 
 func newID() string {

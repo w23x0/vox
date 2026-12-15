@@ -2,6 +2,25 @@ package contract
 
 import "testing"
 
+func TestSpecCloneKeepsDriverLanguageListsPrivate(t *testing.T) {
+	spec := Spec{
+		LiveTranslate: &LiveTranslate{Targets: []string{"zh"}, Sources: []string{"en"}, TextTargets: []string{"fr"}, TextOnly: true},
+		Transcribe:    &Transcribe{Languages: []string{"de"}},
+		AudioOut:      &AudioFormat{Rate: 24000},
+	}
+	other := spec.Clone()
+	other.LiveTranslate.Targets[0] = "it"
+	other.LiveTranslate.Sources[0] = "it"
+	other.LiveTranslate.TextTargets[0] = "it"
+	other.Transcribe.Languages[0] = "it"
+	other.AudioOut.Rate = 8000
+	tr := spec.LiveTranslate
+	if !tr.CanTarget("zh", false) || !tr.CanTarget("fr", true) || !tr.CanSource("en") ||
+		!spec.Transcribe.CanLanguage("de") || spec.AudioOut.Rate != 24000 {
+		t.Fatal("editing a copy changed the driver capabilities")
+	}
+}
+
 func TestLiveTranslateCan(t *testing.T) {
 	auto := &LiveTranslate{Targets: []string{"zh", "en"}, AutoSource: true}
 	fixed := &LiveTranslate{Targets: []string{"zh"}, Sources: []string{"en", "yue"}}

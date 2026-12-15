@@ -1,5 +1,7 @@
 package contract
 
+import "slices"
+
 // AudioFormat 描述一路 PCM/编码音频的格式。Frame.Codec 只说"是什么编码"，
 // 采样率和声道数不随每帧携带，而是由模型在 Spec 里一次性声明——这和 SDP 里
 // "编码名 + 时钟频率"分开协商是同一个思路，省得每 20ms 一帧都重复同样的元数据。
@@ -22,6 +24,28 @@ type Spec struct {
 	// Upstream 是背后实际调用的厂商模型，写成模型目录里的 "provider/id"（如 alibaba-cn/qwen-flash），
 	// 网关据此查上下文长度、模态、价格。空 = 不对应任何厂商模型（echo 这类）或 driver 没声明。
 	Upstream string `json:"upstream,omitempty"`
+}
+
+// Clone 返回独立的能力快照。driver 可能在多个模型间共用语种表。
+func (s Spec) Clone() Spec {
+	s.Modes = slices.Clone(s.Modes)
+	if a := s.LiveTranslate; a != nil {
+		s.LiveTranslate = new(*a)
+		s.LiveTranslate.Targets = slices.Clone(a.Targets)
+		s.LiveTranslate.Sources = slices.Clone(a.Sources)
+		s.LiveTranslate.TextTargets = slices.Clone(a.TextTargets)
+	}
+	if a := s.Transcribe; a != nil {
+		s.Transcribe = new(*a)
+		s.Transcribe.Languages = slices.Clone(a.Languages)
+	}
+	if s.AudioIn != nil {
+		s.AudioIn = new(*s.AudioIn)
+	}
+	if s.AudioOut != nil {
+		s.AudioOut = new(*s.AudioOut)
+	}
+	return s
 }
 
 // Describer 是 Model 的可选接口。没实现的模型被视为"能力未声明"，调用方只能按约定使用。
