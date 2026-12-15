@@ -55,53 +55,66 @@ var ErrFormat = fmt.Errorf("%w: transcribe: unsupported recording", contract.Err
 // 送完再用 Session.InputDropped 核对一遍。
 const maxFrames = 32
 
-// WAV 识别一段 WAV 录音，返回全文。ctx 取消时会话随之取消、上游连接关闭，返回 ctx 的错误。
-func WAV(ctx context.Context, t *engine.Tenant, profile string, wav []byte, o Options) (Result, error) {
-	info, ok := t.Profile(profile)
-	if !ok {
-		return Result{}, fmt.Errorf("transcribe: %w: %q", engine.ErrUnknownProfile, profile)
+// ErrTurn 表示模型明确报告某句失败。调用方不应自动重发录音。
+var ErrTurn = errors.New("transcribe: model rejected a turn")
+
+func turnFailure(f contract.Frame) error {
+	te, _ := contract.ParseTurnEnd(f)
+	if te.Reason == contract.TurnError || te.Reason == contract.TurnContentFilter {
+		return fmt.Errorf("%w: %s %s %s", ErrTurn, te.Reason, te.Code, te.Message)
 	}
-	spec := info.Spec
-	if spec == nil || spec.Transcribe == nil || !slices.Contains(spec.Modes, contract.Unary) || spec.AudioIn == nil {
-		return Result{}, fmt.Errorf("%w: transcribe: profile %q cannot transcribe a whole recording", contract.ErrBadInput, profile)
-	}
-	in := spec.AudioIn
-	if in.Codec != contract.CodecPCM16 || in.Channels != 1 {
-		return Result{}, fmt.Errorf("%w: transcribe: profile %q wants %s audio with %d channels, only mono pcm16 is supported", contract.ErrBadInput, profile, in.Codec, in.Channels)
-	}
-	lang := strings.TrimSpace(o.Language)
+	return nil
+}
+
+func canTranscribe(spec *contract.Spec, mode contract.Mode) bool {
+	return spec != nil && spec.Transcribe != nil && slices.Contains(spec.Modes, mode) &&
+		spec.AudioIn != nil && spec.AudioIn.Codec == contract.CodecPCM16 && spec.AudioIn.Channels == 1 &&
+		spec.AudioIn.Rate > 0 && (mode != contract.Duplex || spec.AudioIn.Rate >= 10)
+}
+
+// openRecognition 只选一次模型。路线摘要可能来自另一个候选，
+// 因此在 Start 之前按实际选中的模型核对语种和音频格式。
+func openRecognition(ctx context.Context, t *engine.Tenant, profile string, mode contract.Mode, language string) (*engine.Session, int, error) {
+	lang := strings.TrimSpace(language)
 	if lang == "auto" {
 		lang = ""
-	}
-	if !spec.Transcribe.CanLanguage(lang) {
-		if lang == "" {
-			return Result{}, fmt.Errorf("%w: transcribe: profile %q cannot detect the language; set Options.Language", contract.ErrBadInput, profile)
-		}
-		return Result{}, fmt.Errorf("%w: transcribe: profile %q does not take language %q", contract.ErrBadInput, profile, lang)
-	}
-	pcm, err := PCMFromWAV(wav, in.Rate)
-	if err != nil {
-		return Result{}, err
-	}
-	if len(pcm) == 0 {
-		return Result{}, fmt.Errorf("%w: transcribe: recording has no audio", contract.ErrBadInput)
 	}
 	var params json.RawMessage
 	if lang != "" {
 		params, _ = json.Marshal(map[string]string{"source_language": lang})
 	}
-	return run(ctx, t, profile, params, pcm, in.Rate)
+	sess, err := t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: mode, Params: params, Caller: "transcribe"})
+	if err != nil {
+		return nil, 0, fmt.Errorf("transcribe: %w", err)
+	}
+	spec, ok := sess.Spec()
+	if !ok || !canTranscribe(&spec, mode) {
+		sess.Cancel()
+		return nil, 0, fmt.Errorf("%w: transcribe: selected model for %q cannot transcribe mono pcm16 in %s mode", contract.ErrBadInput, profile, mode)
+	}
+	if !spec.Transcribe.CanLanguage(lang) {
+		sess.Cancel()
+		if lang == "" {
+			return nil, 0, fmt.Errorf("%w: transcribe: profile %q cannot detect the language; set Language", contract.ErrBadInput, profile)
+		}
+		return nil, 0, fmt.Errorf("%w: transcribe: profile %q does not take language %q", contract.ErrBadInput, profile, lang)
+	}
+	return sess, spec.AudioIn.Rate, nil
 }
 
-func run(ctx context.Context, t *engine.Tenant, profile string, params json.RawMessage, pcm []byte, rate int) (Result, error) {
-	sess, err := t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Unary, Params: params, Caller: "transcribe"})
+// WAV 识别一段 WAV 录音，返回全文。ctx 取消时会话随之取消、上游连接关闭，返回 ctx 的错误。
+func WAV(ctx context.Context, t *engine.Tenant, profile string, wav []byte, o Options) (Result, error) {
+	sess, rate, err := openRecognition(ctx, t, profile, contract.Unary, o.Language)
 	if err != nil {
-		return Result{}, fmt.Errorf("transcribe: %w", err)
+		return Result{}, err
 	}
-	defer sess.Cancel() // 任何一条路返回都收掉会话（幂等）
-	// 路线 profile 可能选中了和第一个候选输入格式不同的模型：按真正选中的再核对一次。
-	if sp, ok := sess.Spec(); !ok || sp.AudioIn == nil || sp.AudioIn.Rate != rate || sp.AudioIn.Codec != contract.CodecPCM16 || sp.AudioIn.Channels != 1 {
-		return Result{}, fmt.Errorf("%w: transcribe: the model picked for %q does not take %d Hz mono pcm16", contract.ErrBadInput, profile, rate)
+	defer sess.Cancel()
+	pcm, err := PCMFromWAV(wav, rate)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(pcm) == 0 {
+		return Result{}, fmt.Errorf("%w: transcribe: recording has no audio", contract.ErrBadInput)
 	}
 	sub := sess.Subscribe(queue.Reliable, 64, contract.KindText, contract.KindControl)
 	sess.Start()
@@ -139,8 +152,8 @@ func run(ctx context.Context, t *engine.Tenant, profile string, params json.RawM
 				captions.WriteString(c.Text)
 			}
 		case f.IsControl(contract.CtlTurnEnd):
-			if te, _ := contract.ParseTurnEnd(f); te.Reason == contract.TurnError && turnErr == nil {
-				turnErr = fmt.Errorf("transcribe: model reported an error: %s %s", te.Code, te.Message)
+			if turnErr == nil {
+				turnErr = turnFailure(f)
 			}
 		}
 	}

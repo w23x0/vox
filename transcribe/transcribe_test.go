@@ -316,6 +316,38 @@ func init() {
 	contract.Register("test-captions", fakeASR{out: []contract.Frame{caption("你", false), caption("你好。", true), caption("再见。", true), contract.EndTurn(contract.TurnStop)}})
 	contract.Register("test-deltas", fakeASR{out: []contract.Frame{contract.Text("你好，"), contract.Text("再见。"), contract.EndTurn(contract.TurnStop)}})
 	contract.Register("test-turnerr", fakeASR{out: []contract.Frame{contract.TurnEnd{Reason: contract.TurnError, Code: "InternalError", Message: "boom"}.Frame()}})
+	contract.Register("test-filtered", fakeASR{out: []contract.Frame{contract.Text("partial"), contract.EndTurn(contract.TurnContentFilter)}})
+}
+
+type pickSecond struct{}
+
+func (pickSecond) Order(_ string, c []engine.Candidate) []engine.Candidate { return c[1:] }
+
+// 路线展示的是首个候选。真正接收录音的模型可能没有相同的能力。
+func TestSelectedRecognitionModel(t *testing.T) {
+	eng := engine.New(nil, engine.WithSelector(pickSecond{}))
+	t.Cleanup(func() { eng.Shutdown(context.Background()) })
+	ten, err := eng.AddTenant(engine.TenantConfig{ID: "t", Profiles: map[string]engine.Profile{
+		"asr":   {Driver: "echo", Config: json.RawMessage(`{"asr":true}`)},
+		"audio": {Driver: "echo", Config: json.RawMessage(`{"audio":{"rate":16000,"channels":1,"codec":"pcm16"}}`)},
+		"wrong": {Route: &engine.RouteConfig{Candidates: []string{"asr", "audio"}}},
+		"right": {Route: &engine.RouteConfig{Candidates: []string{"audio", "asr"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wav := wavOf(pattern(3200), 16000, 1, 16, nil)
+	if _, err := WAV(t.Context(), ten, "wrong", wav, Options{}); !errors.Is(err, contract.ErrBadInput) {
+		t.Errorf("accepted a non-recognition candidate: %v", err)
+	}
+	if _, err := WAV(t.Context(), ten, "right", wav, Options{}); err != nil {
+		t.Errorf("refused selected recognition model: %v", err)
+	}
+	live, err := Stream(t.Context(), ten, "right", StreamOptions{})
+	if err != nil {
+		t.Fatalf("refused selected streaming model: %v", err)
+	}
+	live.Cancel()
 }
 
 // 输出怎么拼：字幕和全文都发时只取全文（不拼两遍）；只发字幕时拼定稿句；纯文本分几帧按顺序拼；turn_end 报错就报错。
@@ -324,6 +356,7 @@ func TestOutputAssembly(t *testing.T) {
 	t.Cleanup(func() { eng.Shutdown(context.Background()) })
 	ten, err := eng.AddTenant(engine.TenantConfig{ID: "x", Profiles: map[string]engine.Profile{
 		"both": {Driver: "test-both"}, "captions": {Driver: "test-captions"}, "deltas": {Driver: "test-deltas"}, "turnerr": {Driver: "test-turnerr"},
+		"filtered": {Driver: "test-filtered"},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +368,10 @@ func TestOutputAssembly(t *testing.T) {
 			t.Errorf("%s：%q %v", profile, res.Text, err)
 		}
 	}
-	if _, err := WAV(context.Background(), ten, "turnerr", wav, Options{}); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, err := WAV(context.Background(), ten, "turnerr", wav, Options{}); !errors.Is(err, ErrTurn) || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("turn_end 报错应返回错误：%v", err)
+	}
+	if res, err := WAV(t.Context(), ten, "filtered", wav, Options{}); !errors.Is(err, ErrTurn) || res.Text != "" {
+		t.Errorf("filtered output: %q, %v", res.Text, err)
 	}
 }

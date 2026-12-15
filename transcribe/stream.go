@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,9 +52,6 @@ var ErrDropped = errors.New("transcribe: audio frames were dropped before the mo
 // ErrUnfinished 表示会话结束时至少一句仍是预览。调用方可用整段录音重新识别。
 var ErrUnfinished = errors.New("transcribe: session ended with unfinished captions")
 
-// ErrTurn 表示模型明确报告某句失败。单句错误未必带有可重试的分类，调用方不应自动重发录音。
-var ErrTurn = errors.New("transcribe: model rejected a turn")
-
 // Live 是一次进行中的实时识别。方法可以并发调用。
 type Live struct {
 	ctx       context.Context // Stream 的 ctx：结束了就不交结果
@@ -82,40 +78,15 @@ type Live struct {
 
 // CanStream 报告 profile 能不能边说边出字（声明了 Duplex 识别、收 16 位单声道 PCM）。
 func CanStream(spec *contract.Spec) bool {
-	return spec != nil && spec.Transcribe != nil && slices.Contains(spec.Modes, contract.Duplex) &&
-		spec.AudioIn != nil && spec.AudioIn.Rate >= 10 && spec.AudioIn.Codec == contract.CodecPCM16 && spec.AudioIn.Channels == 1
+	return canTranscribe(spec, contract.Duplex)
 }
 
 // Stream 打开一次实时识别。ctx 是整个会话的生命周期（结束即取消会话、关上游连接）。
 func Stream(ctx context.Context, t *engine.Tenant, profile string, o StreamOptions) (*Live, error) {
-	info, ok := t.Profile(profile)
-	if !ok {
-		return nil, fmt.Errorf("transcribe: %w: %q", engine.ErrUnknownProfile, profile)
-	}
-	if !CanStream(info.Spec) {
-		return nil, fmt.Errorf("%w: transcribe: profile %q cannot transcribe while recording (no duplex mono pcm16 recognition)", contract.ErrBadInput, profile)
-	}
-	lang := strings.TrimSpace(o.Language)
-	if lang == "auto" {
-		lang = ""
-	}
-	if !info.Spec.Transcribe.CanLanguage(lang) {
-		return nil, fmt.Errorf("%w: transcribe: profile %q does not take language %q", contract.ErrBadInput, profile, lang)
-	}
-	var params json.RawMessage
-	if lang != "" {
-		params, _ = json.Marshal(map[string]string{"source_language": lang})
-	}
-	sess, err := t.Open(ctx, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: params, Caller: "transcribe"})
+	sess, rate, err := openRecognition(ctx, t, profile, contract.Duplex, o.Language)
 	if err != nil {
-		return nil, fmt.Errorf("transcribe: %w", err)
+		return nil, err
 	}
-	sp, ok := sess.Spec()
-	if !ok || !CanStream(&sp) {
-		sess.Cancel()
-		return nil, fmt.Errorf("%w: transcribe: the model picked for %q cannot stream mono pcm16", contract.ErrBadInput, profile)
-	}
-	rate := sp.AudioIn.Rate
 	l := &Live{ctx: ctx, sess: sess, rate: rate, chunk: rate / 10 * 2, o: o, readDone: make(chan struct{}),
 		texts: map[string]string{}, final: map[string]bool{}}
 	sub := sess.Subscribe(queue.Reliable, 256, contract.KindText, contract.KindControl)
@@ -245,8 +216,8 @@ func (l *Live) read(sub *hub.Subscription) {
 				l.turnErr = errors.New("transcribe: model sent plain text in a duplex recognition session")
 			}
 		case f.IsControl(contract.CtlTurnEnd):
-			if te, _ := contract.ParseTurnEnd(f); (te.Reason == contract.TurnError || te.Reason == contract.TurnContentFilter) && !errors.Is(l.turnErr, ErrTurn) {
-				l.turnErr = fmt.Errorf("%w: %s %s %s", ErrTurn, te.Reason, te.Code, te.Message)
+			if err := turnFailure(f); err != nil && !errors.Is(l.turnErr, ErrTurn) {
+				l.turnErr = err
 			}
 		}
 	}
