@@ -1,3 +1,4 @@
+// 主窗口和字幕窗共用外壳连接。页面只订阅需要的事件，不轮询桌面状态。
 interface CoreEvent {
   name: "workspace" | "listening" | "dictation" | "changed" | "history";
   data: unknown;
@@ -18,4 +19,3 @@ export async function connect(): Promise<Bridge> {
     onEvent: (cb) => rt.Events.On("vox", (ev: { data: CoreEvent }) => cb(ev.data)),
   };
 }
-

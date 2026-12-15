@@ -114,6 +114,7 @@ export class WorkspaceUI {
     if (this.w) void this.change("pauseSending", { paused: !this.w.paused });
   }
   private open(id: string) {
+    if (this.selected !== id) $("plugin-detail").replaceChildren();
     this.selected = id;
     this.focusPage = "";
     this.currentPage = this.currentActions = "";
@@ -240,7 +241,12 @@ export class WorkspaceUI {
       list.append(make("div","plug-card",make("strong","","启用前确认"),note("插件以当前用户身份运行，请只启用可信来源。启用后还要单独选择发往各处的内容。"),
         make("div","tag-list",...rights.map(v=>make("span","badge",v)))));
     }
-    const page=make("div","plug-card plug-page");
+    // 其他插件上线或切换暂停时保留当前页面和输入草稿。
+    const existing=document.getElementById("plugin-page");
+    const keep=!!p.page && existing?.dataset.owner===m.id;
+    const page=keep ? existing : make("div","plug-card plug-page");
+    const editing=keep && page.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    page.dataset.owner=m.id;
     page.id="plugin-page";
     page.hidden=!p.page;
     list.append(page);
@@ -256,7 +262,7 @@ export class WorkspaceUI {
       }
       list.append(quick);
     }
-    this.currentPage=this.currentActions="";
+    if(!keep)this.currentPage=this.currentActions="";
     if(p.requests.length) {
       list.append(heading("去向"));
       for(const r of p.requests) list.append(this.route(p,r));
@@ -300,6 +306,7 @@ export class WorkspaceUI {
     tools.append(remove);
     list.append(tools);
     $("plugin-detail").replaceChildren(list);
+    editing?.focus({preventScroll:true});
   }
   private bind(p: Plugin,r: Request,stream: number) {
     return this.change("bindOutput",{id:p.manifest.id,port:r.port.id,revision:r.revision,stream});
