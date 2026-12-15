@@ -188,21 +188,12 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 		done:    make(chan struct{}),
 	}
 
-	t.mu.Lock()
-	if err := t.ctx.Err(); err != nil { // 租户/引擎已关停，不再接新会话
-		t.mu.Unlock()
+	if err := t.register(s); err != nil {
 		s.cancel()
-		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
+		return nil, err
 	}
-	if t.max > 0 && len(t.sessions) >= t.max {
-		t.mu.Unlock()
-		s.cancel()
-		return nil, ErrTooManySessions
-	}
-	t.sessions[s.info.ID] = s
-	t.e.sessions.Add(1)
-	t.mu.Unlock()
 
+	s.t.e.hooks.SessionStart(s.info)
 	// 兜底：如果调用方拿到会话后既没 Start 也没 Cancel 就走了，ctx 取消时这里负责回收，
 	// 保证会话不会永远挂在租户表里。
 	context.AfterFunc(sctx, func() {
@@ -210,8 +201,24 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 			s.finish(sctx.Err())
 		}
 	})
-	s.t.e.hooks.SessionStart(s.info)
 	return s, nil
+}
+
+// register 把关闭检查、登记和计数放在一起。锁内不调用 driver 或宿主钩子。
+func (t *Tenant) register(s *Session) error {
+	t.e.mu.RLock()
+	defer t.e.mu.RUnlock()
+	if t.ctx.Err() != nil {
+		return fmt.Errorf("engine: tenant %q is closed", t.id)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.max > 0 && len(t.sessions) >= t.max {
+		return ErrTooManySessions
+	}
+	t.sessions[s.info.ID] = s
+	t.e.sessions.Add(1)
+	return nil
 }
 
 // ID 返回会话 ID。

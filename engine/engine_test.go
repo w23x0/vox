@@ -24,6 +24,52 @@ func (failing) Run(ctx context.Context, c contract.Call) error {
 
 func init() { contract.Register("engine-test-failing", failing{}) }
 
+func TestClosingOldTenantKeepsReplacement(t *testing.T) {
+	e := New(nil)
+	cfg := TenantConfig{ID: "t"}
+	old, err := e.AddTenant(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	current, err := e.AddTenant(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	old.Close() // 迟到的清理只属于旧实例
+	if got, ok := e.Tenant(cfg.ID); !ok || got != current {
+		t.Fatal("closing the old tenant removed its replacement")
+	}
+}
+
+func TestShutdownStopsAdmission(t *testing.T) {
+	e := New(nil)
+	ten, err := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{"m": echoProfile("p/m")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := OpenOptions{Profile: "m", Mode: contract.Duplex}
+	s, err := ten.Open(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.Done():
+	default:
+		t.Fatal("Shutdown left a registered session behind")
+	}
+	if _, err := ten.Open(t.Context(), opts); err == nil {
+		t.Fatal("opened session after Shutdown")
+	}
+	if _, err := e.AddTenant(TenantConfig{ID: "next"}); err == nil {
+		t.Fatal("added tenant after Shutdown")
+	}
+}
+
 func TestErrorFrameIsNumbered(t *testing.T) {
 	e := New(nil)
 	ten, err := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{"f": {Driver: "engine-test-failing"}}})

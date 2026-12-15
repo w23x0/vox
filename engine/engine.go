@@ -129,6 +129,9 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.ctx.Err(); err != nil {
+		return nil, fmt.Errorf("engine: shut down: %w", err)
+	}
 	if _, dup := e.tenants[cfg.ID]; dup {
 		return nil, fmt.Errorf("engine: tenant %q already exists", cfg.ID)
 	}
@@ -214,7 +217,10 @@ func (e *Engine) Tenant(id string) (*Tenant, bool) {
 // Shutdown 关停引擎：取消根 ctx，所有租户、会话、上游连接随之级联关闭，
 // 然后等所有会话收尾完毕，或 ctx 到期（某个 driver 不理会取消时）。
 func (e *Engine) Shutdown(ctx context.Context) error {
+	// 与 register 互斥。开始 Wait 后不能再从零增加会话计数。
+	e.mu.Lock()
 	e.cancel()
+	e.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		e.sessions.Wait()
@@ -375,10 +381,12 @@ func (t *Tenant) Sessions() []SessionInfo {
 
 // Close 关停租户：它的所有会话被取消，并从引擎中移除。
 func (t *Tenant) Close() {
-	t.cancel()
 	t.e.mu.Lock()
-	delete(t.e.tenants, t.id)
-	t.e.mu.Unlock()
+	defer t.e.mu.Unlock()
+	if t.e.tenants[t.id] == t {
+		t.cancel()
+		delete(t.e.tenants, t.id)
+	}
 }
 
 func specOf(m contract.Model) *contract.Spec {
