@@ -10,11 +10,12 @@ import (
 )
 
 type Workspace struct {
-	Paused  bool          `json:"paused"`
-	Problem string        `json:"problem,omitempty"`
-	Plugins []PluginState `json:"plugins"`
-	Streams []StreamInfo  `json:"streams"`
-	Overlay OverlayState  `json:"overlay"`
+	Revision uint64        `json:"revision"`
+	Paused   bool          `json:"paused"`
+	Problem  string        `json:"problem,omitempty"`
+	Plugins  []PluginState `json:"plugins"`
+	Streams  []StreamInfo  `json:"streams"`
+	Overlay  OverlayState  `json:"overlay"`
 }
 type PluginState struct {
 	Manifest plugin.Manifest   `json:"manifest"`
@@ -36,7 +37,7 @@ type OverlayState struct {
 func (h *pluginHost) snapshot() Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	w := Workspace{Paused: h.paused, Problem: h.problem, Overlay: h.overlayLocked(), Plugins: []PluginState{}, Streams: []StreamInfo{}}
+	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Overlay: h.overlayLocked(), Plugins: []PluginState{}, Streams: []StreamInfo{}}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
 		st := PluginState{Manifest: p.manifest, Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Requests: []RequestInfo{}}
@@ -131,6 +132,19 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 			}
 			err = h.pause(*p.Paused)
 		}
+	case "collaborationMic":
+		var p struct{ Enabled *bool }
+		if err = decode(params, &p); err == nil {
+			if p.Enabled == nil {
+				return nil, errors.New("缺少麦克风状态")
+			}
+			err = c.setCollaborationMic(*p.Enabled)
+		}
+	case "dismissOverlay":
+		var p struct{ Stream uint64 }
+		if err = decode(params, &p); err == nil {
+			c.DismissOverlay(p.Stream)
+		}
 	case "setOverlay":
 		var p struct{ Stream uint64 }
 		if err = decode(params, &p); err == nil {
@@ -141,4 +155,15 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 		return nil, err
 	}
 	return h.snapshot(), nil
+}
+
+// DismissOverlay 只由关闭当前悬浮窗触发。旧窗口迟到的关闭事件不能清掉下一场的字幕。
+func (c *Core) DismissOverlay(stream uint64) {
+	h := c.plugins
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.overlay != 0 && h.overlay == stream {
+		h.overlay = 0
+		h.signal()
+	}
 }

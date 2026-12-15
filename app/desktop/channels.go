@@ -64,10 +64,11 @@ func (m TranscribeModel) canLanguage(lang string) bool {
 
 // built 是一次重建的结果。
 type built struct {
-	stamp  string // 重建时两个配置文件的修改时间和大小：变了（别处改过）就重建
-	state  ChannelsState
-	chs    []channel.Channel
-	models []TranscribeModel
+	stamp        string // 重建时两个配置文件的修改时间和大小：变了（别处改过）就重建
+	state        ChannelsState
+	chs          []channel.Channel
+	models       []TranscribeModel
+	translations []TranslationModel
 }
 
 func (c *Core) fileStamp() string {
@@ -140,7 +141,11 @@ func (c *Core) rebuild(notify bool) {
 		for _, m := range ch.Models {
 			p := channel.ProfileName(ch.ID, m.ID)
 			info.Models = append(info.Models, ModelInfo{ID: m.ID, Title: m.Title, API: m.API, Unavailable: why[p]})
-			if tm, ok := c.transcribeModel(ch, m, why[p]); ok {
+			spec := c.channelSpec(ch, m, why[p])
+			if model, ok := translationModel(p, ch.Name+" / "+m.Label(), why[p], spec); ok {
+				b.translations = append(b.translations, model)
+			}
+			if tm, ok := transcribeModel(ch, m, why[p], spec); ok {
 				b.models = append(b.models, tm)
 			}
 		}
@@ -148,9 +153,9 @@ func (c *Core) rebuild(notify bool) {
 	}
 }
 
-// transcribeModel 看一个模型能不能做整段识别。打得开的看租户里的 Spec；打不开的（多半是没填密钥）
+// channelSpec 读取模型的能力。打得开的看租户里的 Spec；打不开的（多半是没填密钥）
 // 用一把占位密钥单独打开一次看它声明了什么（只是读声明，不连网），这样没填密钥的识别模型也能列出来、说明原因。
-func (c *Core) transcribeModel(ch channel.Channel, m channel.Model, unavailable string) (TranscribeModel, bool) {
+func (c *Core) channelSpec(ch channel.Channel, m channel.Model, unavailable string) *contract.Spec {
 	p := channel.ProfileName(ch.ID, m.ID)
 	var spec *contract.Spec
 	if unavailable == "" {
@@ -169,6 +174,11 @@ func (c *Core) transcribeModel(ch channel.Channel, m channel.Model, unavailable 
 			}
 		}
 	}
+	return spec
+}
+
+func transcribeModel(ch channel.Channel, m channel.Model, unavailable string, spec *contract.Spec) (TranscribeModel, bool) {
+	p := channel.ProfileName(ch.ID, m.ID)
 	if spec == nil || spec.Transcribe == nil || !slices.Contains(spec.Modes, contract.Unary) || spec.AudioIn == nil {
 		return TranscribeModel{}, false
 	}

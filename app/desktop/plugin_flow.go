@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ type captionKey struct{ role, id string }
 // 供桌面音频处理读取。取消订阅、换流和关闭有同一把锁保护。
 type streamTap struct {
 	data chan contract.Frame
-	lost bool
+	stop context.CancelCauseFunc
 }
 type subscription struct {
 	port             plugin.Port
@@ -38,6 +39,7 @@ type subscription struct {
 
 // 只有本机界面能看到来源插件和最后一次准许的去向。
 type StreamInfo struct {
+	Provider string `json:"provider,omitempty"`
 	ID       uint64 `json:"id"`
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
@@ -142,7 +144,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			h.closeStream(old)
 		}
 		r.lastStream = m.Stream
-		meta := StreamInfo{Name: manifest.Name + " · " + p.Name, Kind: p.Kind, Language: lang, Received: p.Received, Session: m.Session, Source: m.Source, Rate: m.Rate}
+		meta := StreamInfo{Provider: manifest.ID, Name: manifest.Name + " · " + p.Name, Kind: p.Kind, Language: lang, Received: p.Received, Session: m.Session, Source: m.Source, Rate: m.Rate}
 		s := h.openStream(meta, routing.Source{Session: m.Session, Origin: m.Source, Track: m.Track, Speaker: m.Speaker})
 		s.owner, s.input, s.serial = r, p.ID, m.Stream
 		r.inputs[p.ID] = s
@@ -203,6 +205,7 @@ func (h *pluginHost) closeStream(s *liveStream) {
 		}
 	}
 	for reader := range s.readers {
+		reader.stop(errors.New("插件声音已结束"))
 		close(reader.data)
 		delete(s.readers, reader)
 	}
@@ -274,7 +277,7 @@ func (h *pluginHost) deliver(r *process, sub *subscription, s *liveStream, b jso
 	if h.paused && sub.port.Scope != plugin.Local {
 		return
 	}
-	h.queue(r, delivery{msg: plugin.Message{Op: "deliver", ID: sub.port.ID, Stream: s.ID, Language: s.Language, Rate: s.Rate, Value: b}, sub: sub, stream: s.ID, epoch: h.epoch})
+	h.queue(r, delivery{msg: plugin.Message{Op: "deliver", ID: sub.port.ID, Stream: s.ID, Language: s.Language, Rate: s.Rate, Value: b}, sub: sub, stream: s.ID, epoch: h.epoch, revision: sub.revision})
 }
 
 // 同一来源、同一角色、同一句话的预览只更新原行。离开该流后释放全部缓存。
@@ -321,7 +324,7 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 		select {
 		case tap.data <- f:
 		default:
-			tap.lost = true
+			tap.stop(errors.New("插件声音处理跟不上，翻译已停止"))
 			delete(s.readers, tap)
 			close(tap.data)
 		}

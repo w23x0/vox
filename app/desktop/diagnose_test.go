@@ -25,6 +25,7 @@ func checkOf(d Diagnosis, name string) Check {
 func TestDiagnose(t *testing.T) {
 	noPortal(t)
 	h := newHarness(t)
+	waitHotkey(t, h, func(s HotkeyState) bool { return !s.Checking })
 	calls := h.up.count()
 	d := h.call("diagnose", nil).(Diagnosis)
 	if c := checkOf(d, "识别模型"); c.Status != "ok" || !strings.Contains(c.Detail, "qwen-audio-3.1-asr-flash") || d.Model == "" {

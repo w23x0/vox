@@ -17,19 +17,19 @@ import (
 
 // 只有 host 为流和订阅建立联系。进程之间不共享管道、设置或其他插件的标识。
 type pluginHost struct {
-	mu             sync.Mutex
-	root           string
-	ctx            context.Context
-	cancel         context.CancelFunc
-	closed, paused bool
-	epoch, next    uint64
-	problem        string
-	plugins        map[string]*installed
-	streams        map[uint64]*liveStream
-	overlay        uint64
-	changed        chan struct{}
-	notify         func(string, any)
-	workers        sync.WaitGroup
+	mu                    sync.Mutex
+	root                  string
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	closed, paused        bool
+	epoch, next, revision uint64
+	problem               string
+	plugins               map[string]*installed
+	streams               map[uint64]*liveStream
+	overlay               uint64
+	changed               chan struct{}
+	notify                func(string, any)
+	workers               sync.WaitGroup
 }
 
 type installed struct {
@@ -54,8 +54,8 @@ type process struct {
 type delivery struct {
 	msg plugin.Message
 	// 涉及正文时在真正写入前复查，防止停用、切源、暂停后队列里的旧内容继续发。
-	sub           *subscription
-	stream, epoch uint64
+	sub                     *subscription
+	stream, epoch, revision uint64
 }
 
 func newPluginHost(ctx context.Context, dir string, notify func(string, any)) *pluginHost {
@@ -65,6 +65,7 @@ func newPluginHost(ctx context.Context, dir string, notify func(string, any)) *p
 	return h
 }
 func (h *pluginHost) signal() {
+	h.revision++
 	select {
 	case h.changed <- struct{}{}:
 	default:
@@ -250,7 +251,7 @@ func (h *pluginHost) write(r *process, w io.WriteCloser) {
 			r.queued -= len(d.msg.Value)
 			allowed := r.p.run == r && r.ctx.Err() == nil
 			if s := d.sub; s != nil {
-				allowed = allowed && r.requests[s.port.ID] == s && s.stream == d.stream && (s.port.Scope == plugin.Local || !h.paused && h.epoch == d.epoch)
+				allowed = allowed && r.requests[s.port.ID] == s && s.revision == d.revision && s.stream == d.stream && (s.port.Scope == plugin.Local || !h.paused && h.epoch == d.epoch)
 			}
 			h.mu.Unlock()
 			if allowed && enc.Encode(d.msg) != nil {

@@ -68,6 +68,8 @@ type Core struct {
 	chMu   sync.Mutex // 串行化渠道的读-改-写和重建
 	built  atomic.Pointer[built]
 
+	mic        collaborationMic
+	listen     listener
 	plugins    *pluginHost
 	dict       dictation
 	hk         hotkeys
@@ -189,6 +191,8 @@ func (c *Core) Close() {
 		return
 	}
 	c.CancelDictation()
+	c.setCollaborationMic(false)
+	c.stopListening()
 	c.plugins.close()
 	c.cancel()
 	if c.started2.Load() {
@@ -383,9 +387,11 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.State(), nil
 	}
 	switch method {
+	case "listening", "programs", "listen", "stopListening":
+		return c.listeningCall(method, params)
 	case "pluginPackages":
 		return localPackages(), nil
-	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginAction", "bindOutput", "pauseSending", "setOverlay":
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginAction", "bindOutput", "pauseSending", "setOverlay", "dismissOverlay", "collaborationMic":
 		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil

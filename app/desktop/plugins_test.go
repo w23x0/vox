@@ -98,7 +98,9 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	mustPlugin(t, h.setOverlay(s))
 	req := bindPlugin(t, h, id, s)
 	mustPlugin(t, h.action(id, "write", "第一句"))
-	awaitWorkspace(t, h, func(w Workspace) bool { return hasCaption(w, "第一句") && len(w.Plugins[0].Page.Rows) == 2 })
+	awaitWorkspace(t, h, func(w Workspace) bool {
+		return hasCaption(w, "第一句") && len(w.Plugins[0].Page.Rows) == 1 && w.Plugins[0].Page.Rows[0].Label == "我"
+	})
 	mustPlugin(t, h.action(id, "new", ""))
 	awaitWorkspace(t, h, func(w Workspace) bool {
 		return len(w.Streams) == 1 && w.Streams[0].ID != s && w.Overlay.Stream == 0 && w.Plugins[0].Requests[0].Stream == 0

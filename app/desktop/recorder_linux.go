@@ -68,3 +68,27 @@ func (r *pulseRecorder) Close() {
 		r.sys = nil
 	}
 }
+
+func (r *pulseRecorder) Programs() ([]audio.Program, error) {
+	sys, err := r.system()
+	if err != nil {
+		return nil, err
+	}
+	return sys.Programs()
+}
+
+func (r *pulseRecorder) CaptureProgram(id string, rate int, data func([]byte)) (listenCapture, error) {
+	sys, err := r.system()
+	if err != nil {
+		return nil, err
+	}
+	return sys.CaptureProgram(id, rate, data)
+}
+
+func (r *pulseRecorder) ListenPlayer(rate int) (listenPlayer, error) {
+	sys, err := r.system()
+	if err != nil {
+		return nil, err
+	}
+	return sys.Play("", rate, "Vox 译音")
+}
