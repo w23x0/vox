@@ -172,12 +172,14 @@ func decide(c choice) (Decision, error) {
 	}
 	// 一次 talk 只承载一个方向和一个目标语种，两条候选共享这份输入。
 	src := routing.Source{Session: "talk", Origin: "speaker", Track: "input"}
-	demand := routing.Demand{Source: src, Receiver: "viewer", Language: "target"}
-	hop := func(k routing.Content, delay routing.Delay) []routing.Hop {
+	voice := routing.Info{Kind: routing.Voice}
+	demand := routing.Demand{Source: src, Receiver: "viewer", Want: routing.Info{Kind: routing.Captions, Language: "target"}}
+	input := routing.Original(src, voice)
+	hop := func(k routing.Content, delay routing.Delay) routing.Hop {
 		if delay == (routing.Delay{}) && c.rtt > 0 {
 			delay = routing.Delay{Duration: c.rtt / 2, Basis: routing.Estimated}
 		}
-		return []routing.Hop{{From: src.Origin, To: demand.Receiver, Supports: k, Allowed: k, Delay: delay}}
+		return routing.Hop{ID: "talk", From: src.Origin, To: demand.Receiver, Supports: k, Allowed: k, Delay: delay}
 	}
 	estimate := func(ready time.Duration) routing.Timing {
 		if ready <= 0 {
@@ -189,13 +191,16 @@ func decide(c choice) (Decision, error) {
 	if c.peerKey == KeyToken {
 		payment = routing.Delegated
 	}
+	self := routing.Model{At: src.Origin, Name: RouteSelf, Input: voice, Output: demand.Want, Payment: routing.Own,
+		Available: c.selfOK, Authorized: c.force != RoutePeer, Elapsed: estimate(c.self)}
+	peer := routing.Model{At: demand.Receiver, Name: RoutePeer, Input: voice, Output: demand.Want, Payment: payment,
+		Available: c.peerKey != "", Authorized: c.force != RouteSelf, Elapsed: estimate(c.peer)}
 	paths := []routing.Path{
-		{ID: RouteSelf, Source: src, Language: demand.Language, Model: &routing.Model{At: src.Origin, Name: "self", Payment: routing.Own, Available: c.selfOK, Authorized: c.force != RoutePeer},
-			Elapsed: estimate(c.self), Observed: c.latency.Self, Text: hop(routing.Captions, c.latency.Captions)},
-		{ID: RoutePeer, Source: src, Language: demand.Language, Model: &routing.Model{At: demand.Receiver, Name: "peer", Payment: payment, Available: c.peerKey != "", Authorized: c.force != RouteSelf},
-			Elapsed: estimate(c.peer), Observed: c.latency.Peer, Voice: hop(routing.Voice, c.latency.Voice)},
+		{Input: input, Steps: []routing.Step{self, hop(routing.Captions, c.latency.Captions)}},
+		{Input: input, Steps: []routing.Step{hop(routing.Voice, c.latency.Voice), peer}},
 	}
-	plan, err := routing.Choose(demand, paths)
+	names := []string{RouteSelf, RoutePeer}
+	plan, err := routing.Choose(demand, paths, routing.Samples{paths[0].ID(): c.latency.Self, paths[1].ID(): c.latency.Peer})
 	for i, why := range []string{c.selfWhy, c.peerWhy} {
 		if why != "" && plan.Paths[i].Excluded != "" {
 			plan.Paths[i].Excluded = why
@@ -204,14 +209,14 @@ func decide(c choice) (Decision, error) {
 	if err != nil {
 		return d, fmt.Errorf("%w：起点调 %s，终点调 %s", ErrNoRoute, plan.Paths[0].Excluded, plan.Paths[1].Excluded)
 	}
-	d.Route, d.Reason = paths[plan.Index].ID, plan.Reason
+	d.Route, d.Reason = names[plan.Index], plan.Reason
 	if d.Route == RoutePeer {
 		d.Key = c.peerKey
 	}
 	if other := plan.Paths[1-plan.Index]; other.Excluded != "" {
-		d.Reason += "，排除 " + other.ID + "（" + other.Excluded + "）"
+		d.Reason += "，排除 " + names[1-plan.Index] + "（" + other.Excluded + "）"
 	} else {
-		d.Reason += fmt.Sprintf("，%s 首条 %s，定稿 %s", other.ID, other.Timing.First, other.Timing.Final)
+		d.Reason += fmt.Sprintf("，%s 首条 %s，定稿 %s", names[1-plan.Index], other.Timing.First, other.Timing.Final)
 	}
 	if c.force != "" {
 		d.Reason = "指定 " + d.Reason

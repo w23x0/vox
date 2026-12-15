@@ -134,7 +134,7 @@ func cmdTranslate(args []string) (result error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if plan.file != "" {
-		agreement, err := plan.start(ctx, *address, o, tr.Route, routing.Translate)
+		agreement, err := plan.start(ctx, *address, o, tr.Route, routing.Voice)
 		if err != nil {
 			return err
 		}

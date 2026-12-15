@@ -66,8 +66,10 @@ func TestAssistedDirectAndFailedDirect(t *testing.T) {
 	if _, err := peergw.DialRendezvous(f.ctx, url, aSignal, f.a, f.b.ID(), cfg); !errors.Is(err, node.ErrOffline) {
 		t.Fatalf("not online: %v", err)
 	}
-	need := captiongw.Need{Language: "en", Listener: routing.Listener{Direct: true, Receive: true}}
-	supply := captiongw.Supply{Track: "track1", Speaker: routing.Speaker{SendCaptions: true, Existing: true}}
+	need := f.need()
+	need.Channels = append(need.Channels, captiongw.Channel{ID: "rtc", Peer: f.a.ID(), Kind: routing.Captions})
+	supply := f.supply("track1")
+	supply.Offer.Input.Info = routing.Info{Kind: routing.Captions, Language: "en"}
 	_, aerr, berr := f.negotiate(need, supply, nil)
 	if !errors.Is(aerr, routing.ErrNoRoute) || !errors.Is(berr, routing.ErrNoRoute) {
 		t.Fatalf("unexpected relay A %v B %v", aerr, berr)
@@ -119,10 +121,10 @@ func TestAssistedDirectAndFailedDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	supply.Speaker.Direct = true
-	p := f.agree(need, supply, routing.Direct)
+	supply.Offer.Channels = []captiongw.Channel{{ID: "rtc", Peer: f.b.ID(), Kind: routing.Captions}}
+	p := f.agree(need, supply, "track1", "rtc")
 	source := p.a.Proposal().Demand().Source
-	out := p.run(t, captiongw.Execution{Direct: a, Existing: existing(source)}, captiongw.Execution{Direct: b})
+	out := p.run(t, captiongw.Execution{Links: map[string]*captiongw.Link{"rtc": a}, Existing: map[string]<-chan captiongw.Snapshot{"track1": existing(source)}}, captiongw.Execution{Links: map[string]*captiongw.Link{"rtc": b}})
 	checkCaptions(t, out, source)
 	if out[0].Caption.ID != "prior" {
 		t.Fatal("retranslated existing result")

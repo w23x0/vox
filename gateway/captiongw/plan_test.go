@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,16 +81,16 @@ func (f *fixture) negotiate(need captiongw.Need, supply captiongw.Supply, accept
 	return plans{a, got.plan, sender}, err, got.err
 }
 
-func (f *fixture) agree(need captiongw.Need, supply captiongw.Supply, want string) plans {
+func (f *fixture) agree(need captiongw.Need, supply captiongw.Supply, want ...string) plans {
 	f.t.Helper()
 	p, aerr, berr := f.negotiate(need, supply, nil)
 	if aerr != nil || berr != nil {
 		f.t.Fatalf("agreement A %v B %v", aerr, berr)
 	}
 	f.t.Cleanup(p.close)
-	if p.a.Proposal() != p.b.Proposal() || p.a.Choice() != want || p.b.Choice() != want {
+	if !reflect.DeepEqual(p.a.Proposal(), p.b.Proposal()) || !reflect.DeepEqual(p.a.Path(), p.b.Path()) || p.a.Choice() != p.b.Choice() || !slices.Equal(sequence(p.a.Path()), want) {
 		d, _ := p.a.Proposal().Decision()
-		f.t.Fatalf("got %q %q want %q, %+v", p.a.Choice(), p.b.Choice(), want, d)
+		f.t.Fatalf("got %q %q want %q, %+v", sequence(p.a.Path()), sequence(p.b.Path()), want, d)
 	}
 	return p
 }
@@ -133,8 +135,44 @@ func checkCaptions(t *testing.T, out []captiongw.Snapshot, want routing.Source) 
 func known(ms int) routing.Delay {
 	return routing.Delay{Duration: time.Duration(ms) * time.Millisecond, Basis: routing.Measured}
 }
-func local(ms int) routing.Local {
-	return routing.Local{Available: true, Authorized: true, Elapsed: routing.Timing{First: known(ms), Final: known(ms + 40)}}
+func local(ms int) captiongw.Local {
+	return captiongw.Local{ID: "local", Available: true, Authorized: true, Elapsed: routing.Timing{First: known(ms), Final: known(ms + 40)}}
+}
+
+func sequence(path routing.Path) []string {
+	steps := []string{path.Input.ID}
+	for _, step := range path.Steps {
+		switch s := step.(type) {
+		case routing.Hop:
+			steps = append(steps, s.ID)
+		case routing.Model:
+			steps = append(steps, s.Name)
+		}
+	}
+	return steps
+}
+func (f *fixture) supply(track string) captiongw.Supply {
+	source := routing.Source{Origin: f.a.ID(), Session: f.route.Session, Track: track}
+	return captiongw.Supply{Offer: captiongw.Offer{Input: routing.Original(source, routing.Info{Kind: routing.Voice})}, Tokens: make(map[string]string)}
+}
+func (f *fixture) received(source routing.Source, delay int) routing.Input {
+	return routing.Input{ID: "received", Source: source, At: f.b.ID(), Info: routing.Info{Kind: routing.Voice}, Elapsed: routing.Timing{First: known(delay), Final: known(delay)}}
+}
+func (f *fixture) need() captiongw.Need {
+	return captiongw.Need{Language: "en", Channels: []captiongw.Channel{{ID: "down", Peer: f.srv.Identity.ID(), Kind: routing.Captions}}}
+}
+func (f *fixture) uplink(s *captiongw.Supply, id string, kind routing.Content, token string) {
+	s.Offer.Channels = append(s.Offer.Channels, captiongw.Channel{ID: id, Peer: f.srv.Identity.ID(), Kind: kind})
+	s.Tokens[id] = token
+}
+func (f *fixture) upload(source routing.Source, channel string) captiongw.Execution {
+	return captiongw.Execution{Voices: map[string]captiongw.Voice{source.Track: pcm(source)}, Dial: map[string]captiongw.Dial{channel: f.data}}
+}
+func receiving(link *captiongw.Link) captiongw.Execution {
+	return captiongw.Execution{Links: map[string]*captiongw.Link{"down": link}}
+}
+func modelAt(ten *engine.Tenant) map[string]captiongw.LocalModel {
+	return map[string]captiongw.LocalModel{"local": {Tenant: ten, Profile: "live"}}
 }
 
 func TestGameWithoutAnyOtherVox(t *testing.T) {
@@ -156,48 +194,46 @@ func TestGameWithoutAnyOtherVox(t *testing.T) {
 }
 
 func TestNegotiatedLocations(t *testing.T) {
-	for _, where := range []string{routing.Game, routing.Relay, routing.Translate} {
+	for _, where := range []string{"receiver", "origin", "service"} {
 		t.Run(where, func(t *testing.T) {
 			f := setup(t)
 			ten, calls := dashTranslation(t, f)
 			var service *engine.Tenant
-			if where == routing.Translate {
+			if where == "service" {
 				service = ten
 			}
-			f.planning(where == routing.Relay, service, servicePolicy())
-			need := captiongw.Need{Language: "en"}
-			supply := captiongw.Supply{Track: "mic-1", Speaker: routing.Speaker{ID: "game-speaker", Utterance: "game-17"}}
+			f.planning(where == "origin", service, servicePolicy())
+			need := f.need()
+			supply := f.supply("mic-1")
+			supply.Offer.Input.Source.Speaker = "game-speaker"
+			supply.Offer.Input.Source.Utterance = "game-17"
+			source := supply.Offer.Input.Source
 			var a, b captiongw.Execution
-			if where != routing.Game {
-				b.Receive = f.open(f.b, f.issue(f.route, f.b))
-				need.Listener.Receive = true
-				a.Dial = f.data
+			var want []string
+			if where != "receiver" {
+				b = receiving(f.open(f.b, f.issue(f.route, f.b)))
 			}
 			switch where {
-			case routing.Game:
-				need.Listener.GameTrack = supply.Track
-				need.Listener.GameSpeaker = supply.Speaker.ID
-				need.Listener.GameUtterance = supply.Speaker.Utterance
-				need.Listener.Model = local(50)
-				b.Model = captiongw.LocalModel{Tenant: ten, Profile: "live"}
-			case routing.Relay:
-				supply.Speaker.Model = local(80)
-				supply.Speaker.SendCaptions = true
-				supply.RelayToken = f.issue(f.route, f.a).String()
-				a.Model = captiongw.LocalModel{Tenant: ten, Profile: "live"}
-			case routing.Translate:
+			case "receiver":
+				need.Channels = nil
+				need.Inputs = []routing.Input{f.received(source, 30)}
+				need.Models = []captiongw.Local{local(50)}
+				b.Models = modelAt(ten)
+				b.Voices = map[string]captiongw.Voice{"received": pcm(source)}
+				want = []string{"received", "local"}
+			case "origin":
+				supply.Offer.Models = []captiongw.Local{local(80)}
+				f.uplink(&supply, "text", routing.Captions, f.issue(f.route, f.a).String())
+				a = f.upload(source, "text")
+				a.Models = modelAt(ten)
+				want = []string{"mic-1", "local", "text", "down"}
+			case "service":
 				o, _ := f.translation(routing.Service)
-				supply.TranslationToken = o.Token
-				supply.Speaker.SendVoice = true
+				f.uplink(&supply, "audio", routing.Voice, o.Token)
+				a = f.upload(source, "audio")
+				want = []string{"mic-1", "audio", "live", "down"}
 			}
-			p := f.agree(need, supply, where)
-			source := p.a.Proposal().Demand().Source
-			// 未选中的一端没有模型和音频输入。
-			if where == routing.Game {
-				b.Voice = pcm(source)
-			} else {
-				a.Voice = pcm(source)
-			}
+			p := f.agree(need, supply, want...)
 			got := p.run(t, a, b)
 			checkCaptions(t, got, source)
 			if !source.SameUtterance(got[1].Source) || source.Speaker != "game-speaker" || source.Utterance != "game-17" {
@@ -221,16 +257,18 @@ func TestPlanLimitedUserGrant(t *testing.T) {
 	f.planning(false, testTenant(t, nil), policy)
 	receiver := f.open(f.b, f.issue(f.route, f.b))
 	o, _ := f.translation(routing.Delegated)
-	supply := captiongw.Supply{Track: "microphone", Speaker: routing.Speaker{SendVoice: true}, TranslationToken: o.Token}
-	need := captiongw.Need{Language: "en", Listener: routing.Listener{Receive: true}}
-	p := f.agree(need, supply, routing.Translate)
+	supply := f.supply("microphone")
+	f.uplink(&supply, "audio", routing.Voice, o.Token)
+	need := f.need()
+	p := f.agree(need, supply, supply.Offer.Input.ID, "audio", "live", "down")
 	if grants.Load() != 0 || calls.Load() != 0 {
 		t.Fatal("negotiation should not spend quota")
 	}
 	src := p.a.Proposal().Demand().Source
-	a := captiongw.Execution{Voice: pcm(src), Dial: f.data, UserGrant: captiongw.LocalModel{Tenant: owner, Profile: "mine"}}
-	checkCaptions(t, p.run(t, a, captiongw.Execution{Receive: receiver}), src)
-	if grants.Load() != 1 || calls.Load() != 1 || p.a.Proposal().Service.Payment != routing.Delegated {
+	a := f.upload(src, "audio")
+	a.UserGrants = map[string]captiongw.LocalModel{"audio": {Tenant: owner, Profile: "mine"}}
+	checkCaptions(t, p.run(t, a, receiving(receiver)), src)
+	if grants.Load() != 1 || calls.Load() != 1 || p.a.Proposal().Service.Access["audio"].Payment != routing.Delegated {
 		t.Fatal("incorrect user billing")
 	}
 }
@@ -260,8 +298,14 @@ func TestPlanOnlyDoesNotRelay(t *testing.T) {
 	}
 	c.Close()
 	f.drained()
-	need := captiongw.Need{Language: "en", Listener: routing.Listener{GameTrack: "mix", Model: local(30), Receive: true}}
-	supply := captiongw.Supply{Track: "different", Speaker: routing.Speaker{Model: local(50), SendCaptions: true, SendVoice: true}}
+	need := f.need()
+	need.Inputs = []routing.Input{f.received(f.supply("mix").Offer.Input.Source, 1)}
+	need.Models = []captiongw.Local{local(30)}
+	supply := f.supply("different")
+	supply.Offer.Models = []captiongw.Local{local(50)}
+	f.uplink(&supply, "text", routing.Captions, f.issue(f.route, f.a).String())
+	o, _ := f.translation(routing.Service)
+	f.uplink(&supply, "audio", routing.Voice, o.Token)
 	_, aerr, berr := f.negotiate(need, supply, nil)
 	if !errors.Is(aerr, routing.ErrNoRoute) || !errors.Is(berr, routing.ErrNoRoute) {
 		t.Fatalf("combined unknown sources A %v B %v", aerr, berr)
@@ -275,8 +319,15 @@ func TestBothMustAgreeAndEnforceChoice(t *testing.T) {
 	recv := f.open(f.b, f.issue(f.route, f.b))
 	send := f.issue(f.route, f.a)
 	o, _ := f.translation(routing.Service)
-	need := captiongw.Need{Language: "en", Listener: routing.Listener{GameTrack: "a", Model: local(10), GameDelay: known(10), Receive: true, Downlink: known(30)}}
-	supply := captiongw.Supply{Track: "a", Speaker: routing.Speaker{Model: local(40), SendCaptions: true, TextUplink: known(30), SendVoice: true}, RelayToken: send.String(), TranslationToken: o.Token}
+	supply := f.supply("a")
+	supply.Offer.Models = []captiongw.Local{local(40)}
+	f.uplink(&supply, "text", routing.Captions, send.String())
+	supply.Offer.Channels[0].Delay = known(30)
+	f.uplink(&supply, "audio", routing.Voice, o.Token)
+	need := f.need()
+	need.Inputs = []routing.Input{f.received(supply.Offer.Input.Source, 10)}
+	need.Models = []captiongw.Local{local(10)}
+	need.Channels[0].Delay = known(30)
 	deny := func() {
 		if _, err := f.raw(f.a, send, node.Request{Op: node.OpCaption}); !errors.Is(err, node.ErrDenied) {
 			t.Fatalf("relay %v", err)
@@ -292,31 +343,32 @@ func TestBothMustAgreeAndEnforceChoice(t *testing.T) {
 		t.Fatal(aerr, berr)
 	}
 	deny()
-	p := f.agree(need, supply, routing.Game)
+	p := f.agree(need, supply, "received", "local")
 	deny()
 	p.close()
 	recv.Close()
 	f.drained()
 	// 游戏传输变慢，直连失败，按当前发送和接收权限选字幕中继。
-	need.Listener.GameDelay = known(200)
-	need.Listener.Direct = true
+	need.Inputs[0] = f.received(supply.Offer.Input.Source, 200)
+	need.Channels = append(need.Channels, captiongw.Channel{ID: "peer", Peer: f.a.ID(), Kind: routing.Captions})
 	recv = f.open(f.b, f.issue(f.route, f.b))
-	p = f.agree(need, supply, routing.Relay)
+	p = f.agree(need, supply, "a", "local", "text", "down")
 	other := f.issue(f.route, f.a)
 	if _, err := f.raw(f.a, other, node.Request{Op: node.OpCaption}); !errors.Is(err, node.ErrDenied) {
 		t.Fatalf("replaced approved token %v", err)
 	}
 	source := p.a.Proposal().Demand().Source
-	a := captiongw.Execution{Dial: f.data, Voice: pcm(source), Model: captiongw.LocalModel{Tenant: ten, Profile: "live"}}
-	checkCaptions(t, p.run(t, a, captiongw.Execution{Receive: recv}), source)
+	a := f.upload(source, "text")
+	a.Models = modelAt(ten)
+	checkCaptions(t, p.run(t, a, receiving(recv)), source)
 	p.close()
 	f.drained()
 	// 授权撤销后只能继续用原本有权限的路线。
 	f.rev.Revoke(send.IDs()[0], send.NotAfter())
-	supply.Speaker.SendVoice = false
+	supply.Offer.Channels = supply.Offer.Channels[:1]
 	recv = f.open(f.b, f.issue(f.route, f.b))
-	p = f.agree(need, supply, routing.Game)
-	if p.b.Proposal().Service.RelayAllowed {
+	p = f.agree(need, supply, "received", "local")
+	if _, ok := p.b.Proposal().Service.Access["text"]; ok {
 		t.Fatal("revoked grant advertised")
 	}
 	recv.Close()
@@ -331,12 +383,13 @@ func TestPlanStopsInFlightWhenControlLost(t *testing.T) {
 			f.planning(false, ten, servicePolicy())
 			receiver := f.open(f.b, f.issue(f.route, f.b))
 			o, _ := f.translation(routing.Service)
-			supply := captiongw.Supply{Track: "mic", Speaker: routing.Speaker{SendVoice: true}, TranslationToken: o.Token}
-			need := captiongw.Need{Language: "en", Listener: routing.Listener{Receive: true}}
-			p := f.agree(need, supply, routing.Translate)
+			supply := f.supply("mic")
+			f.uplink(&supply, "audio", routing.Voice, o.Token)
+			need := f.need()
+			p := f.agree(need, supply, supply.Offer.Input.ID, "audio", "live", "down")
 			src := p.a.Proposal().Demand().Source
 			done := make(chan error, 1)
-			go func() { done <- p.a.Run(captiongw.Execution{Voice: pcm(src), Dial: f.data}) }()
+			go func() { done <- p.a.Run(f.upload(src, "audio")) }()
 			if c, err := receiver.Recv(f.ctx); err != nil || c.Final {
 				t.Fatal(c, err)
 			}
@@ -370,27 +423,41 @@ func TestPlanStopsInFlightWhenControlLost(t *testing.T) {
 func TestNegotiationUsesReceiptTimesOnlyAfterAuthorization(t *testing.T) {
 	f := setup(t)
 	f.planning(true, fakeTenant(t, "ok"), servicePolicy())
-	need := captiongw.Need{Language: "en", Listener: routing.Listener{GameTrack: "a", GameDelay: known(50), Model: local(30), Receive: true}}
-	need.Listener.Observed = routing.Samples{
-		Relay:     routing.Timing{First: known(20), Final: known(110)},
-		Translate: routing.Timing{First: known(20), Final: known(70)},
-	}
 	o, _ := f.translation(routing.Service)
-	supply := captiongw.Supply{Track: "a", Speaker: routing.Speaker{Model: local(200), SendCaptions: true, SendVoice: true}, RelayToken: f.issue(f.route, f.a).String(), TranslationToken: o.Token}
-	for _, want := range []string{routing.Translate, routing.Relay, routing.Game} {
+	supply := f.supply("a")
+	supply.Offer.Models = []captiongw.Local{local(200)}
+	f.uplink(&supply, "text", routing.Captions, f.issue(f.route, f.a).String())
+	f.uplink(&supply, "audio", routing.Voice, o.Token)
+	need := f.need()
+	need.Inputs = []routing.Input{f.received(supply.Offer.Input.Source, 50)}
+	need.Models = []captiongw.Local{local(30)}
+	link := f.open(f.b, f.issue(f.route, f.b))
+	p := f.agree(need, supply, "received", "local")
+	d, _ := p.a.Proposal().Decision()
+	need.Observed = make(routing.Samples)
+	for _, path := range d.Paths {
+		switch strings.Join(sequence(path.Path), "/") {
+		case "a/local/text/down":
+			need.Observed[path.ID()] = routing.Timing{First: known(20), Final: known(110)}
+		case "a/audio/live/down":
+			need.Observed[path.ID()] = routing.Timing{First: known(20), Final: known(70)}
+		}
+	}
+	p.close()
+	link.Close()
+	f.drained()
+	for i, want := range [][]string{{"a", "audio", "live", "down"}, {"a", "local", "text", "down"}, {"received", "local"}} {
 		link := f.open(f.b, f.issue(f.route, f.b))
-		p := f.agree(need, supply, want)
+		p := f.agree(need, supply, want...)
 		d, _ := p.a.Proposal().Decision()
-		if want != routing.Game && d.Paths[d.Index].Timing.First.Basis != routing.Measured {
+		if i < 2 && d.Paths[d.Index].Timing.First.Basis != routing.Measured {
 			t.Fatal(d)
 		}
 		p.close()
 		link.Close()
 		f.drained()
-		if want == routing.Translate {
-			supply.Speaker.SendVoice = false
-		} else {
-			supply.Speaker.SendCaptions = false
+		if len(supply.Offer.Channels) > 0 {
+			supply.Offer.Channels = supply.Offer.Channels[:len(supply.Offer.Channels)-1]
 		}
 	}
 }
@@ -399,24 +466,24 @@ func TestPlanDoesNotMisreportSpentQuotaAsMissingConsent(t *testing.T) {
 	f := setup(t)
 	ten := fakeTenant(t, "ok")
 	f.planning(false, ten, servicePolicy())
-	need := captiongw.Need{Language: "en", Listener: routing.Listener{Receive: true}}
+	need := f.need()
 	o, _ := f.translation(routing.Service)
-	supply := captiongw.Supply{Track: "a", Speaker: routing.Speaker{SendVoice: true}, TranslationToken: o.Token}
+	supply := f.supply("a")
+	f.uplink(&supply, "audio", routing.Voice, o.Token)
 	b := f.open(f.b, f.issue(f.route, f.b))
-	first := f.agree(need, supply, routing.Translate)
+	first := f.agree(need, supply, "a", "audio", "live", "down")
 	src := first.a.Proposal().Demand().Source
-	checkCaptions(t, first.run(t, captiongw.Execution{Voice: pcm(src), Dial: f.data}, captiongw.Execution{Receive: b}), src)
+	checkCaptions(t, first.run(t, f.upload(src, "audio"), receiving(b)), src)
 	first.close()
 	f.drained()
 	// 第二次只有本机获准的模型还可用，即使上次代译的计时更快。
-	need.Listener.GameTrack = "a"
-	need.Listener.Model = local(500)
-	need.Listener.GameDelay = known(100)
-	need.Listener.Observed.Translate = routing.Timing{First: known(20), Final: known(50)}
+	need.Inputs = []routing.Input{f.received(src, 100)}
+	need.Models = []captiongw.Local{local(500)}
+	need.Observed = routing.Samples{first.a.Choice(): {First: known(20), Final: known(50)}}
 	b = f.open(f.b, f.issue(f.route, f.b))
-	second := f.agree(need, supply, routing.Game)
-	so := second.a.Proposal().Service
-	if !so.TranslationAllowed || !so.AtLimit || !so.Elapsed.First.Known() || !so.Elapsed.Final.Known() {
+	second := f.agree(need, supply, "received", "local")
+	so, ok := second.a.Proposal().Service.Access["audio"]
+	if !ok || !so.AtLimit || !so.Elapsed.First.Known() || !so.Elapsed.Final.Known() {
 		t.Fatal(so)
 	}
 	d, err := second.b.Proposal().Decision()
@@ -425,7 +492,7 @@ func TestPlanDoesNotMisreportSpentQuotaAsMissingConsent(t *testing.T) {
 	}
 	var reason string
 	for _, path := range d.Paths {
-		if path.ID == routing.Translate {
+		if slices.Contains(sequence(path.Path), "audio") {
 			reason = path.Excluded
 		}
 	}
@@ -444,7 +511,9 @@ func TestReceiverRevokedAfterVoteBeforeAudio(t *testing.T) {
 	link := f.open(f.b, recv)
 	defer link.Close()
 	o, _ := f.translation(routing.Service)
-	p := f.agree(captiongw.Need{Language: "en", Listener: routing.Listener{Receive: true}}, captiongw.Supply{Track: "mic", Speaker: routing.Speaker{SendVoice: true}, TranslationToken: o.Token}, routing.Translate)
+	supply := f.supply("mic")
+	f.uplink(&supply, "audio", routing.Voice, o.Token)
+	p := f.agree(f.need(), supply, "mic", "audio", "live", "down")
 	f.rev.Revoke(recv.IDs()[0], recv.NotAfter())
 	if n := f.srv.Recheck(); n != 1 {
 		t.Fatal(n)
@@ -457,7 +526,7 @@ func TestReceiverRevokedAfterVoteBeforeAudio(t *testing.T) {
 			t.Fatal("invalid route still active")
 		}
 	}
-	err := p.a.Run(captiongw.Execution{Voice: pcm(p.a.Proposal().Demand().Source), Dial: f.data})
+	err := p.a.Run(f.upload(p.a.Proposal().Demand().Source, "audio"))
 	if err == nil || len(ten.Sessions()) != 0 {
 		t.Fatal("started after revocation")
 	}

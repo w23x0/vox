@@ -25,7 +25,7 @@ func planOptions(fs *flag.FlagSet) *planFlags {
 }
 
 // 两个命令只声明各自实际能走的通道。要一起比较游戏语音、直连等路线用 Go 接口。
-func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions, r captiongw.Route, choice string) (*captiongw.Agreement, error) {
+func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions, r captiongw.Route, content routing.Content) (*captiongw.Agreement, error) {
 	raw, err := os.ReadFile(p.file)
 	if err != nil {
 		return nil, err
@@ -39,12 +39,13 @@ func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions
 	if err != nil || !plan.Addr().Equal(proof.Addr()) {
 		return nil, stream.ErrWrongStream
 	}
+	server := stream.EncodeID(plan.Addr().Owner)
 	who := captiongw.Participant{EstimateTransport: true}
 	if data.Identity.ID() == r.To {
 		if p.track != "" {
 			return nil, errors.New("接收端只需选择译文语言，不能指定发声者的 -track")
 		}
-		who.Need = &captiongw.Need{Language: r.Language, Listener: routing.Listener{Receive: true}}
+		who.Need = &captiongw.Need{Language: r.Language, Channels: []captiongw.Channel{{ID: "downlink", Peer: server, Kind: routing.Captions}}}
 	} else {
 		if p.track == "" {
 			return nil, errors.New("协商发送时需要 -track 标识本次原声流")
@@ -53,14 +54,15 @@ func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions
 			if lang != r.Language {
 				return captiongw.Supply{}, errors.New("接收方需要的语种与凭证不符")
 			}
-			supply := captiongw.Supply{Track: p.track}
-			if choice == routing.Relay {
-				supply.Speaker.Existing = true
-				supply.Speaker.SendCaptions = true
-				supply.RelayToken = data.Token
-			} else {
-				supply.Speaker.SendVoice = true
-				supply.TranslationToken = data.Token
+			source := routing.Source{Session: r.Session, Origin: r.From, Track: p.track}
+			input := routing.Original(source, routing.Info{Kind: routing.Voice})
+			if content == routing.Captions {
+				input.Info = routing.Info{Kind: routing.Captions, Language: lang}
+				input.Elapsed = routing.Timing{}
+			}
+			supply := captiongw.Supply{
+				Offer:  captiongw.Offer{Input: input, Channels: []captiongw.Channel{{ID: "uplink", Peer: server, Kind: content}}},
+				Tokens: map[string]string{"uplink": data.Token},
 			}
 			return supply, nil
 		}
@@ -72,11 +74,21 @@ func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions
 		d, err := proposal.Decision()
 		if err != nil {
 			for _, assessment := range d.Paths {
-				fmt.Fprintln(os.Stderr, assessment.ID, assessment.Excluded)
+				fmt.Fprintln(os.Stderr, assessment.Path, assessment.Excluded)
 			}
 			return false
 		}
-		return choice == "" || d.Paths[d.Index].ID == choice
+		for _, step := range d.Paths[d.Index].Steps {
+			if h, ok := step.(routing.Hop); ok && h.Supports == content {
+				if data.Identity.ID() == r.From && h.From == r.From && h.To == server {
+					return true
+				}
+				if data.Identity.ID() == r.To && h.From == server && h.To == r.To {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	conn, err := streamws.Dial(ctx, url)
 	if err != nil {

@@ -135,7 +135,7 @@ func (m *member) read(r *round) {
 			r.stop(node.ErrOffline)
 			return
 		}
-		if msg.JSON == nil || len(msg.JSON) > 16384 {
+		if msg.JSON == nil || len(msg.JSON) > maxPlanMessage {
 			r.stop(node.ErrBadRequest)
 			return
 		}
@@ -160,8 +160,9 @@ func (m *member) recv(ctx context.Context, v any) error {
 }
 
 func (p *Planner) agree(ctx context.Context, pair Pair, r *round) error {
+	server := stream.EncodeID(r.a.caller.Grant.Addr.Owner)
 	var need Need
-	if err := r.b.recv(ctx, &need); err != nil || !need.valid() {
+	if err := r.b.recv(ctx, &need); err != nil || !need.valid(pair, server) {
 		return node.ErrBadRequest
 	}
 	if err := r.a.conn.SendJSON(ctx, need.Language); err != nil {
@@ -171,33 +172,34 @@ func (p *Planner) agree(ctx context.Context, pair Pair, r *round) error {
 	if err := r.a.recv(ctx, &supply); err != nil {
 		return err
 	}
-	proposal := Proposal{Pair: pair, Need: need, Track: supply.Track, Speaker: supply.Speaker}
-	if !proposal.valid() {
+	proposal := Proposal{Pair: pair, Need: need, Offer: supply.Offer}
+	if !supply.Offer.valid(pair, server, need.Language) {
 		return node.ErrBadRequest
 	}
 	s, dst, rights := p.capabilities(r.a.caller, proposal.Route(), supply)
 	proposal.Service = s
 	for _, m := range []*member{r.a, r.b} {
-		if err := m.conn.SendJSON(ctx, proposal); err != nil {
-			return node.ErrOffline
+		if err := sendControl(ctx, m.conn, proposal); err != nil {
+			return err
 		}
 	}
 	d, err := proposal.Decision()
 	if err != nil {
 		return node.ErrNoRoute
 	}
-	choice := d.Paths[d.Index].ID
+	path := d.Paths[d.Index].Path
+	choice := vote(proposal, path)
 	for _, m := range []*member{r.a, r.b} {
 		var vote string
 		if err := m.recv(ctx, &vote); err != nil || vote != choice {
 			return node.ErrDenied
 		}
 	}
-	if choice == routing.Relay || choice == routing.Translate {
+	if h, hasUplink := uplink(path, server); hasUplink {
 		// 表决期间接收端、撤权名单或额度可能变动，执行前再验证一次。
 		_, current, again := p.capabilities(r.a.caller, proposal.Route(), supply)
-		id, ok := again[choice]
-		if !ok || current != dst || dst == nil || id != rights[choice] {
+		id, ok := again[h.ID]
+		if !ok || current != dst || dst == nil || id != rights[h.ID] {
 			return node.ErrDenied
 		}
 		if !p.authorize(proposal.Route(), r, dst, id) {
@@ -283,33 +285,52 @@ func (p *Planner) verify(c node.Caller, raw string, right stream.Rights, op stri
 	return g
 }
 
-func (p *Planner) capabilities(c node.Caller, route Route, a Supply) (routing.ServiceOffer, *receiver, map[string]stream.TokenID) {
-	so := routing.ServiceOffer{ID: stream.EncodeID(c.Grant.Addr.Owner), Relay: p.relay, Translate: p.translator != nil}
+func (p *Planner) capabilities(c node.Caller, route Route, supply Supply) (Service, *receiver, map[string]stream.TokenID) {
+	so := Service{ID: stream.EncodeID(c.Grant.Addr.Owner), Access: make(map[string]Access)}
 	ids := make(map[string]stream.TokenID)
 	p.server.mu.Lock()
 	dst := p.server.waiting[route]
-	so.Receivable = dst != nil && !dst.claimed && dst.ctx.Err() == nil
+	so.Receiving = dst != nil && !dst.claimed && dst.ctx.Err() == nil
 	p.server.mu.Unlock()
-	if p.relay && a.Speaker.SendCaptions {
-		if g := p.verify(c, a.RelayToken, stream.RightCaption, node.OpCaption); g != nil {
-			if got, err := routeFor(g, c.ID); err == nil && got == route {
-				so.RelayAllowed = true
-				ids[routing.Relay] = g.IDs[0]
-			}
+	for _, ch := range supply.Offer.Channels {
+		if ch.Peer != so.ID {
+			continue
 		}
-	}
-	if p.translator != nil && a.Speaker.SendVoice && !a.Speaker.Existing {
-		if g := p.verify(c, a.TranslationToken, stream.RightTranslate, node.OpTranslate); g != nil {
-			if tr, err := translationFor(g, c.ID); err == nil && tr.Route == route {
-				so.TranslationAllowed = true
-				if m, err := p.translator.model(tr); err == nil {
-					so.Profile, so.Payment = tr.Profile, tr.Payment
-					so.Elapsed = p.translator.timing(tr)
-					so.AtLimit = !p.translator.available(g.IDs[0], m.spec.AudioIn.Rate)
-					if !so.AtLimit {
-						ids[routing.Translate] = g.IDs[0]
-					}
-				}
+		raw := supply.Tokens[ch.ID]
+		switch ch.Kind {
+		case routing.Captions:
+			if !p.relay {
+				continue
+			}
+			g := p.verify(c, raw, stream.RightCaption, node.OpCaption)
+			if g == nil {
+				continue
+			}
+			if got, err := routeFor(g, c.ID); err != nil || got != route {
+				continue
+			}
+			so.Access[ch.ID] = Access{}
+			ids[ch.ID] = g.IDs[0]
+		case routing.Voice:
+			if p.translator == nil || supply.Offer.Input.Info.Kind != routing.Voice {
+				continue
+			}
+			g := p.verify(c, raw, stream.RightTranslate, node.OpTranslate)
+			if g == nil {
+				continue
+			}
+			tr, err := translationFor(g, c.ID)
+			if err != nil || tr.Route != route {
+				continue
+			}
+			m, err := p.translator.model(tr)
+			if err != nil {
+				continue
+			}
+			limited := !p.translator.available(g.IDs[0], m.spec.AudioIn.Rate)
+			so.Access[ch.ID] = Access{Profile: tr.Profile, Payment: tr.Payment, Elapsed: p.translator.timing(tr), AtLimit: limited}
+			if !limited {
+				ids[ch.ID] = g.IDs[0]
 			}
 		}
 	}

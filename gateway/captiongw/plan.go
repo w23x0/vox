@@ -2,8 +2,13 @@ package captiongw
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,53 +44,6 @@ func planFor(g *stream.Grant, id string) (Pair, error) {
 	return Pair{r.Session, r.From, r.To}, nil
 }
 
-// Need 只包含本次接收涉及的能力，不列已安装的插件。
-type Need struct {
-	Language string
-	Listener routing.Listener
-}
-
-// Supply 是发声者获准提供的内容。Track 是本次可确认的来源标识。
-// RelayToken 和 TranslationToken 只发给签发者核验，不转给听者。它们是 Vox 的
-// 节点凭证，不是厂商令牌。后者只会在选定代译、建立独立连接之后按需签发。
-type Supply struct {
-	Track            string
-	Speaker          routing.Speaker
-	RelayToken       string
-	TranslationToken string
-}
-
-// Proposal 只含选路所需的事实，三方都用 Decision 计算并校验同一条路线。
-type Proposal struct {
-	Pair    Pair
-	Need    Need
-	Track   string
-	Speaker routing.Speaker
-	Service routing.ServiceOffer
-}
-
-func (p Proposal) Route() Route { return p.Pair.route(p.Need.Language) }
-func (p Proposal) Demand() routing.Demand {
-	return routing.Demand{Source: routing.Source{Session: p.Pair.Session, Origin: p.Pair.From, Track: p.Track, Speaker: p.Speaker.ID, Utterance: p.Speaker.Utterance}, Receiver: p.Pair.To, Language: p.Need.Language}
-}
-
-func (p Proposal) Decision() (routing.Decision, error) {
-	d := p.Demand()
-	return routing.Choose(d, routing.Candidates(d, p.Speaker, p.Need.Listener, p.Service))
-}
-
-func optionalID(id string) bool { return id == "" || sessionName.MatchString(id) }
-
-func (n Need) valid() bool {
-	l := n.Listener
-	return l.Observed.Valid() && l.GameDelay.Valid() && l.Downlink.Valid() && l.Model.Elapsed.Valid() && len(n.Language) <= 35 && languageTag.MatchString(n.Language) && n.Language == strings.ToLower(n.Language) && optionalID(l.GameTrack) && optionalID(l.GameSpeaker) && optionalID(l.GameUtterance)
-}
-
-func (p Proposal) valid() bool {
-	s := p.Speaker
-	return optionalID(s.ID) && optionalID(s.Utterance) && p.Service.Elapsed.Valid() && s.DirectDelay.Valid() && s.Model.Elapsed.Valid() && s.VoiceUplink.Valid() && s.TextUplink.Valid() && p.Need.valid() && sessionName.MatchString(p.Track) && p.Route().validate() == nil
-}
-
 // Participant 两个角色取其一。发声者在知道目标语种后再检查可用模型和授权。
 // Accept 可以按当前用户设置否决某个提案。未提供时只按声明的能力和授权判断。
 type Participant struct {
@@ -101,7 +59,7 @@ type Participant struct {
 // 同一份协议仅供本端执行一次。改显示位置不需要重新协商。
 type Agreement struct {
 	proposal Proposal
-	choice   string
+	path     routing.Path
 	sender   bool
 	ctx      context.Context
 	stop     context.CancelCauseFunc
@@ -111,10 +69,77 @@ type Agreement struct {
 	used     atomic.Bool
 }
 
-func (a *Agreement) Proposal() Proposal       { return a.proposal }
-func (a *Agreement) Choice() string           { return a.choice }
+func (a *Agreement) Proposal() Proposal       { return a.proposal.clone() }
+func (a *Agreement) Choice() string           { return a.path.ID() }
 func (a *Agreement) Context() context.Context { return a.ctx }
 func (a *Agreement) Close() error             { a.stop(context.Canceled); return a.conn.Close() }
+
+// Path 返回实际选中的输入和步骤副本。Choice 对应它的计时标识。
+func (a *Agreement) Path() routing.Path {
+	return routing.Path{Input: a.path.Input, Steps: slices.Clone(a.path.Steps)}
+}
+
+const maxPlanMessage = 16 << 10
+
+// vote 包含本次发言和双方看到的完整声明。不能用可跨句复用的计时标识来授权。
+func vote(p Proposal, path routing.Path) string {
+	raw, _ := json.Marshal(struct {
+		Proposal Proposal
+		Path     routing.Path
+	}{p, path})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func sendControl(ctx context.Context, c *node.TalkConn, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil || len(b) > maxPlanMessage {
+		return node.ErrBadRequest
+	}
+	return c.SendJSON(ctx, json.RawMessage(b))
+}
+
+func estimate(channels []Channel, server string, transport routing.Delay) {
+	for i, ch := range channels {
+		if ch.Peer == server && ch.Delay == (routing.Delay{}) {
+			channels[i].Delay = transport
+		}
+	}
+}
+
+func uplink(path routing.Path, server string) (routing.Hop, bool) {
+	for _, step := range path.Steps {
+		if h, ok := step.(routing.Hop); ok && h.To == server {
+			return h, true
+		}
+	}
+	return routing.Hop{}, false
+}
+
+// selectedToken 只允许使用所选上行声明的凭证，不能借另一条获准通道换模型或换付款方。
+func selectedToken(p Proposal, path routing.Path, supply Supply, id *stream.Identity) (string, error) {
+	h, ok := uplink(path, p.Service.ID)
+	if !ok {
+		return "", nil
+	}
+	o := node.DialOptions{Identity: id, Token: supply.Tokens[h.ID]}
+	switch h.Supports {
+	case routing.Captions:
+		r, err := AuthorizedRoute(o)
+		if err != nil || r != p.Route() {
+			return "", stream.ErrForbidden
+		}
+	case routing.Voice:
+		a := p.Service.Access[h.ID]
+		tr, err := AuthorizedTranslation(o)
+		if err != nil || tr.Route != p.Route() || tr.Profile != a.Profile || tr.Payment != a.Payment {
+			return "", stream.ErrForbidden
+		}
+	default:
+		return "", stream.ErrForbidden
+	}
+	return o.Token, nil
+}
 
 func receiveControl(ctx context.Context, c *node.TalkConn, v any) error {
 	m, err := c.Recv(ctx)
@@ -124,7 +149,7 @@ func receiveControl(ctx context.Context, c *node.TalkConn, v any) error {
 	if m.Done && m.Err != nil {
 		return m.Err
 	}
-	if !strictJSON(m.JSON, v) {
+	if len(m.JSON) > maxPlanMessage || !strictJSON(m.JSON, v) {
 		return node.ErrBadRequest
 	}
 	return nil
@@ -175,36 +200,32 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 			tc.Close()
 		}
 	}()
+	server := stream.EncodeID(g.Addr.Owner)
 	var need Need
 	var supply Supply
 	if sender {
 		if err = receiveControl(wait, tc, &need.Language); err != nil {
 			return nil, err
 		}
-		if !need.valid() {
+		if !validLanguage(need.Language) {
 			return nil, node.ErrBadRequest
 		}
-		supply, err = who.Offer(need.Language)
+		local, err := who.Offer(need.Language)
 		if err != nil {
 			return nil, err
 		}
-		if supply.Speaker.TextUplink == (routing.Delay{}) && supply.Speaker.SendCaptions {
-			supply.Speaker.TextUplink = transport
-		}
-		if supply.Speaker.VoiceUplink == (routing.Delay{}) && supply.Speaker.SendVoice {
-			supply.Speaker.VoiceUplink = transport
-		}
-		if !sessionName.MatchString(supply.Track) {
+		supply.Offer = local.Offer.clone()
+		if !supply.Offer.valid(pair, server, need.Language) {
 			return nil, node.ErrBadRequest
 		}
-		// 不发未同意的凭证，不向另一台服务器转发第三方签发的凭证。
-		if !supply.Speaker.SendCaptions {
-			supply.RelayToken = ""
-		}
-		if !supply.Speaker.SendVoice || supply.Speaker.Existing {
-			supply.TranslationToken = ""
-		}
-		for _, raw := range []string{supply.RelayToken, supply.TranslationToken} {
+		estimate(supply.Offer.Channels, server, transport)
+		// 只将本次声明的上行凭证交给签发它的服务。直连和已撤下通道的凭证不出本机。
+		supply.Tokens = make(map[string]string)
+		for _, ch := range supply.Offer.Channels {
+			if ch.Peer != server || ch.Kind == routing.Voice && supply.Offer.Input.Info.Kind != routing.Voice {
+				continue
+			}
+			raw := local.Tokens[ch.ID]
 			if raw == "" {
 				continue
 			}
@@ -212,20 +233,19 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 			if e != nil || !proof.Addr().Equal(g.Addr) {
 				return nil, stream.ErrForbidden
 			}
+			supply.Tokens[ch.ID] = raw
 		}
-		if err = tc.SendJSON(wait, supply); err != nil {
+		if err = sendControl(wait, tc, supply); err != nil {
 			return nil, err
 		}
 	} else {
-		need = *who.Need
+		need = who.Need.clone()
 		need.Language = strings.ToLower(need.Language)
-		if need.Listener.Receive && need.Listener.Downlink == (routing.Delay{}) {
-			need.Listener.Downlink = transport
-		}
-		if !need.valid() {
+		estimate(need.Channels, server, transport)
+		if !need.valid(pair, server) {
 			return nil, node.ErrBadRequest
 		}
-		if err = tc.SendJSON(wait, need); err != nil {
+		if err = sendControl(wait, tc, need); err != nil {
 			return nil, err
 		}
 	}
@@ -233,11 +253,12 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 	if err = receiveControl(wait, tc, &proposal); err != nil {
 		return nil, err
 	}
-	if !proposal.valid() || proposal.Pair != pair || (!sender && proposal.Need != need) || proposal.Need.Language != need.Language || proposal.Service.ID != stream.EncodeID(g.Addr.Owner) || (sender && (proposal.Track != supply.Track || proposal.Speaker != supply.Speaker)) {
+	if !proposal.valid() || proposal.Pair != pair || proposal.Service.ID != server || proposal.Need.Language != need.Language ||
+		!sender && !reflect.DeepEqual(proposal.Need, need) || sender && !reflect.DeepEqual(proposal.Offer, supply.Offer) {
 		return nil, stream.ErrForbidden
 	}
 	decision, err := proposal.Decision()
-	permitted := who.Accept == nil || who.Accept(proposal)
+	permitted := who.Accept == nil || who.Accept(proposal.clone())
 	if err != nil {
 		return nil, err
 	}
@@ -245,24 +266,15 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 		_ = tc.SendJSON(wait, "decline")
 		return nil, node.ErrDenied
 	}
-	choice := decision.Paths[decision.Index].ID
+	path := decision.Paths[decision.Index].Path
 	var token string
 	if sender {
-		switch choice {
-		case routing.Relay:
-			token = supply.RelayToken
-			r, e := AuthorizedRoute(node.DialOptions{Identity: o.Identity, Token: token})
-			if e != nil || r != proposal.Route() {
-				return nil, stream.ErrForbidden
-			}
-		case routing.Translate:
-			token = supply.TranslationToken
-			tr, e := AuthorizedTranslation(node.DialOptions{Identity: o.Identity, Token: token})
-			if e != nil || tr.Route != proposal.Route() || tr.Profile != proposal.Service.Profile || tr.Payment != proposal.Service.Payment {
-				return nil, stream.ErrForbidden
-			}
+		token, err = selectedToken(proposal, path, supply, o.Identity)
+		if err != nil {
+			return nil, err
 		}
 	}
+	choice := vote(proposal, path)
 	if err = tc.SendJSON(wait, choice); err != nil {
 		return nil, err
 	}
@@ -274,7 +286,7 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 		return nil, node.ErrDenied
 	}
 	live, stop := context.WithCancelCause(ctx)
-	result := &Agreement{proposal: proposal, choice: choice, sender: sender, ctx: live, stop: stop, conn: tc, identity: o.Identity, token: token}
+	result := &Agreement{proposal: proposal, path: path, sender: sender, ctx: live, stop: stop, conn: tc, identity: o.Identity, token: token}
 	ok = true
 	go func() {
 		defer tc.Close()

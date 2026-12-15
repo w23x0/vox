@@ -11,18 +11,20 @@ import (
 	"github.com/w23x0/Vox/stream"
 )
 
-// Execution 是本机的输入输出。执行器只读取选中路线需要的项。
-// 直连时双方提供已认证的 Direct。服务端送字幕时听者先建好 Receive，
-// 发声者的 Dial 只在获准经服务端传输时才会调用。
+// Dial 只用来连接这一条已获准的服务器上行。
+type Dial func(context.Context) (stream.Conn, error)
+
+// Execution 按协商时的别名绑定本机资源。Voices 和 Existing 用输入 ID，Models
+// 用本机模型 ID，Links、Dial 和 UserGrants 用通道 ID。缺少所选资源就停止。
+// 直传时双方提供已认证的 Link。经服务器传输时接收方先订阅，发送方提供 Dial。
 type Execution struct {
-	Voice     Voice
-	Model     LocalModel
-	Existing  <-chan Snapshot
-	Display   Display
-	Direct    *Link
-	Receive   *Link
-	Dial      func(context.Context) (stream.Conn, error)
-	UserGrant LocalModel // 仅受限用户代译使用，与本机翻译模型分开
+	Voices     map[string]Voice
+	Models     map[string]LocalModel
+	Existing   map[string]<-chan Snapshot
+	Display    Display
+	Links      map[string]*Link
+	Dial       map[string]Dial
+	UserGrants map[string]LocalModel // 仅用于受限用户代译
 }
 
 // Run 在本机执行协商结果，绝不换路、重放原声或更换付款方。失败或断线要重新协商。
@@ -41,61 +43,118 @@ func (a *Agreement) Run(e Execution) error {
 	return a.Finish()
 }
 
+// 只取路径在本机的步骤。字幕协议中的本机输入来自已取得的副本或一条
+// 字幕下行，可以在本地处理一次，最后交给本机显示或一条获准的上行。
 func (a *Agreement) execute(e Execution) error {
-	p := a.proposal
-	if a.choice == routing.Game {
-		if a.sender {
+	me := a.identity.ID()
+	in := a.path.Input
+	var send, recv routing.Hop
+	var local routing.Model
+	for _, step := range a.path.Steps {
+		switch s := step.(type) {
+		case routing.Hop:
+			if s.From == me {
+				send = s
+			}
+			if s.To == me {
+				recv = s
+			}
+		case routing.Model:
+			if s.At == me {
+				local = s
+			}
+		default:
+			return node.ErrNoRoute
+		}
+	}
+	if recv.ID != "" {
+		server := recv.From
+		if server == a.proposal.Pair.From {
+			// 端到端字幕入口由接收端本机认证。
+			server = me
+		}
+		link := e.Links[recv.ID]
+		if recv.Supports != routing.Captions || !a.matches(link, server) {
+			return stream.ErrForbidden
+		}
+		return a.display(link, e.Display)
+	}
+	if in.At != me {
+		// 对端已取得输入，自己无需采集、发送或调用。
+		if a.sender && in.At == a.proposal.Pair.To && send.ID == "" && local.Name == "" {
 			return nil
 		}
-		if e.Voice.Source != p.Demand().Source {
-			return contract.ErrBadInput
-		}
-		return TranslateLocal(a.ctx, e.Voice, p.Need.Language, e.Model, e.Display)
-	}
-	if a.choice == routing.Direct {
-		if !a.matches(e.Direct, p.Pair.To) {
-			return stream.ErrForbidden
-		}
-		if a.sender {
-			return a.sendCaptions(e, e.Direct)
-		}
-		return a.display(e.Direct, e.Display)
-	}
-	if !a.sender {
-		if !a.matches(e.Receive, p.Service.ID) {
-			return stream.ErrForbidden
-		}
-		return a.display(e.Receive, e.Display)
-	}
-	if e.Dial == nil {
 		return node.ErrNoRoute
 	}
-	if a.choice == routing.Translate && (e.Voice.Source != p.Demand().Source || e.Voice.Frames == nil) {
-		return contract.ErrBadInput
+	if send.Supports == routing.Voice {
+		return a.sendVoice(e, send)
 	}
-	conn, err := e.Dial(a.ctx)
+	produce, err := a.producer(e, local)
 	if err != nil {
 		return err
 	}
-	o := node.DialOptions{Identity: a.identity, Token: a.token}
-	if a.choice == routing.Relay {
-		link, err := Open(a.ctx, conn, o)
+	if send.ID == "" {
+		if a.sender || e.Display == nil {
+			return contract.ErrBadInput
+		}
+		return produce(a.ctx, e.Display)
+	}
+	if send.Supports != routing.Captions {
+		return node.ErrNoRoute
+	}
+	link := e.Links[send.ID]
+	if send.To == a.proposal.Service.ID {
+		conn, err := a.dial(e, send)
 		if err != nil {
 			return err
 		}
-		return a.sendCaptions(e, link)
+		link, err = Open(a.ctx, conn, node.DialOptions{Identity: a.identity, Token: a.token})
+		if err != nil {
+			return err
+		}
+	} else if !a.matches(link, send.To) {
+		return stream.ErrForbidden
 	}
-	tr := Translation{Route: p.Route(), Profile: p.Service.Profile, Payment: p.Service.Payment}
-	opt := TranslationOptions{Expected: tr, AllowVoice: p.Speaker.SendVoice}
+	return a.sendCaptions(produce, link)
+}
+
+func (a *Agreement) dial(e Execution, ch routing.Hop) (stream.Conn, error) {
+	dial := e.Dial[ch.ID]
+	if dial == nil || ch.To != a.proposal.Service.ID || a.token == "" {
+		return nil, node.ErrNoRoute
+	}
+	return dial(a.ctx)
+}
+
+func (a *Agreement) sendVoice(e Execution, ch routing.Hop) error {
+	in := a.path.Input
+	voice := e.Voices[in.ID]
+	if in.Info.Kind != routing.Voice || voice.Source != in.Source || voice.Frames == nil {
+		return contract.ErrBadInput
+	}
+	access, ok := a.proposal.Service.Access[ch.ID]
+	tr := Translation{Route: a.proposal.Route(), Profile: access.Profile, Payment: access.Payment}
+	if !ok || !tr.validModel() || access.AtLimit {
+		return stream.ErrForbidden
+	}
+	opt := TranslationOptions{Expected: tr, AllowVoice: true}
 	if tr.Payment == routing.Delegated {
-		opt.Tenant, opt.Profile = e.UserGrant.Tenant, e.UserGrant.Profile
+		grant := e.UserGrants[ch.ID]
+		if grant.Tenant == nil || grant.Profile == "" {
+			return stream.ErrForbidden
+		}
+		opt.Tenant, opt.Profile = grant.Tenant, grant.Profile
 	}
-	link, err := OpenTranslation(a.ctx, conn, o, opt)
+	conn, err := a.dial(e, ch)
+	if err != nil {
+		return err
+	}
+	link, err := OpenTranslation(a.ctx, conn, node.DialOptions{Identity: a.identity, Token: a.token}, opt)
 	if err != nil {
 		return err
 	}
 	defer link.Close()
-	if e.Voice.Format != link.AudioIn() {
+	if voice.Format != link.AudioIn() {
 		return contract.ErrBadInput
 	}
 	return sendUntilDone(a.ctx, func(ctx context.Context) error {
@@ -107,7 +166,7 @@ func (a *Agreement) execute(e Execution) error {
 			select {
 			case <-ctx.Done():
 				return context.Cause(ctx)
-			case data, ok := <-e.Voice.Frames:
+			case data, ok := <-voice.Frames:
 				if !ok {
 					if !sent {
 						return contract.ErrBadInput
@@ -144,15 +203,57 @@ func (a *Agreement) display(link *Link, display Display) error {
 		if err != nil {
 			return err
 		}
-		if err = display(a.ctx, Snapshot{Source: d.Source, Language: d.Language, Caption: cap}); err != nil {
+		if err = display(a.ctx, Snapshot{Source: d.Source, Language: d.Want.Language, Caption: cap}); err != nil {
 			return err
 		}
 	}
 }
 
-func (a *Agreement) sendCaptions(e Execution, link *Link) error {
-	defer link.Close()
+type produceCaptions func(context.Context, Display) error
+
+// 同一份本机输出既可以直接显示，也可以发到选中的字幕端点。
+func (a *Agreement) producer(e Execution, model routing.Model) (produceCaptions, error) {
+	in := a.path.Input
 	d := a.proposal.Demand()
+	if model.Name != "" {
+		voice := e.Voices[in.ID]
+		if voice.Source != d.Source || voice.Frames == nil {
+			return nil, contract.ErrBadInput
+		}
+		m, ok := e.Models[model.Name]
+		if !ok || model.Payment != routing.Own || !m.Supports(d.Want.Language, voice.Format) {
+			return nil, node.ErrNoRoute
+		}
+		return func(ctx context.Context, out Display) error {
+			return TranslateLocal(ctx, voice, d.Want.Language, m, out)
+		}, nil
+	}
+	existing := e.Existing[in.ID]
+	if in.Info != d.Want || existing == nil {
+		return nil, contract.ErrBadInput
+	}
+	return func(ctx context.Context, out Display) error {
+		for {
+			select {
+			case <-ctx.Done():
+				return context.Cause(ctx)
+			case s, ok := <-existing:
+				if !ok {
+					return nil
+				}
+				if s.Source != d.Source || s.Language != d.Want.Language || s.Caption.Role != contract.CaptionTarget || s.Caption.ID == "" {
+					return stream.ErrForbidden
+				}
+				if err := out(ctx, s); err != nil {
+					return err
+				}
+			}
+		}
+	}, nil
+}
+
+func (a *Agreement) sendCaptions(produce produceCaptions, link *Link) error {
+	defer link.Close()
 	return sendUntilDone(a.ctx, func(ctx context.Context) error {
 		_, err := link.Recv(ctx)
 		if err == io.EOF {
@@ -160,34 +261,7 @@ func (a *Agreement) sendCaptions(e Execution, link *Link) error {
 		}
 		return err
 	}, func(ctx context.Context) error {
-		send := func(ctx context.Context, s Snapshot) error {
-			if s.Source != d.Source || s.Language != d.Language {
-				return stream.ErrForbidden
-			}
-			return link.Send(ctx, s.Caption)
-		}
-		if a.proposal.Speaker.Existing {
-			if e.Existing == nil {
-				return contract.ErrBadInput
-			}
-			for {
-				select {
-				case <-ctx.Done():
-					return context.Cause(ctx)
-				case s, ok := <-e.Existing:
-					if !ok {
-						return link.End(ctx)
-					}
-					if err := send(ctx, s); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if e.Voice.Source != d.Source {
-			return contract.ErrBadInput
-		}
-		if err := TranslateLocal(ctx, e.Voice, d.Language, e.Model, send); err != nil {
+		if err := produce(ctx, func(ctx context.Context, s Snapshot) error { return link.Send(ctx, s.Caption) }); err != nil {
 			return err
 		}
 		return link.End(ctx)

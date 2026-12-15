@@ -45,7 +45,7 @@ type Translator struct {
 	mu        sync.Mutex
 	active    int
 	used      map[stream.TokenID]*budget
-	latencies map[modelKey]modelSample
+	latencies map[timingKey]modelSample
 }
 type modelKey struct {
 	profile string
@@ -153,29 +153,47 @@ func (t *Translator) available(id stream.TokenID, rate int) bool {
 	return t.active < t.policy.MaxConcurrent && (b == nil || (!b.busy && b.calls < t.policy.MaxCalls && b.samples < int64(rate)*int64(t.policy.MaxAudioSeconds)))
 }
 
-// 每个获准模型只留最近一次成功会话第一句的出字耗时，不存语句 ID、身份或正文。
+// 分模型、额度来源和目标语言记录最近一次成功会话第一句的出字耗时。
+// 此处仅是模型处理时间，不含收发链路，不存语句 ID、身份或正文。
+type timingKey struct {
+	modelKey
+	language string
+}
+
+func (tr Translation) timingKey() timingKey {
+	return timingKey{modelKey{tr.Profile, tr.Payment}, tr.Language}
+}
+
+const modelSampleAge = 10 * time.Minute
+
 type modelSample struct {
 	at      time.Time
 	elapsed routing.Timing
 }
 
 func (t *Translator) observe(tr Translation, elapsed routing.Timing) {
-	if !elapsed.First.Known() {
+	if !elapsed.First.Known() || !elapsed.Valid() {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.latencies == nil {
-		t.latencies = make(map[modelKey]modelSample)
+		t.latencies = make(map[timingKey]modelSample)
 	}
-	t.latencies[modelKey{tr.Profile, tr.Payment}] = modelSample{at: time.Now(), elapsed: elapsed}
+	now := time.Now()
+	for key, v := range t.latencies {
+		if now.Sub(v.at) > modelSampleAge {
+			delete(t.latencies, key)
+		}
+	}
+	t.latencies[tr.timingKey()] = modelSample{at: now, elapsed: elapsed}
 }
 
 func (t *Translator) timing(tr Translation) routing.Timing {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	m := t.latencies[modelKey{tr.Profile, tr.Payment}]
-	if time.Since(m.at) > 10*time.Minute {
+	m := t.latencies[tr.timingKey()]
+	if time.Since(m.at) > modelSampleAge {
 		return routing.Timing{}
 	}
 	return m.elapsed

@@ -56,7 +56,7 @@ func cmdCaptions(args []string) (result error) {
 		return errors.New("-track 仅与 -plan-file 同时使用")
 	}
 	if plan.file != "" && r.From == id.ID() {
-		agreement, err := plan.start(ctx, *url, o, r, routing.Relay)
+		agreement, err := plan.start(ctx, *url, o, r, routing.Captions)
 		if err != nil {
 			return err
 		}
@@ -75,7 +75,7 @@ func cmdCaptions(args []string) (result error) {
 	if !link.Sender() {
 		fmt.Fprintln(os.Stderr, "已订阅译文字幕")
 		if plan.file != "" {
-			agreement, err := plan.start(ctx, *url, o, r, "")
+			agreement, err := plan.start(ctx, *url, o, r, routing.Captions)
 			if err != nil {
 				return err
 			}

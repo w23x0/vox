@@ -1,20 +1,21 @@
-// Package routing 按一次翻译需求比较可用的端到端路线。这里只计算，
-// 不建立连接、不调模型，也不替两端决定是否允许发送内容或付费。
+// Package routing 按可取得的信息、通道和处理能力选择端到端路径。
+// 这里只计算，不建立连接、不调模型，也不替参与方决定传输或付费权限。
 package routing
 
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Source 标识一份输入。Track 是能确认同源的流或发言标识，不是插件名或显示昵称。
 // 单独抓取的混合音轨应使用自己的标识，不能冒充某个已知说话人。
 type Source struct {
 	Session   string
-	Origin    string // 原声产生的位置，可以是第三方应用中的来源
+	Origin    string // 信息产生的位置，可以是第三方应用中的来源
 	Speaker   string // 已知时填写，混音可以未知
 	Track     string
-	Utterance string // 应用能确认的原始发言标识，不能用两次模型各自生成的句子编号代替
+	Utterance string // 原始发言标识，不能用两次模型各自生成的句子编号代替
 }
 
 // SameUtterance 仅在原始发言有共同标识、来源也一致时允许跨通道关联。
@@ -23,25 +24,53 @@ func (s Source) SameUtterance(other Source) bool {
 	return s.Session != "" && s.Origin != "" && s.Track != "" && s.Utterance != "" && s == other
 }
 
-// Demand 的接收者只声明自己需要的语种。切换显示位置不改变这份需求。
-type Demand struct {
-	Source   Source
-	Receiver string
-	Language string
-}
-
 // Content 表示通道能传什么。本机能显示字幕并不授予传输权限。
-type Content uint8
+type Content uint32
 
 const (
 	Voice Content = 1 << iota
 	Captions
 	Control
+	Text
+	Image
 )
 
-// Hop 是一个单向通道。第三方应用已送达的音频也应计入从产生到接收的时间。
-// 拆开物理能力与授权，以便断线或撤权时只重算受影响的路线。
+// Info 在每一步只有一种信息，语种是信息的一部分。未知语种用空串，不作通配符。
+type Info struct {
+	Kind     Content
+	Language string
+}
+
+func (i Info) valid() bool {
+	return i.Kind != 0 && i.Kind&(i.Kind-1) == 0
+}
+
+// Demand 只描述接收者需要的结果。切换显示位置不改变这份需求。
+type Demand struct {
+	Source   Source
+	Receiver string
+	Want     Info
+}
+
+// Input 是某处已取得的信息。ID 区分同源的多份输入，如不同通道收到的副本。
+// Elapsed 从原始信息产生算起，含第三方已完成的传输或处理，未知时留空。
+type Input struct {
+	ID      string
+	At      string
+	Source  Source
+	Info    Info
+	Elapsed Timing
+}
+
+// Original 使用信息产生时刻作为计时起点。已接收的副本不能套用这个零耗时。
+func Original(s Source, info Info) Input {
+	start := Delay{Basis: Measured}
+	return Input{ID: s.Track, At: s.Origin, Source: s, Info: info, Elapsed: Timing{First: start, Final: start}}
+}
+
+// Hop 是一个单向通道。ID 由接入方分配，同方向的并行通道必须能分别指认。
 type Hop struct {
+	ID       string
 	From, To string
 	Supports Content
 	Allowed  Content
@@ -57,30 +86,47 @@ const (
 	Delegated Payment = "delegated"
 )
 
+// Model 是一次已按输入输出检查过的转换。Name 可用本机别名，无需公开厂商或密钥。
+// Via 非空时只允许从这一条上行接入，例如服务器只授权该通道使用指定模型。
 type Model struct {
-	At         string
-	Name       string
+	At, Name   string
+	Input      Info
+	Output     Info
+	Via        string
 	Payment    Payment
 	Available  bool
 	Authorized bool
-	AtLimit    bool // 当前并发或用量已到上限
+	AtLimit    bool
+	Elapsed    Timing
 }
 
-// Path 从同一原声出发。Voice 是调用模型之前的传输，Text 是出字之后的传输。
-// Model 为空时，表示源端已经有译文，Elapsed 记录从原声到这份译文的耗时。
+// Step 是 Hop 或 Model 的值。传输只改变位置，处理只改变信息。
+type Step interface{ routingStep() }
+
+func (Hop) routingStep()   {}
+func (Model) routingStep() {}
+
+// Path 保留具体输入和有序步骤。无需知道应用名称、功能名或最终显示位置。
 type Path struct {
-	ID       string
-	Source   Source
-	Language string
-	Voice    []Hop
-	Model    *Model
-	Elapsed  Timing // 在调用方从拿到原声到出字的耗时
-	Observed Timing // 可选，同一条完整路径的近期端到端样本（优先于分段估计）
-	Text     []Hop
+	Input Input
+	Steps []Step
+}
+
+func (p Path) String() string {
+	names := []string{p.Input.ID}
+	for _, step := range p.Steps {
+		switch s := step.(type) {
+		case Hop:
+			names = append(names, s.ID)
+		case Model:
+			names = append(names, s.Name+" ("+string(s.Payment)+")")
+		}
+	}
+	return strings.Join(names, " → ")
 }
 
 type Assessment struct {
-	ID       string
+	Path
 	Timing   Timing
 	Excluded string
 }
@@ -93,17 +139,23 @@ type Decision struct {
 
 var ErrNoRoute = errors.New("routing: 没有获准且可达的路线")
 
-// Choose 先检查完整路径，再按首条可用译文、定稿的时间排序。
-// 已知时间优先。相同或都未知时保持调用方的优先顺序，因此缺数据也不会被当作零延迟。
-func Choose(d Demand, paths []Path) (Decision, error) {
+// Choose 先检查完整路径，再按首条可用信息、定稿的时间排序。
+// 已知时间优先。相同或都未知时保持调用方的优先顺序。样本不能使未授权路径生效。
+func Choose(d Demand, paths []Path, samples Samples) (Decision, error) {
 	out := Decision{Index: -1, Paths: make([]Assessment, len(paths))}
 	for i, p := range paths {
 		timing, reason := assess(d, p)
-		out.Paths[i] = Assessment{ID: p.ID, Timing: timing, Excluded: reason}
-		if reason != "" {
-			continue
+		if reason == "" && len(samples) > 0 {
+			if observed, ok := samples[p.ID()]; ok {
+				if !observed.Valid() {
+					reason = "端到端样本无效"
+				} else if observed != (Timing{}) {
+					timing = observed
+				}
+			}
 		}
-		if out.Index < 0 || earlier(timing, out.Paths[out.Index].Timing) {
+		out.Paths[i] = Assessment{Path: p, Timing: timing, Excluded: reason}
+		if reason == "" && (out.Index < 0 || earlier(timing, out.Paths[out.Index].Timing)) {
 			out.Index = i
 		}
 	}
@@ -114,89 +166,73 @@ func Choose(d Demand, paths []Path) (Decision, error) {
 	chosen := out.Paths[out.Index]
 	switch {
 	case chosen.Timing.First.Known():
-		out.Reason = fmt.Sprintf("%s，首条译文 %s，定稿 %s", chosen.ID, chosen.Timing.First, chosen.Timing.Final)
+		out.Reason = fmt.Sprintf("%s，首条 %s，定稿 %s", chosen.Path, chosen.Timing.First, chosen.Timing.Final)
 	case chosen.Timing.Final.Known():
-		out.Reason = fmt.Sprintf("%s，首条译文时间未知，定稿 %s", chosen.ID, chosen.Timing.Final)
+		out.Reason = fmt.Sprintf("%s，首条时间未知，定稿 %s", chosen.Path, chosen.Timing.Final)
 	default:
-		out.Reason = chosen.ID + "，端到端时间未知，按可用顺序选择"
+		out.Reason = chosen.Path.String() + "，端到端时间未知，按可用顺序选择"
 	}
 	return out, nil
 }
 
 func assess(d Demand, p Path) (Timing, string) {
 	invalid := func(why string) (Timing, string) { return Timing{}, why }
-	if p.ID == "" || d.Source.Session == "" || d.Source.Track == "" || d.Source.Origin == "" || d.Receiver == "" || d.Language == "" {
-		return invalid("缺少来源、接收方、语种或路线标识")
+	in := p.Input
+	if in.ID == "" || in.At == "" || !in.Info.valid() || d.Source.Session == "" || d.Source.Track == "" || d.Source.Origin == "" || d.Receiver == "" || !d.Want.valid() {
+		return invalid("缺少来源、接收方、信息或输入标识")
 	}
-	if p.Source != d.Source {
+	if in.Source != d.Source {
 		return invalid("无法确认是同一份输入")
 	}
-	if p.Language != d.Language {
-		return invalid("译文语种不匹配")
+	if !in.Elapsed.Valid() {
+		return invalid("输入耗时无效")
 	}
-	if !p.Elapsed.Valid() {
-		return invalid("出字时间无效")
-	}
-	at := d.Source.Origin
-	t := p.Elapsed
-	walk := func(hops []Hop, kind Content) string {
-		for _, h := range hops {
+	at, info, t, via := in.At, in.Info, in.Elapsed, ""
+	for _, step := range p.Steps {
+		switch s := step.(type) {
+		case Hop:
 			switch {
-			case h.From != at || h.To == "" || h.To == at:
-				return "通道方向或可达范围不符"
-			case h.Supports&kind == 0:
-				if kind == Voice {
-					return "通道不能传语音"
-				}
-				return "通道不能传字幕"
-			case h.Allowed&kind == 0:
-				if kind == Voice {
-					return "未授权传语音"
-				}
-				return "未授权传字幕"
-			case !h.Delay.Valid():
-				return "传输时间无效"
+			case s.ID == "" || s.From != at || s.To == "" || s.To == at:
+				return invalid("通道标识、方向或可达范围不符")
+			case s.Supports&info.Kind == 0:
+				return invalid("通道不能传送这类信息")
+			case s.Allowed&info.Kind == 0:
+				return invalid("未授权传送这类信息")
+			case !s.Delay.Valid():
+				return invalid("传输时间无效")
 			}
-			t = t.plus(h.Delay)
-			if !t.Valid() {
-				return "端到端时间溢出"
+			t = t.plus(s.Delay)
+			at, via = s.To, s.ID
+		case Model:
+			switch {
+			case s.At != at || s.Via != "" && s.Via != via:
+				return invalid("信息无法经指定通道送到调用方")
+			case s.Input != info || !s.Output.valid() || s.Input == s.Output:
+				return invalid("模型的输入输出不符")
+			case !s.Available || s.Name == "":
+				return invalid("模型不可用")
+			case !s.Authorized:
+				return invalid("调用或额度未获授权")
+			case s.AtLimit:
+				return invalid("模型并发或用量已达上限")
+			case s.Payment == Own && at != d.Source.Origin && at != d.Receiver:
+				return invalid("个人设备不能替他人调用模型")
+			case s.Payment != Own && s.Payment != Service && s.Payment != Delegated:
+				return invalid("缺少可用的额度来源")
+			case !s.Elapsed.Valid():
+				return invalid("处理时间无效")
 			}
-			at = h.To
+			t = t.add(s.Elapsed)
+			info, via = s.Output, ""
+		default:
+			return invalid("无法识别的处理步骤")
 		}
-		return ""
-	}
-	if why := walk(p.Voice, Voice); why != "" {
-		return invalid(why)
-	}
-	if m := p.Model; m != nil {
-		switch {
-		case m.At != at:
-			return invalid("原声无法送到调用方")
-		case !m.Available || m.Name == "":
-			return invalid("模型不可用")
-		case !m.Authorized:
-			return invalid("调用或额度未获授权")
-		case m.AtLimit:
-			return invalid("模型并发或用量已达上限")
-		case m.Payment == Own && at != d.Source.Origin && at != d.Receiver:
-			return invalid("个人设备不能替他人调用模型")
-		case m.Payment != Own && m.Payment != Service && m.Payment != Delegated:
-			return invalid("缺少可用的额度来源")
+		if !t.Valid() {
+			return invalid("端到端时间溢出")
 		}
-	} else if len(p.Voice) > 0 {
-		return invalid("收到原声后缺少翻译步骤")
 	}
-	if why := walk(p.Text, Captions); why != "" {
-		return invalid(why)
-	}
-	if at != d.Receiver {
-		return invalid("译文无法送达接收方")
-	}
-	if p.Observed != (Timing{}) {
-		if !p.Observed.Valid() {
-			return invalid("端到端样本无效")
-		}
-		t = p.Observed
+	if at != d.Receiver || info != d.Want {
+		return invalid("未在接收方得到所需的信息或语种")
 	}
 	return t, ""
 }

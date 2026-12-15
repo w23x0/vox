@@ -46,14 +46,18 @@ func (t Timing) Valid() bool {
 }
 
 func (t Timing) plus(h Delay) Timing {
-	add := func(d Delay) Delay {
+	return t.add(Timing{First: h, Final: h})
+}
+
+func (t Timing) add(next Timing) Timing {
+	add := func(d, h Delay) Delay {
 		if !h.Known() || !d.Known() {
 			return Delay{}
 		}
 		// 分段样本相加仍是对整条路径的估算，不能冒充同一发言的端到端实测。
 		return Delay{Duration: d.Duration + h.Duration, Basis: Estimated}
 	}
-	return Timing{First: add(t.First), Final: add(t.Final)}
+	return Timing{First: add(t.First, next.First), Final: add(t.Final, next.Final)}
 }
 
 func earlier(a, b Timing) bool {
