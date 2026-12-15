@@ -7,7 +7,7 @@ interface Model {
 }
 interface State {
   active: boolean; problem?: string; models: Model[] | null;
-  options: { program?: string; stream?: number; profile: string; language: string; playback: boolean; overlay: boolean };
+  options: { program?: string; stream?: number; profile: string; language: string; playback: boolean };
 }
 interface Program { id: string; name: string; detail: string }
 const languages: Record<string,string> = {
@@ -25,7 +25,6 @@ export class ListeningUI {
   private language = make("input","");
   private targets = make("datalist","");
   private playback = make("input","");
-  private overlay = make("input","");
   private action = button("开始翻译",()=>this.toggle(),"primary");
   private hint = make("p","note");
   private problem = make("p","note error");
@@ -37,8 +36,7 @@ export class ListeningUI {
     this.language.setAttribute("list","target-languages");
     this.language.autocomplete="off";
     this.targets.id="target-languages";
-    this.playback.type=this.overlay.type="checkbox";
-    this.overlay.checked=true;
+    this.playback.type="checkbox";
     this.source.onchange=this.model.onchange=this.playback.onchange=()=>this.update();
     this.language.oninput=()=>this.update();
     this.source.className="grow";
@@ -48,7 +46,7 @@ export class ListeningUI {
       make("div","row",this.source,this.refresh),
       make("label","", "翻译模型",this.model),
       make("label","", "目标语种",this.language,this.targets),
-      make("div","row",make("label","switch",this.overlay,"同时打开悬浮窗"),make("label","switch",this.playback,"播放译音")),
+      make("div","row",make("label","switch",this.playback,"播放译音")),
       this.hint,this.problem);
     document.getElementById("listening")!.append(form);
     new MutationObserver(()=>{
@@ -81,7 +79,6 @@ export class ListeningUI {
     if((s.active||first)&&s.options.language){
       this.language.value=s.options.language;
       this.playback.checked=s.options.playback;
-      this.overlay.checked=s.options.overlay;
     }
     this.model.replaceChildren();
     for(const m of s.models??[]) {
@@ -118,13 +115,13 @@ export class ListeningUI {
     const why=!m ? "请先在模型页配置实时语音翻译模型。" : m.unavailable ? m.unavailable :
       source&&m.rate!==source.rate ? "这个模型需要 "+m.rate+" Hz 声音。" :
       !lang || targets?.length && !targets.includes(lang) ? "请选择模型支持的目标语种。" : "";
-    this.hint.textContent=on ? "翻译中。关闭悬浮窗仍会继续调用模型，点「停止翻译」结束。" :
+    this.hint.textContent=on ? "翻译中。在下方选择显示位置，点「停止翻译」结束模型调用。" :
       why || "仅将选中的声音交给模型，使用自己的额度。"+(!this.playback.checked&&!m?.ability.text_only?"此模型仍会生成译音，可能计费。":"");
     this.problem.textContent=this.state?.problem || (source||on ? "" : this.error);
     this.action.disabled=this.pending||(!on&&(!this.source.value||!!why));
     this.action.textContent=on?"停止翻译":"开始翻译";
     this.action.className=on?"danger":"primary";
-    for(const control of [this.source,this.model,this.overlay,this.language,this.playback,this.refresh])control.disabled=on||this.pending;
+    for(const control of [this.source,this.model,this.language,this.playback,this.refresh])control.disabled=on||this.pending;
     if(!m?.playback)this.playback.disabled=true;
   }
   private async toggle(){
@@ -134,7 +131,7 @@ export class ListeningUI {
       const input=this.source.value;
       const options={
         ...(input.startsWith("stream:") ? {stream:Number(input.slice(7))} : {program:input.slice(8)}),
-        profile:this.model.value,language:this.language.value.trim().toLowerCase(),playback:this.playback.checked,overlay:this.overlay.checked,
+        profile:this.model.value,language:this.language.value.trim().toLowerCase(),playback:this.playback.checked,
       };
       this.accept(await (this.state?.active ? this.bridge.call("stopListening") : this.bridge.call("listen",options)) as State);
     }catch(e){this.error=e instanceof Error?e.message:String(e);}

@@ -1,33 +1,25 @@
 import { ListeningUI } from "./listening.js";
 import type { Bridge } from "./bridge.js";
+import { ViewFrame, ref, type ViewInfo, type ViewSpec, type Placement } from "./view.js";
 
 type Scope = "local" | "private" | "public";
 interface Port { id: string; name: string; kind: string; scope: Scope; language?: string; received?: boolean }
 interface Manifest {
-  id: string; name: string; description?: string; page?: boolean;
+  id: string; name: string; description?: string; entry?: string; views?: ViewSpec[];
   settings?: { id: string; label: string; default?: string; hint?: string }[];
   inputs?: Port[]; outputs?: Port[];
 }
 interface Request { port: Port; target: string; revision: number; language?: string; stream: number }
-interface Page {
-  title: string; detail?: string;
-  rows?: { label: string; text: string }[];
-  actions?: { id: string; label: string; input?: string }[];
-}
 interface Plugin {
   manifest: Manifest; settings: Record<string, string>; enabled: boolean; running: boolean; ready: boolean;
-  status?: string; problem?: string; page?: Page; requests: Request[];
+  status?: string; problem?: string; views: ViewInfo[]; requests: Request[];
 }
 interface Package { manifest: Manifest; path: string }
 export interface Source {
-  id: number; name: string; provider?: string; kind: string; language?: string; session?: string; source?: string; received?: boolean; rate?: number;
-}
-export interface Overlay {
-  stream: number; name: string;
-  lines: { id: string; role: string; speaker?: string; text: string; final: boolean }[] | null;
+  id: number; name: string; provider?: string; kind: string; language?: string; session?: string; source?: string; track?: string; speaker?: string; received?: boolean; rate?: number;
 }
 export interface Workspace {
-  revision: number; paused: boolean; problem?: string; plugins: Plugin[]; streams: Source[]; overlay: Overlay;
+  revision: number; paused: boolean; problem?: string; plugins: Plugin[]; streams: Source[];
 }
 
 const scopes: Record<Scope,string> = { local: "仅自己", private: "指定对象", public: "公开" };
@@ -47,17 +39,22 @@ export function button(label: string, fn: () => unknown, cls = "") {
 }
 const note = (text = "") => make("p", "note", text);
 const heading = (text: string) => make("h2", "group-heading", text);
-export const sourceTitle = (s: Source) => [s.name, s.language, s.source?.slice(0, 10), s.received ? "收到" : ""].filter(Boolean).join(" · ");
+export const sourceTitle = (s: Source) => {
+  const identity = s.speaker || (s.source !== "desktop" ? s.source?.slice(0, 10) : "");
+  return [s.name, identity, s.track, s.language, s.received ? "收到" : "", "#"+s.id].filter(Boolean).join(" · ");
+};
+const sourceDetails = (s: Source) => [s.session, s.source, s.track, s.speaker].filter(Boolean).join(" · ");
 const wanted = (r: Request) => [kinds[r.port.kind], r.language].filter(Boolean).join(" · ");
 
-// 所有来自进程的内容均作为纯文本处理。插件只可收到自己的操作名与对应输入。
+// 宿主只把清单与路由中的名称当作文字。插件页面在独立框架中绘制。
 function icon(m: Manifest) {
-  const type = m.inputs?.some(i => i.received) ? "network" : m.outputs?.some(o => o.scope === "public") ? "chat" : "note";
+  const type = !m.entry ? "display" : m.inputs?.some(i => i.received) ? "network" : m.outputs?.some(o => o.scope === "public") ? "chat" : "note";
   const box = make("span", "plug-icon " + type);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   const paths = {
+    display: "M3 5H21V18H3ZM6 11H11M6 14H14M16 14H18M8 21H16",
     network: "M10 13a5 5 0 0 0 7 .4l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7-.4l-3 3a5 5 0 0 0 7 7l1.7-1.7",
     note: "M6 3H18Q20 3 20 5V15L14 21H6Q4 21 4 19V5Q4 3 6 3ZM14 21V16Q14 15 15 15H20M8 8H16M8 12H12",
     chat: "M5 4H19Q21 4 21 6V15Q21 17 19 17H10L5 21V17Q3 17 3 15V6Q3 4 5 4ZM7 9H17M7 13H13",
@@ -75,10 +72,9 @@ export class WorkspaceUI {
   private packages: Package[] = [];
   private selected = "";
   private outline = "";
-  private currentPage = "";
-  private preview = "";
-  private currentActions = "";
-  private focusPage = "";
+  private page?: { key: string; frame: ViewFrame };
+  private activeView = "";
+  private positions = new Map<string,Placement>();
   private drafts = new Map<string,Record<string,string>>();
 
   constructor(private bridge: Bridge, private toast: (text: string, error?: boolean) => void) {
@@ -114,10 +110,9 @@ export class WorkspaceUI {
     if (this.w) void this.change("pauseSending", { paused: !this.w.paused });
   }
   private open(id: string) {
-    if (this.selected !== id) $("plugin-detail").replaceChildren();
+    if (this.selected !== id) this.unmount();
     this.selected = id;
-    this.focusPage = "";
-    this.currentPage = this.currentActions = "";
+    this.activeView = "";
     if (this.w) this.render(this.w, true);
     $(id ? "back-plugins" : "install-folder").focus({ preventScroll: true });
     window.scrollTo(0,0);
@@ -137,12 +132,13 @@ export class WorkspaceUI {
     if (this.w && this.w.revision > w.revision) w = this.w;
     this.w = w;
     // 字幕更新不会重建选择框、设置表单或正在输入的页面。
-    const next = JSON.stringify([w.paused,w.problem,w.streams,w.plugins.map(({page,...rest}) => rest)]);
+    const next = JSON.stringify([w.paused,w.problem,w.streams,w.plugins.map(p=>({...p,views:p.views.map(({revision,...rest})=>rest)}))]);
     const plugin = w.plugins.find(p => p.manifest.id === this.selected);
-    if (!plugin) this.selected = "";
+    if (!plugin) { this.selected = ""; this.unmount(); }
     if (next !== this.outline || force) {
       this.outline = next;
       this.listen.setSources(w.streams);
+      this.liveOutputs(w);
       const mic=w.streams.some(s=>!s.provider && s.kind==="voice");
       $("mic-active").hidden=!mic;
       if ($("mic-source").dataset.active!==String(mic)){
@@ -164,18 +160,8 @@ export class WorkspaceUI {
       if (plugin) this.detail(plugin);
       else this.overview(w,active);
     }
-    if (plugin?.page) this.page(plugin);
-    const preview = JSON.stringify([w.overlay,w.streams]);
-    if (preview !== this.preview || force) {
-      this.preview = preview;
-      this.captions(w);
-      const quick = document.getElementById("quick-overlay");
-      if (quick) {
-        for (const el of Array.from(quick.querySelectorAll("button"))) {
-          el.textContent = Number(el.dataset.stream) === w.overlay.stream ? "关闭悬浮窗" : "悬浮显示";
-        }
-      }
-    }
+    const current = plugin?.views.find(v => v.view === this.activeView);
+    if (current) void this.page?.frame.update(current.revision);
   }
 
   private overview(w: Workspace, active: number) {
@@ -202,6 +188,13 @@ export class WorkspaceUI {
           make("span","grow", (source ? sourceTitle(source) : wanted(r)) + " → " + r.target),
           button("停止",()=>this.bind(p,r,0),"small")));
       }
+      for (const v of p.views) {
+        if (!v.streams.length && !v.window && !v.layer) continue;
+        const parts = [v.streams.length ? v.streams.length+" 路内容" : "", v.window?"独立窗口":"", v.layer?"正在悬浮":""].filter(Boolean);
+        card.append(make("div","plug-route",make("span","scope local",scopes.local),
+          make("span","grow",parts.join(" · ")),
+          ...(v.layer?[button("隐藏悬浮层",()=>this.change("viewLayer",{...ref(v),place:null}),"small")]:[])));
+      }
       list.append(card);
     }
     const optional = this.packages.filter(pkg=>!w.plugins.some(p=>p.manifest.id===pkg.manifest.id));
@@ -211,7 +204,7 @@ export class WorkspaceUI {
       install.setAttribute("aria-label","安装"+m.name);
       list.append(make("div","plug-card row",icon(m),make("div","grow",make("strong","",m.name),note(m.description)),install));
     }
-    list.append(note("插件以你的系统用户身份独立运行。请只启用可信的软件。"));
+    list.append(note("带有可执行程序的插件可以访问当前用户的文件和网络。请只启用可信来源。"));
     wrap.replaceChildren(list);
   }
   private status(p: Plugin) {
@@ -219,7 +212,6 @@ export class WorkspaceUI {
   }
   private toggle(p: Plugin) {
     const b = button(p.running ? "停用" : p.enabled ? "重新启动" : "启用",async()=>{
-      this.focusPage = !p.running && this.selected === p.manifest.id ? p.manifest.id : "";
       await this.change("enablePlugin",{id:p.manifest.id,enabled:!p.running});
     },p.running ? "" : "primary");
     b.setAttribute("aria-label", b.textContent + p.manifest.name);
@@ -228,41 +220,34 @@ export class WorkspaceUI {
 
   private detail(p: Plugin) {
     const m=p.manifest;
+    const oldFocus=(document.activeElement as HTMLElement|null)?.id;
     const back=button("‹  全部插件",()=>this.open(""),"flat");
     back.id="back-plugins";
-    const top=make("div","row",icon(m),make("div","grow",make("strong","plug-title",m.name),note(this.status(p))),this.toggle(p));
-    const list=make("div","plug-stack",make("div","row",back),top,note(m.description));
+    const toggle=this.toggle(p);
+    toggle.id="toggle-plugin";
+    const top=make("div","row",icon(m),make("div","grow",make("strong","plug-title",m.name),note(this.status(p))),toggle);
+    const title=make("div","plug-stack",make("div","row",back),top,note(m.description));
+    const list=make("div","plug-stack");
     if(p.problem) list.append(make("p","error",p.problem));
     if(!p.running) {
       const rights = [
         ...(m.inputs??[]).map(s=>(s.received ? "接收" : "取得")+kinds[s.kind]),
         ...(m.outputs??[]).map(d=>kinds[d.kind]+" · "+scopes[d.scope]),
+        ...(m.views??[]).flatMap(v=>v.accepts??[]).map(k=>kinds[k]+" · 本机显示"),
       ];
-      list.append(make("div","plug-card",make("strong","","启用前确认"),note("插件以当前用户身份运行，请只启用可信来源。启用后还要单独选择发往各处的内容。"),
+      list.append(make("div","plug-card",make("strong","","启用前确认"),note(m.entry ? "独立程序可以访问当前用户的文件和网络。启用后仍需逐项允许 Vox 向它提供内容。" : "只加载本地页面。启用后由你选择它可以显示的内容。"),
         make("div","tag-list",...rights.map(v=>make("span","badge",v)))));
     }
-    // 其他插件上线或切换暂停时保留当前页面和输入草稿。
-    const existing=document.getElementById("plugin-page");
-    const keep=!!p.page && existing?.dataset.owner===m.id;
-    const page=keep ? existing : make("div","plug-card plug-page");
-    const editing=keep && page.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
-    page.dataset.owner=m.id;
-    page.id="plugin-page";
-    page.hidden=!p.page;
-    list.append(page);
-    const own = this.w!.streams.filter(s=>s.provider===m.id && s.kind==="captions");
-    if(own.length){
-      const quick=make("div","plug-stack");
-      quick.id="quick-overlay";
-      for(const s of own){
-        const show=button(this.w?.overlay.stream===s.id?"关闭悬浮窗":"悬浮显示",
-          ()=>this.change("setOverlay",{stream:this.w?.overlay.stream===s.id?0:s.id}));
-        show.dataset.stream=String(s.id);
-        quick.append(make("div","row",make("span","grow note",sourceTitle(s)),show));
+    const detail=$("plugin-detail");
+    if (!detail.childElementCount) {
+      for (const section of ["plugin-title","view-tabs","view-body","plugin-tools"]) {
+        const block = make("div","plug-stack");
+        block.id=section;
+        detail.append(block);
       }
-      list.append(quick);
     }
-    if(!keep)this.currentPage=this.currentActions="";
+    $("plugin-title").replaceChildren(title);
+    this.view(p);
     if(p.requests.length) {
       list.append(heading("去向"));
       for(const r of p.requests) list.append(this.route(p,r));
@@ -279,7 +264,7 @@ export class WorkspaceUI {
         input.oninput=()=>this.drafts.set(m.id,{...p.settings,...this.drafts.get(m.id),[f.id]:input.value});
         form.append(make("label","",f.label,input));
       }
-      const save=make("button","",p.running ? "保存并重新启动" : "保存设置");
+      const save=make("button","",p.running && m.entry ? "保存并重新启动" : "保存设置");
       form.append(make("div","row",save));
       form.onsubmit=async event=>{
         event.preventDefault();
@@ -305,8 +290,8 @@ export class WorkspaceUI {
     },"flat danger");
     tools.append(remove);
     list.append(tools);
-    $("plugin-detail").replaceChildren(list);
-    editing?.focus({preventScroll:true});
+    $("plugin-tools").replaceChildren(list);
+    if (oldFocus && document.activeElement===document.body) document.getElementById(oldFocus)?.focus({preventScroll:true});
   }
   private bind(p: Plugin,r: Request,stream: number) {
     return this.change("bindOutput",{id:p.manifest.id,port:r.port.id,revision:r.revision,stream});
@@ -321,7 +306,11 @@ export class WorkspaceUI {
     const picker=make("select","grow");
     picker.setAttribute("aria-label",r.port.name+"的内容来源");
     picker.add(new Option("选择内容来源","0"));
-    for(const s of sources) picker.add(new Option(sourceTitle(s),String(s.id)));
+    for (const s of sources) {
+      const option = new Option(sourceTitle(s),String(s.id));
+      option.title = sourceDetails(s);
+      picker.add(option);
+    }
     picker.value=String(r.stream);
     const action=button("",()=>this.bind(p,r,+picker.value===r.stream ? 0 : +picker.value));
     function changed(){
@@ -335,81 +324,146 @@ export class WorkspaceUI {
     card.append(make("div","row bind-row",picker,action));
     return card;
   }
-  private page(p: Plugin) {
-    const page=p.page!;
-    const wrap=$("plugin-page");
-    wrap.hidden=false;
-    const controls=JSON.stringify(page.actions??[]);
-    if(this.currentActions!==controls) {
-      this.currentActions=controls;
-      this.currentPage="";
-      const header=make("div","");
-      const actions=make("div","row page-actions");
-      const rows=make("div","plug-rows");
-      rows.setAttribute("aria-live","polite");
-      for(const a of page.actions??[]){
-        const run=(value="")=>this.change("pluginAction",{id:p.manifest.id,action:a.id,value});
-        if(!a.input){actions.append(button(a.label,()=>run()));continue;}
-        const input=make("input","grow");
-        input.type="text";
-        input.placeholder=a.input;
-        input.setAttribute("aria-label",a.input);
-        input.maxLength=2000;
-        const submit=make("button","primary",a.label);
-        const form=make("form","row",input,submit);
-        form.onsubmit=async event=>{
-          event.preventDefault();
-          const v=input.value;
-          if(!v.trim()||submit.disabled)return;
-          submit.disabled=true;
-          if(await run(v) && v===input.value) input.value="";
-          submit.disabled=false;
-          input.focus();
-        };
-        actions.append(form);
-      }
-      wrap.replaceChildren(header,actions,rows);
-      if(this.focusPage===p.manifest.id){
-        this.focusPage="";
-        actions.querySelector<HTMLElement>("input,button")?.focus({preventScroll:true});
-      }
-    }
-    const next=JSON.stringify(page);
-    if(this.currentPage===next)return;
-    this.currentPage=next;
-    wrap.firstElementChild!.replaceChildren(make("strong","",page.title),note(page.detail));
-    wrap.lastElementChild!.replaceChildren(...(page.rows??[]).map(r=>
-      make("div","plug-line",make("span","note",r.label),make("p","",r.text))));
+
+  private unmount() {
+    this.page?.frame.close();
+    this.page = undefined;
+    document.getElementById("view-body")?.replaceChildren();
+    document.getElementById("view-tabs")?.replaceChildren();
   }
-  private captions(w: Workspace) {
-    const sources=w.streams.filter(s=>s.kind==="captions");
-    const o=w.overlay;
-    const body=$("local-subs");
-    const change=(stream: number)=>this.change("setOverlay",{stream});
-    const stamp=JSON.stringify([sources,o.stream]);
-    if(body.dataset.stamp!==stamp){
-      body.dataset.stamp=stamp;
-      const list=make("div","plug-stack",heading("悬浮字幕"));
-      if(!sources.length){
-        list.append(make("div","plugin-empty","收到的字幕和本机翻译结果会出现在这里。"));
-      }
-      for(const s of sources) {
-        const on=o.stream===s.id;
-        list.append(make("div","plug-card row",make("div","grow",make("strong","",sourceTitle(s)),
-          note(s.received ? "已收到译文，直接显示" : "本机字幕")),
-          button(on ? "关闭悬浮窗" : o.stream ? "切换到此处" : "打开悬浮窗",()=>change(on ? 0 : s.id),on ? "" : "primary")));
-      }
-      const lines=make("div","caption-sample");
-      lines.id="caption-lines";
-      list.append(lines);
-      body.replaceChildren(list);
+  private view(p: Plugin) {
+    const v = p.views.find(item => item.view === this.activeView) ?? p.views[0];
+    const specs = p.manifest.views ?? [];
+    const spec = specs.find(item => item.id === v?.view);
+    if (!v || !spec) { this.unmount(); return; }
+    this.activeView = v.view;
+    const key = JSON.stringify(ref(v));
+    // 移动 iframe 会重建浏览上下文。更新按钮、开关和订阅时保留页面本身及输入焦点。
+    if (this.page?.key !== key) {
+      this.unmount();
+      const bar = make("div","view-bar row");
+      bar.id = "view-actions";
+      const frame = new ViewFrame(this.bridge, ref(v), spec, "inline", e => this.fail(e));
+      const sources = make("div","view-sources");
+      sources.id = "view-sources";
+      const controls = make("div","view-controls plug-stack");
+      controls.id = "view-controls";
+      $("view-body").append(make("div","view-card",bar,sources,frame.frame,controls));
+      this.page = { key, frame };
     }
-    const lines=$("caption-lines");
-    lines.hidden=!o.stream;
-    if(o.stream) {
-      lines.replaceChildren(...(o.lines??[]).slice(-3).map(c=>
-        make("p",c.final ? "" : "preview",c.speaker ? c.speaker+"  " : "",c.text)));
-      if(!lines.childElementCount)lines.textContent="等待下一句…";
+    if (specs.length > 1) {
+      const tabs = specs.map(item => {
+        const choose = button(item.name, () => {
+          this.activeView = item.id;
+          if (this.w) this.render(this.w, true);
+        });
+        choose.setAttribute("aria-pressed", String(item.id === v.view));
+        return choose;
+      });
+      $("view-tabs").replaceChildren(make("div","row",...tabs));
     }
+    const bar = $("view-actions");
+    const toggle = button(v.window ? "关闭独立窗口" : "独立打开", () =>
+      this.change("viewWindow",{...ref(v),open:!v.window,window:v.window}),"flat");
+    toggle.id="toggle-window";
+    bar.replaceChildren(make("strong","grow",spec.name),toggle);
+    const controls = $("view-controls");
+    controls.replaceChildren();
+    if (spec.overlay) {
+      const layout = this.placement(spec,v);
+      const layer = button(v.layer ? "隐藏悬浮层" : "悬浮显示", () =>
+        this.change("viewLayer",{...ref(v),place:v.layer ? null : layout.read()}),v.layer?"":"primary");
+      layer.id="toggle-layer";
+      bar.append(layer);
+      if (v.problem) controls.append(make("p","error",v.problem));
+      controls.append(layout.panel);
+    }
+    const choices = $("view-sources");
+    choices.replaceChildren();
+    choices.hidden = !spec.accepts?.length;
+    if (spec.accepts?.length) {
+      const streams = this.w!.streams.filter(s => spec.accepts?.includes(s.kind));
+      choices.append(make("strong","","显示内容"));
+      if (!streams.length) choices.append(note("等待"+spec.accepts.map(k=>kinds[k]).join("或")+"来源。"));
+      for (const s of streams) {
+        const input = make("input","");
+        input.type = "checkbox";
+        input.id = "view-source-"+s.id;
+        input.checked = v.streams.includes(s.id);
+        input.onchange = () => this.change("viewSource", {...ref(v),stream:s.id,enabled:input.checked});
+        const choice = make("label","switch",input,sourceTitle(s));
+        choice.title = sourceDetails(s);
+        choices.append(choice);
+      }
+    }
+    controls.hidden = !controls.childElementCount;
+  }
+
+  private placement(spec: ViewSpec,v: ViewInfo) {
+    const key = JSON.stringify([v.id,v.view]);
+    const place = v.layer ?? this.positions.get(key) ?? {
+      anchor:"bottom",offset:64,width:spec.width??720,height:spec.height??200
+    };
+    const anchor = make("select","");
+    anchor.add(new Option("屏幕底部","bottom"));
+    anchor.add(new Option("屏幕顶部","top"));
+    anchor.value = place.anchor;
+    const number = (value: number,min: number,max: number) => {
+      const n = make("input","");
+      n.type = "number"; n.min=String(min); n.max=String(max); n.value=String(value); n.required=true;
+      return n;
+    };
+    const offset = number(place.offset,0,1200);
+    const width = number(place.width,160,3840);
+    const height = number(place.height,48,2160);
+    const panel = make("details","placement");
+    const form = make("form","placement-form",
+      make("label","","位置",anchor), make("label","","边距",offset),
+      make("label","","宽度",width), make("label","","高度",height));
+    const read = () => ({anchor:anchor.value,offset:+offset.value,width:+width.value,height:+height.value});
+    form.oninput = () => { if (form.checkValidity()) this.positions.set(key,read()); };
+    if (v.layer) form.append(make("button","", "应用位置"));
+    form.onsubmit = event => {
+      event.preventDefault();
+      this.positions.set(key,read());
+      if (v.layer) void this.change("viewLayer",{...ref(v),place:read()});
+    };
+    panel.append(make("summary","","悬浮位置和大小"), form,
+      note("单位为逻辑像素。悬浮层不接收点击和键盘输入，也可从托盘隐藏。"));
+    return { panel,read };
+  }
+
+  private liveOutputs(w: Workspace) {
+    const out = $("live-outputs");
+    const stacks = make("div","plug-stack");
+    const open = (id: string, view?: string) => {
+      $("tab-plugins").click();
+      this.open(id);
+      if (view && this.w) {
+        this.activeView=view;
+        this.render(this.w,true);
+      }
+    };
+    for (const s of w.streams.filter(s=>s.kind!=="voice")) {
+      const card=make("div","plug-card",make("strong","",sourceTitle(s)));
+      const links=make("div","row");
+      for (const p of w.plugins) {
+        for (const view of p.views) {
+          const spec = p.manifest.views?.find(a=>a.id===view.view);
+          if (!spec?.accepts?.includes(s.kind)) continue;
+          const selected = view.streams.includes(s.id);
+          const name = p.views.length===1 ? p.manifest.name : p.manifest.name+" · "+spec.name;
+          links.append(button((selected ? "正在显示 · " : "")+name,()=>open(view.id,view.view),"flat"));
+        }
+        if (p.requests.some(r=>r.port.scope==="local" && r.port.kind===s.kind && (!r.language||r.language===s.language))) {
+          links.append(button(p.manifest.name,()=>open(p.manifest.id),"flat"));
+        }
+      }
+      if (!links.childElementCount) links.append(button("选择显示插件",()=>open(""),"flat"));
+      card.append(links);
+      stacks.append(card);
+    }
+    if (stacks.childElementCount) stacks.prepend(heading("可用内容"));
+    out.replaceChildren(stacks);
   }
 }

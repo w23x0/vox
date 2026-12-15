@@ -4,7 +4,7 @@
   "name": "字幕便笺",
   "description": "用键盘发言，在独立页面阅读字幕。仅在内存中保留最近的对话。",
   "entry": "notebook.py",
-  "page": true,
+  "views": [{"id":"book","name":"便笺","html":"book.html","css":"book.css","script":"book.js","width":520,"height":282}],
   "settings": [
     {"id": "speaker", "label": "我的署名", "default": "我"},
     {"id": "language", "label": "输入语种", "hint": "例如 zh、en、ja，留空表示未知"}

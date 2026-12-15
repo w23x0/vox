@@ -9,11 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/w23x0/Vox/app/plugin"
 )
 
-// 安装只复制清单与入口文件。安装、启用、准许某一场的外发是三个独立操作。
+// 安装只复制清单、可选的入口和页面声明的资源。安装、启用、准许某一场的外发是三个独立操作。
 type pluginConfig struct {
 	Enabled bool              `json:"enabled"`
 	Values  map[string]string `json:"values"`
@@ -23,28 +24,106 @@ type pluginFile struct {
 	Plugins map[string]pluginConfig `json:"plugins"`
 }
 
+// 只打开清单允许的单层文件。校验实际打开的文件，避免检查后被替换成目录外的链接。
+func packageFile(dir, name string, limit int64) (*os.File, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	bad := fmt.Errorf("插件文件 %s 缺失、不是普通文件或大小不符合要求", name)
+	fi, err := root.Lstat(name)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > limit {
+		return nil, bad
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, bad
+	}
+	got, err := file.Stat()
+	if err != nil || !os.SameFile(fi, got) {
+		file.Close()
+		return nil, bad
+	}
+	return file, nil
+}
+func packageText(dir, name string, limit int64) (string, error) {
+	f, err := packageFile(dir, name, limit)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(b) == 0 || int64(len(b)) > limit || !utf8.Valid(b) {
+		return "", fmt.Errorf("插件文件 %s 需要有效的 UTF-8 内容", name)
+	}
+	return string(b), nil
+}
+
+func readAssets(dir string, m plugin.Manifest) (map[string]string, error) {
+	assets := map[string]string{}
+	remaining := int64(4 << 20)
+	for _, view := range m.Views {
+		for _, name := range []string{view.HTML, view.CSS, view.Script} {
+			if name == "" || assets[name] != "" {
+				continue
+			}
+			text, err := packageText(dir, name, min(2<<20, remaining))
+			if err != nil {
+				return nil, err
+			}
+			remaining -= int64(len(text))
+			assets[name] = text
+		}
+	}
+	return assets, nil
+}
 func readPlugin(dir string) (plugin.Manifest, error) {
 	var m plugin.Manifest
-	name := filepath.Join(dir, "plugin.json")
-	fi, err := os.Lstat(name)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 64<<10 {
-		return m, errors.New("请选择包含 plugin.json 的插件目录")
-	}
-	data, err := os.ReadFile(name)
+	raw, err := packageText(dir, "plugin.json", 64<<10)
 	if err != nil {
-		return m, err
+		return m, errors.New("请选择包含有效 plugin.json 的插件目录")
 	}
-	if err = plugin.Decode(data, &m); err != nil {
+	if err = plugin.Decode([]byte(raw), &m); err != nil {
 		return m, err
 	}
 	if err = m.Validate(); err != nil {
 		return m, err
 	}
-	fi, err = os.Lstat(filepath.Join(dir, m.Entry))
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > 256<<20 {
-		return m, errors.New("插件入口必须是目录内的普通文件，最大 256 MiB")
+	if m.Entry != "" {
+		f, e := packageFile(dir, m.Entry, 256<<20)
+		if e != nil {
+			return m, e
+		}
+		f.Close()
 	}
 	return m, nil
+}
+
+func copyProgram(dir, dst, name string) error {
+	if name == "" {
+		return nil
+	}
+	in, err := packageFile(dir, name, 256<<20)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(filepath.Join(dst, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, io.LimitReader(in, 256<<20+1))
+	if e := out.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	if n == 0 || n > 256<<20 {
+		return errors.New("入口文件大小不符合要求")
+	}
+	return nil
 }
 
 func (h *pluginHost) dir(id string) string { return filepath.Join(h.root, "plugins", id) }
@@ -129,24 +208,17 @@ func (h *pluginHost) install(dir string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	in, err := os.Open(filepath.Join(dir, m.Entry))
+	assets, err := readAssets(dir, m)
 	if err != nil {
 		return "", err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(filepath.Join(temp, m.Entry), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-	if err != nil {
+	if err = copyProgram(dir, temp, m.Entry); err != nil {
 		return "", err
 	}
-	n, err := io.Copy(out, io.LimitReader(in, 256<<20+1))
-	if e := out.Close(); err == nil {
-		err = e
-	}
-	if err != nil {
-		return "", err
-	}
-	if n == 0 || n > 256<<20 {
-		return "", errors.New("入口文件大小不符合要求")
+	for name, data := range assets {
+		if err = os.WriteFile(filepath.Join(temp, name), []byte(data), 0600); err != nil {
+			return "", err
+		}
 	}
 	b, _ := json.Marshal(m)
 	if err = os.WriteFile(filepath.Join(temp, "plugin.json"), b, 0600); err != nil {
@@ -209,7 +281,7 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 	if enabled != nil {
 		p.config.Enabled = *enabled
 	}
-	if p.config.Enabled && p.manifest.Entry == "" {
+	if p.config.Enabled && p.manifest.Version != plugin.Version {
 		p.config = old
 		return errors.New("请重新安装这个插件")
 	}
@@ -221,8 +293,17 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 		}
 		return err
 	}
-	if !p.config.Enabled || !maps.Equal(p.config.Values, old.Values) {
+	if !p.config.Enabled {
 		h.stopLocked(p)
+	} else if !maps.Equal(p.config.Values, old.Values) {
+		if p.manifest.Entry != "" {
+			h.stopLocked(p)
+		} else if p.run != nil {
+			// 纯页面调整字号等外观设置时保留本次已选来源和窗口。
+			for _, v := range p.run.views {
+				v.revision++
+			}
+		}
 	}
 	h.signal()
 	if p.config.Enabled && p.run == nil {
@@ -249,7 +330,7 @@ func (h *pluginHost) pause(v bool) error {
 	// 暂停即使写盘失败也在本次运行中生效。失效代号让暂停前排队的数据在恢复后也不能出站。
 	h.epoch++
 	for _, p := range h.plugins {
-		if r := p.run; r != nil {
+		if r := p.run; r != nil && r.out != nil {
 			h.queue(r, delivery{msg: plugin.Message{Op: "pause", Paused: v}})
 		}
 	}

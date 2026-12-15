@@ -94,21 +94,20 @@ func TestListeningReusesStream(t *testing.T) {
 	id := installExample(t, c.plugins, "notebook")
 	enabledPlugin(t, c.plugins, id, true)
 	before := listenTestCalls.Load()
-	opt := ListenOptions{Program: "game", Profile: "live", Language: "zh", Playback: true, Overlay: true}
+	opt := ListenOptions{Program: "game", Profile: "live", Language: "zh", Playback: true}
 	mustPlugin(t, c.startListening(opt))
-	w := awaitWorkspace(t, c.plugins, func(w Workspace) bool { return hasCaption(w, "下一句") && device.written.Load() > 0 })
-	if len(w.Overlay.Lines) != 2 || w.Overlay.Lines[0].Text != "定稿" {
-		t.Fatalf("字幕重复或被覆盖 %+v", w.Overlay)
+	current := c.listening().Output
+	display := selectDisplay(t, c.plugins, current)
+	awaitWorkspace(t, c.plugins, func(Workspace) bool { return display.has("下一句") && device.written.Load() > 0 })
+	if items := display.lines(); len(items) != 2 || items[0].Text != "定稿" {
+		t.Fatalf("字幕重复或被覆盖 %+v", items)
 	}
-	current := w.Overlay.Stream
 	bindPlugin(t, c.plugins, id, current)
-	c.DismissOverlay(current)
-	awaitWorkspace(t, c.plugins, func(w Workspace) bool {
-		return w.Overlay.Stream == 0 && w.Plugins[0].Page != nil && len(w.Plugins[0].Page.Rows) == 2
-	})
+	mustPlugin(t, c.plugins.viewSource(display.ref, current, false))
+	awaitWorkspace(t, c.plugins, func(w Workspace) bool { return len(display.lines()) == 0 && len(readBook(c.plugins, w, id)) == 2 })
 	enabledPlugin(t, c.plugins, id, false)
-	mustPlugin(t, c.plugins.setOverlay(current))
-	if !hasCaption(c.plugins.snapshot(), "下一句") || listenTestCalls.Load() != before+1 {
+	mustPlugin(t, c.plugins.viewSource(display.ref, current, true))
+	if !display.has("下一句") || listenTestCalls.Load() != before+1 {
 		t.Fatal("切换显示时重新翻译或丢失字幕")
 	}
 	c.stopListening()
@@ -125,11 +124,15 @@ func TestListeningReusesStream(t *testing.T) {
 	opt.Stream = s.ID
 	opt.Playback = false
 	mustPlugin(t, c.startListening(opt))
-	c.DismissOverlay(current)
+	display.stream = c.listening().Output
+	if display.stream == current || len(display.lines()) != 0 {
+		t.Fatal("新来源不能复用旧授权")
+	}
+	mustPlugin(t, h.viewSource(display.ref, display.stream, true))
 	h.mu.Lock()
 	h.publish(s, contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{1, 2}})
 	h.mu.Unlock()
-	awaitWorkspace(t, h, func(w Workspace) bool { return hasCaption(w, "下一句") && w.Overlay.Stream != current })
+	awaitWorkspace(t, h, func(w Workspace) bool { return display.has("下一句") })
 	h.mu.Lock()
 	h.closeStream(s)
 	h.mu.Unlock()
@@ -151,7 +154,7 @@ func TestCollaborationMicHasItsOwnLifetime(t *testing.T) {
 	mustPlugin(t, c.setCollaborationMic(true))
 	h := c.plugins
 	w := h.snapshot()
-	if !w.MicrophoneOn() || len(w.Streams) != 1 || w.Overlay.Stream != 0 {
+	if !w.MicrophoneOn() || len(w.Streams) != 1 || len(w.Plugins) != 0 {
 		t.Fatal("开启采集时不应自动翻译或发送")
 	}
 	id := w.Streams[0].ID

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -85,7 +84,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 		}
 	}()
 	x.subscribe()
-	x.page()
+	x.update()
 	for {
 		select {
 		case <-ctx.Done():
@@ -95,14 +94,14 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 				return "插件已停止"
 			}
 			switch m.Op {
-			case "action":
-				switch m.ID {
+			case "event":
+				switch command(m) {
 				case "disconnect":
 					return "已断开，收发权限已收回。"
 				case "retry":
 					x.status = ""
 					x.subscribe()
-					x.page()
+					x.update()
 				}
 			case "end", "deliver":
 				for _, t := range x.links {
@@ -112,7 +111,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 					if m.Op == "end" || x.send(t, m) != nil {
 						x.stop(t)
 						x.status = "这一路发送已结束，其他连接保持不变。"
-						x.page()
+						x.update()
 					}
 				}
 			}
@@ -123,7 +122,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 			if err := x.handle(e); err != nil {
 				return "无法继续协商，请确认会话授权。"
 			}
-			x.page()
+			x.update()
 		case item := <-x.events:
 			t := item.t
 			if x.links[t.grant] != t {
@@ -134,14 +133,14 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 				if !errors.Is(item.err, io.EOF) {
 					x.status = "一路传输中断或授权已失效。"
 				}
-				x.page()
+				x.update()
 				continue
 			}
 			data, err := plugin.Value(item.frame)
 			if err != nil {
 				x.stop(t)
 				x.status = "无法读取这一路的编码。"
-				x.page()
+				x.update()
 				continue
 			}
 			x.emit(plugin.Message{Op: "data", ID: t.port, Stream: t.serial, Value: data})
@@ -163,29 +162,20 @@ func kind(i routing.Info) string {
 	return ""
 }
 
-func (x *connection) page() {
-	page := &plugin.Page{Title: "协作已连接", Detail: x.status, Rows: []plugin.Row{{Label: "服务", Text: x.address}}, Actions: []plugin.Action{{ID: "retry", Label: "重试未连接的接收"}, {ID: "disconnect", Label: "断开连接"}}}
-	if page.Detail == "" {
-		page.Detail = "接收独立运行。需要分享时，在「去向」为指定对象选择来源。"
-	}
+func (x *connection) update() {
+	panel := panelState{Phase: "connected", Server: x.address, Message: x.status}
 	for _, g := range x.grants {
 		p := g.p
-		label, who, state := "接收", p.Topic.Source.Origin, "等待来源"
+		row := flowState{Track: p.Topic.Source.Track, Kind: kind(p.Topic.Info), Language: p.Topic.Info.Language, Peer: p.Topic.Source.Origin, Sending: g.sender()}
 		if g.sender() {
-			label, who, state = "提供", strings.Join(p.Audience, "、"), "等待对方请求"
+			row.Peer = strings.Join(p.Audience, "、")
 		}
-		if t := x.links[g]; t != nil && t.active {
-			state = "接收中"
-			if g.sender() {
-				state = "已协商，按 Vox 授权发送"
-			}
+		if t := x.links[g]; t != nil {
+			row.Active = t.active
 		}
-		page.Rows = append(page.Rows, plugin.Row{Label: fmt.Sprintf("%s · %s · %s", label, p.Topic.Source.Track, p.Topic.Info.Language), Text: state + "\n" + who})
-		if len(page.Rows) >= 80 {
-			break
-		}
+		panel.Transfers = append(panel.Transfers, row)
 	}
-	x.emit(plugin.Message{Op: "page", Page: page})
+	x.emit.panel(panel)
 }
 
 func (x *connection) drop(t *transfer) {

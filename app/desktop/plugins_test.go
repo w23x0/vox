@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/flowgw"
@@ -82,9 +83,61 @@ func bindPlugin(t *testing.T, h *pluginHost, id string, stream uint64) RequestIn
 	mustPlugin(t, h.bind(id, r.Port.ID, r.Revision, stream))
 	return getPlugin(h.snapshot(), id).Requests[0]
 }
-func hasCaption(w Workspace, want string) bool {
-	n := len(w.Overlay.Lines)
-	return n > 0 && w.Overlay.Lines[n-1].Text == want
+func testView(t *testing.T, h *pluginHost, id string) ViewRef {
+	t.Helper()
+	w := awaitWorkspace(t, h, func(w Workspace) bool { return len(getPlugin(w, id).Views) != 0 })
+	return getPlugin(w, id).Views[0].ViewRef
+}
+func pluginEvent(t *testing.T, h *pluginHost, id string, value any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	mustPlugin(t, err)
+	mustPlugin(t, h.viewEvent(testView(t, h, id), data))
+}
+func readBook(h *pluginHost, w Workspace, id string) []contract.Caption {
+	info := getPlugin(w, id)
+	if len(info.Views) == 0 {
+		return nil
+	}
+	d, _ := h.viewData(info.Views[0].ViewRef)
+	var book struct{ Items []contract.Caption }
+	_ = json.Unmarshal(d.Value, &book)
+	return book.Items
+}
+
+type displayTest struct {
+	h      *pluginHost
+	ref    ViewRef
+	stream uint64
+}
+
+func selectDisplay(t *testing.T, h *pluginHost, stream uint64) displayTest {
+	t.Helper()
+	id := installExample(t, h, "subtitles")
+	enabledPlugin(t, h, id, true)
+	ref := testView(t, h, id)
+	mustPlugin(t, h.viewSource(ref, stream, true))
+	return displayTest{h, ref, stream}
+}
+func (d displayTest) lines() []contract.Caption {
+	v, _ := d.h.viewData(d.ref)
+	var out []contract.Caption
+	for _, s := range v.Streams {
+		if s.ID != d.stream {
+			continue
+		}
+		for _, sample := range s.Samples {
+			var c contract.Caption
+			if json.Unmarshal(sample.Value, &c) == nil {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+func (d displayTest) has(want string) bool {
+	lines := d.lines()
+	return len(lines) > 0 && lines[len(lines)-1].Text == want
 }
 
 func TestInstalledPluginLifecycle(t *testing.T) {
@@ -95,17 +148,18 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 		t.Fatal("安装后不应运行")
 	}
 	enabledPlugin(t, h, id, true)
-	w := awaitWorkspace(t, h, func(w Workspace) bool { return w.Plugins[0].Page != nil && len(w.Streams) == 1 })
+	w := awaitWorkspace(t, h, func(w Workspace) bool { return len(getPlugin(w, id).Requests) == 1 && len(w.Streams) == 1 })
 	s := w.Streams[0].ID
-	mustPlugin(t, h.setOverlay(s))
+	display := selectDisplay(t, h, s)
 	req := bindPlugin(t, h, id, s)
-	mustPlugin(t, h.action(id, "write", "第一句"))
+	pluginEvent(t, h, id, map[string]string{"write": "第一句"})
 	awaitWorkspace(t, h, func(w Workspace) bool {
-		return hasCaption(w, "第一句") && len(w.Plugins[0].Page.Rows) == 1 && w.Plugins[0].Page.Rows[0].Label == "我"
+		items := readBook(h, w, id)
+		return display.has("第一句") && len(items) == 1 && items[0].Speaker == "我"
 	})
-	mustPlugin(t, h.action(id, "new", ""))
+	pluginEvent(t, h, id, map[string]bool{"new": true})
 	awaitWorkspace(t, h, func(w Workspace) bool {
-		return len(w.Streams) == 1 && w.Streams[0].ID != s && w.Overlay.Stream == 0 && w.Plugins[0].Requests[0].Stream == 0
+		return len(w.Streams) == 1 && w.Streams[0].ID != s && len(display.lines()) == 0 && getPlugin(w, id).Requests[0].Stream == 0
 	})
 	if h.bind(id, req.Port.ID, req.Revision, s) == nil {
 		t.Fatal("复用了上一场的授权")
@@ -114,7 +168,7 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	h.close()
 	h2 := testHost(t, root)
 	awaitWorkspace(t, h2, func(w Workspace) bool {
-		return w.Paused && len(w.Plugins[0].Requests) == 1 && w.Plugins[0].Requests[0].Stream == 0 && len(w.Overlay.Lines) == 0
+		return w.Paused && len(w.Plugins[0].Requests) == 1 && w.Plugins[0].Requests[0].Stream == 0 && len(getPlugin(w, display.ref.ID).Views[0].Streams) == 0
 	})
 	mustPlugin(t, h2.configure(id, nil, nil, true))
 	if len(h2.snapshot().Streams) != 0 {
@@ -155,9 +209,11 @@ func TestPluginPackageAndPermissions(t *testing.T) {
 func linkPackage(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	manifest, err := os.ReadFile("../plugins/link/plugin.json")
-	mustPlugin(t, err)
-	mustPlugin(t, os.WriteFile(filepath.Join(dir, "plugin.json"), manifest, 0600))
+	for _, name := range []string{"plugin.json", "link.js", "link.html", "link.css"} {
+		b, err := os.ReadFile(filepath.Join("../plugins/link", name))
+		mustPlugin(t, err)
+		mustPlugin(t, os.WriteFile(filepath.Join(dir, name), b, 0600))
+	}
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "voxlink"), "../plugins/link")
 	if data, err := build.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))
@@ -191,11 +247,12 @@ func (u linkUser) connect(t *testing.T, pkg, url string, server *stream.Identity
 	on := true
 	settings := map[string]string{"url": url, "identity": filepath.Join(u.root, "identity"), "session": session, "flows": u.root, "rate": "16000"}
 	mustPlugin(t, u.h.configure(id, &on, settings, false))
-	awaitWorkspace(t, u.h, func(w Workspace) bool { return getPlugin(w, id).Page != nil })
-	mustPlugin(t, u.h.action(id, "connect", ""))
-	awaitWorkspace(t, u.h, func(w Workspace) bool {
-		page := getPlugin(w, id).Page
-		return page != nil && page.Title == "协作已连接"
+	ref := testView(t, u.h, id)
+	pluginEvent(t, u.h, id, "connect")
+	awaitWorkspace(t, u.h, func(Workspace) bool {
+		d, _ := u.h.viewData(ref)
+		var panel struct{ Phase string }
+		return json.Unmarshal(d.Value, &panel) == nil && panel.Phase == "connected"
 	})
 }
 
@@ -216,7 +273,7 @@ func TestPluginsShareOneResult(t *testing.T) {
 	id := installExample(t, a.h, "notebook")
 	enabledPlugin(t, a.h, id, true)
 	enabledPlugin(t, b.h, installExample(t, b.h, "notebook"), true)
-	aw := awaitWorkspace(t, a.h, func(w Workspace) bool { return len(w.Streams) == 1 && getPlugin(w, id).Page != nil })
+	aw := awaitWorkspace(t, a.h, func(w Workspace) bool { return len(w.Streams) == 1 && getPlugin(w, id).Ready })
 	bw := awaitWorkspace(t, b.h, func(w Workspace) bool { return len(w.Streams) == 2 })
 	local := aw.Streams[0].ID
 	var remote uint64
@@ -228,8 +285,8 @@ func TestPluginsShareOneResult(t *testing.T) {
 	if remote == 0 {
 		t.Fatal("接收内容与本机来源混淆")
 	}
-	mustPlugin(t, a.h.setOverlay(local))
-	mustPlugin(t, b.h.setOverlay(remote))
+	ad := selectDisplay(t, a.h, local)
+	bd := selectDisplay(t, b.h, remote)
 	bindPlugin(t, b.h, id, remote)
 	bindPlugin(t, a.h, "vox.link", local)
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -247,8 +304,8 @@ func TestPluginsShareOneResult(t *testing.T) {
 	}
 	write := func(s string) {
 		t.Helper()
-		mustPlugin(t, a.h.action(id, "write", s))
-		awaitWorkspace(t, a.h, func(w Workspace) bool { return hasCaption(w, s) })
+		pluginEvent(t, a.h, id, map[string]string{"write": s})
+		awaitWorkspace(t, a.h, func(w Workspace) bool { return ad.has(s) })
 	}
 	mustPlugin(t, a.h.pause(true))
 	osc := installExample(t, a.h, "osc")
@@ -259,10 +316,10 @@ func TestPluginsShareOneResult(t *testing.T) {
 	mustPlugin(t, a.h.pause(false))
 	write("公开和私人")
 	checkUDP("公开和私人")
-	bw = awaitWorkspace(t, b.h, func(w Workspace) bool {
-		return hasCaption(w, "公开和私人") && len(getPlugin(w, id).Page.Rows) == 1
+	awaitWorkspace(t, b.h, func(w Workspace) bool {
+		return bd.has("公开和私人") && len(readBook(b.h, w, id)) == 1
 	})
-	if len(bw.Overlay.Lines) != 1 {
+	if len(bd.lines()) != 1 {
 		t.Fatal("暂停时的旧内容被补发")
 	}
 	mustPlugin(t, a.h.pause(true))
@@ -270,18 +327,18 @@ func TestPluginsShareOneResult(t *testing.T) {
 	mustPlugin(t, a.h.pause(false))
 	write("恢复")
 	checkUDP("恢复")
-	awaitWorkspace(t, b.h, func(w Workspace) bool { return hasCaption(w, "恢复") })
+	awaitWorkspace(t, b.h, func(w Workspace) bool { return bd.has("恢复") })
 	enabledPlugin(t, a.h, osc, false)
 	enabledPlugin(t, b.h, id, false)
 	write("只有私人")
-	bw = awaitWorkspace(t, b.h, func(w Workspace) bool { return hasCaption(w, "只有私人") })
-	if len(bw.Overlay.Lines) != 3 || bw.Overlay.Stream != remote {
+	awaitWorkspace(t, b.h, func(w Workspace) bool { return bd.has("只有私人") })
+	if len(bd.lines()) != 3 {
 		t.Fatal("停用其他插件影响了接收")
 	}
-	mustPlugin(t, b.h.setOverlay(0))
-	mustPlugin(t, b.h.setOverlay(remote))
-	if !hasCaption(b.h.snapshot(), "只有私人") {
-		t.Fatal("重开悬浮窗丢失原字幕")
+	mustPlugin(t, b.h.viewSource(bd.ref, bd.stream, false))
+	mustPlugin(t, b.h.viewSource(bd.ref, remote, true))
+	if !bd.has("只有私人") {
+		t.Fatal("重新接入显示插件时丢失原字幕")
 	}
 	enabledPlugin(t, a.h, id, false)
 	awaitWorkspace(t, a.h, func(w Workspace) bool { return len(w.Streams) == 0 && getPlugin(w, "vox.link").Running })
@@ -357,10 +414,11 @@ func TestDesktopSharedTranslation(t *testing.T) {
 	topic := flowgw.Topic{Source: routing.Source{Session: "meeting", Origin: a.id.ID(), Track: "mic"}, Info: routing.Info{Kind: routing.Captions, Language: "zh"}}
 	before := listenTestCalls.Load()
 	a.connect(t, pkg, url, sid, strings.Join(peers, ","), flowgw.Permit{Topic: topic, Channel: "up", Audience: peers, Process: &flowgw.Transform{Input: routing.Info{Kind: routing.Voice}, Model: "live", Payment: routing.Service}})
+	displays := map[*linkUser]displayTest{}
 	for _, u := range []*linkUser{b, c} {
 		u.connect(t, pkg, url, sid, a.id.ID(), flowgw.Permit{Topic: topic, Channel: "down"})
 		w := awaitWorkspace(t, u.h, func(w Workspace) bool { return len(w.Streams) == 1 })
-		mustPlugin(t, u.h.setOverlay(w.Streams[0].ID))
+		displays[u] = selectDisplay(t, u.h, w.Streams[0].ID)
 	}
 	mustPlugin(t, client.setCollaborationMic(true))
 	mustPlugin(t, a.h.pause(true))
@@ -375,20 +433,22 @@ func TestDesktopSharedTranslation(t *testing.T) {
 	mustPlugin(t, a.h.pause(false))
 	mic.put([]byte{3, 4})
 	for _, u := range []*linkUser{b, c} {
-		w := awaitWorkspace(t, u.h, func(w Workspace) bool { return hasCaption(w, "下一句") })
-		if len(w.Overlay.Lines) != 2 || w.Overlay.Lines[0].Text != "定稿" {
+		d := displays[u]
+		awaitWorkspace(t, u.h, func(Workspace) bool { return d.has("下一句") })
+		if items := d.lines(); len(items) != 2 || items[0].Text != "定稿" {
 			t.Fatal("冻结的字幕被重复交付")
 		}
 	}
 	reader := installExample(t, b.h, "notebook")
 	enabledPlugin(t, b.h, reader, true)
-	stream := b.h.snapshot().Overlay.Stream
+	bd := displays[b]
+	stream := bd.stream
 	bindPlugin(t, b.h, reader, stream)
-	mustPlugin(t, b.h.setOverlay(0))
-	awaitWorkspace(t, b.h, func(w Workspace) bool { p := getPlugin(w, reader).Page; return p != nil && len(p.Rows) == 2 })
+	mustPlugin(t, b.h.viewSource(bd.ref, bd.stream, false))
+	awaitWorkspace(t, b.h, func(w Workspace) bool { return len(readBook(b.h, w, reader)) == 2 })
 	enabledPlugin(t, b.h, reader, false)
-	mustPlugin(t, b.h.setOverlay(stream))
-	if !hasCaption(b.h.snapshot(), "下一句") || listenTestCalls.Load() != before+1 {
+	mustPlugin(t, b.h.viewSource(bd.ref, stream, true))
+	if !bd.has("下一句") || listenTestCalls.Load() != before+1 {
 		t.Fatal("切换显示时没有复用已有翻译")
 	}
 	enabledPlugin(t, b.h, "vox.link", false)

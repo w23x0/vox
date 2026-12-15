@@ -58,7 +58,6 @@ type ListenOptions struct {
 	Profile  string `json:"profile"`
 	Language string `json:"language"`
 	Playback bool   `json:"playback"`
-	Overlay  bool   `json:"overlay"`
 }
 type Listening struct {
 	Options ListenOptions      `json:"options"`
@@ -228,9 +227,6 @@ func (c *Core) startListening(o ListenOptions) error {
 	h := c.plugins
 	h.mu.Lock()
 	j.output = h.openStream(StreamInfo{Name: name + " · 译文", Language: o.Language, Kind: "captions", Session: source.Session, Source: source.Origin}, source)
-	if o.Overlay {
-		h.overlay = j.output.ID
-	}
 	h.mu.Unlock()
 	l.active = j
 	l.state = Listening{Active: true, Options: o, Output: j.output.ID}

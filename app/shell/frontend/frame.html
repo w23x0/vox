@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:">
+<style>html,body{margin:0;height:100%;background:transparent}*{box-sizing:border-box}</style>
+<body>
+<script>
+// 插件脚本只在这个无同源权限的子框架或独立的只读悬浮进程内执行。
+(() => {
+  "use strict";
+  let started = false;
+  const listeners = new Set();
+  let current;
+  const render = data => {
+    current = data;
+    for (const listener of listeners) listener(data);
+  };
+  const start = ({mode, bundle}, port) => {
+    if (started) return;
+    started = true;
+    const report = () => {
+      document.body.textContent = "加载页面失败，请检查插件脚本。";
+      document.body.style.cssText = "padding:16px;background:#202637;color:#fff;font:14px system-ui";
+    };
+    window.addEventListener("error", report, { once: true });
+    const interactive = !!port && bundle.interactive;
+    window.vox = Object.freeze({
+      mode, interactive,
+      onUpdate(listener) {
+        listeners.add(listener);
+        if (current) listener(current);
+        return () => listeners.delete(listener);
+      },
+      send(value) {
+        if (!interactive) throw new Error("此页面没有可交互的进程");
+        const data = JSON.stringify(value);
+        if (!data || data.length > 65536) throw new Error("操作内容过大或无效");
+        port.postMessage(data);
+      }
+    });
+    document.documentElement.dataset.mode = mode;
+    const css = document.createElement("style");
+    css.textContent = bundle.css || "";
+    document.head.append(css);
+    document.body.innerHTML = bundle.html;
+    if (bundle.script) {
+      const js = document.createElement("script");
+      js.textContent = bundle.script;
+      document.body.append(js);
+    }
+    if (port) port.onmessage = e => render(e.data);
+  };
+  if (window === window.top) {
+    // 原生悬浮层没有桌面桥接，只有单向的画面更新。
+    window.voxLayer = data => started ? render(data) : start(data);
+  } else {
+    window.addEventListener("message", function init(event) {
+      if (event.source !== parent || event.ports.length !== 1) return;
+      window.removeEventListener("message", init);
+      start(event.data, event.ports[0]);
+    });
+  }
+})();
+</script>
+</body>
+</html>

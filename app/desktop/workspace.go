@@ -6,7 +6,6 @@ import (
 	"maps"
 
 	"github.com/w23x0/Vox/app/plugin"
-	"github.com/w23x0/Vox/contract"
 )
 
 type Workspace struct {
@@ -15,7 +14,6 @@ type Workspace struct {
 	Problem  string        `json:"problem,omitempty"`
 	Plugins  []PluginState `json:"plugins"`
 	Streams  []StreamInfo  `json:"streams"`
-	Overlay  OverlayState  `json:"overlay"`
 }
 type PluginState struct {
 	Manifest plugin.Manifest   `json:"manifest"`
@@ -25,24 +23,24 @@ type PluginState struct {
 	Problem  string            `json:"problem,omitempty"`
 	Status   string            `json:"status,omitempty"`
 	Settings map[string]string `json:"settings"`
-	Page     *plugin.Page      `json:"page,omitempty"`
+	Views    []ViewInfo        `json:"views"`
 	Requests []RequestInfo     `json:"requests"`
-}
-type OverlayState struct {
-	Stream uint64             `json:"stream"`
-	Name   string             `json:"name"`
-	Lines  []contract.Caption `json:"lines"`
 }
 
 func (h *pluginHost) snapshot() Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Overlay: h.overlayLocked(), Plugins: []PluginState{}, Streams: []StreamInfo{}}
+	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
-		st := PluginState{Manifest: p.manifest, Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Requests: []RequestInfo{}}
+		st := PluginState{Manifest: p.manifest, Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
 		if r := p.run; r != nil {
-			st.Ready, st.Running, st.Status, st.Page = r.ready, true, r.status, r.page
+			st.Ready, st.Running, st.Status = r.ready, true, r.status
+			if r.ready {
+				for _, v := range p.manifest.Views {
+					st.Views = append(st.Views, r.views[v.ID].info())
+				}
+			}
 			for _, key := range sortedKeys(r.requests) {
 				sub := r.requests[key]
 				st.Requests = append(st.Requests, RequestInfo{sub.port, sub.language, sub.target, sub.revision, sub.stream})
@@ -54,23 +52,6 @@ func (h *pluginHost) snapshot() Workspace {
 		w.Streams = append(w.Streams, h.streams[key].StreamInfo)
 	}
 	return w
-}
-
-func (h *pluginHost) action(id, action, value string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p := h.plugins[id]
-	if p == nil || p.run == nil || p.run.page == nil {
-		return errors.New("插件页面已关闭")
-	}
-	for _, a := range p.run.page.Actions {
-		if a.ID == action && (a.Input != "" || value == "") && len(value) <= 16384 {
-			b, _ := json.Marshal(value)
-			h.queue(p.run, delivery{msg: plugin.Message{Op: "action", ID: action, Value: b}})
-			return nil
-		}
-	}
-	return errors.New("页面已改变或操作无效")
 }
 
 func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error) {
@@ -111,11 +92,6 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 		if err = decode(params, &p); err == nil {
 			err = h.configure(p.ID, nil, nil, true)
 		}
-	case "pluginAction":
-		var p struct{ ID, Action, Value string }
-		if err = decode(params, &p); err == nil {
-			err = h.action(p.ID, p.Action, p.Value)
-		}
 	case "bindOutput":
 		var p struct {
 			ID, Port         string
@@ -140,30 +116,9 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 			}
 			err = c.setCollaborationMic(*p.Enabled)
 		}
-	case "dismissOverlay":
-		var p struct{ Stream uint64 }
-		if err = decode(params, &p); err == nil {
-			c.DismissOverlay(p.Stream)
-		}
-	case "setOverlay":
-		var p struct{ Stream uint64 }
-		if err = decode(params, &p); err == nil {
-			err = h.setOverlay(p.Stream)
-		}
 	}
 	if err != nil {
 		return nil, err
 	}
 	return h.snapshot(), nil
-}
-
-// DismissOverlay 只由关闭当前悬浮窗触发。旧窗口迟到的关闭事件不能清掉下一场的字幕。
-func (c *Core) DismissOverlay(stream uint64) {
-	h := c.plugins
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.overlay != 0 && h.overlay == stream {
-		h.overlay = 0
-		h.signal()
-	}
 }

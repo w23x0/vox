@@ -62,7 +62,7 @@ function procs() {
   }
   return out;
 }
-const isVox = (p) => p.state !== "Z" && /vox-wails|voxdesktop|electron|WebKit|crashpad/.test(p.comm + " " + p.cmdline.split(" ")[0]);
+const isVox = (p) => p.state !== "Z" && /vox-wails|voxdesktop|vox-layer|electron|WebKit|crashpad/.test(p.comm + " " + p.cmdline.split(" ")[0]);
 const voxProcs = () => procs().filter(isVox);
 function tree(root) {
   const list = procs(), ids = new Set([root]);
@@ -576,34 +576,59 @@ async function dictation(kind) {
   }
 }
 
-// 通过可见控件安装、启用实际插件，连续输入两句，并关闭和重新打开独立字幕窗。
+// 不给测试暴露桌面脚本执行入口。用户从主页面打开便笺独立窗口，
+// 选择本次来源，在另外安装的纯页面插件中打开穿透层。
 async function plugins(kind) {
   const file = `${CONFIG}/app-plugins.json`;
-  const settings = () => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).plugins["vox.notebook"];
-  const overlay = () => [...windows("Vox 字幕"),...windows("vox")].find(w => w.rect.height < 300);
+  const settings = id => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).plugins[id];
+  const layer = () => procs().some(p => p.state !== "Z" && p.comm === "vox-layer");
+  const book = () => windows("字幕便笺 · 便笺");
+  const back = n => execFileSync("wtype",["-s","200","-M","shift",
+    ...Array.from({length:n},()=>["-k","Tab","-s","120"]).flat(),"-m","shift"]);
   const before = registered;
   const a = launch(kind);
   try {
     await waitFor(() => windows().length === 1 && registered > before, "启动插件页面");
     await delay(1000);
     keys("Tab","End","Left","Tab","Tab","Tab","Tab","Return");
-    await waitFor(() => settings() && !settings().enabled, "安装后未自动运行");
+    await waitFor(() => settings("vox.notebook") && !settings("vox.notebook").enabled, "安装后未自动运行");
     keys("Tab","Return");
-    await waitFor(() => settings()?.enabled && procs().some(p => p.cmdline.includes("/vox.notebook/notebook.py")), "启用独立插件");
-    await delay(550);
-    execFileSync("wtype", ["First line", "-k","Return","-s","250","Second line","-k","Return"]);
-    keys("Tab","Tab","Tab","Return");
-    await waitFor(overlay,"字幕小窗");
+    await waitFor(() => settings("vox.notebook")?.enabled && procs().some(p => p.cmdline.includes("/vox.notebook/notebook.py")), "启用独立插件");
     await delay(600);
-    keys("Escape");
-    await waitFor(() => !overlay(),"关闭小窗");
+    keys("Tab","Return");
+    await waitFor(() => book()[0]?.focused, "便笺独立窗口");
+    await delay(500);
+    keys("Tab","Tab");
+    execFileSync("wtype", ["-d","55","First", "-s","150","-k","Return","-s","250","Second","-s","150","-k","Return"]);
+    execFileSync("swaymsg",["-s",swaysock,'[title="^Vox$"] focus']);
+    await waitFor(()=>windows()[0]?.focused,"主窗口重新获得焦点");
+    back(2);
     keys("Return");
-    await waitFor(overlay,"再次打开小窗");
+    keys("Tab","Tab","Tab","Tab","Tab","Return");
+    await waitFor(() => !!settings("vox.subtitles"),"安装单独的显示插件");
+    keys("Tab","Return");
+    await waitFor(() => settings("vox.subtitles")?.enabled, "启动纯页面插件");
+    check(!layer(),"启用没有自动悬浮");
+    keys("Tab","Tab","Tab","space");
+    back(1);
+    keys("Return");
+    await waitFor(layer,"打开原生悬浮层");
+    await delay(900);
+    check(layer() && windows()[0]?.focused && book().length===1, "悬浮层不抢焦点");
+    trayClick("隐藏所有悬浮层");
+    await waitFor(() => !layer(),"托盘隐藏悬浮层");
+    check(book().length===1,"隐藏悬浮层不关便笺");
+    keys("Return");
+    await waitFor(layer,"重新打开悬浮层");
+    back(2);
+    keys("Return");
+    await waitFor(()=>!settings("vox.subtitles")?.enabled && !layer(),"停用显示插件时释放悬浮层");
+    check(book().length===1,"停用显示插件保留独立窗口");
     trayClick("退出");
     check((await a.exit("退出插件页")) === 0, "退出码 0");
     await noLeftovers("关闭插件页");
     await waitFor(() => !procs().some(p=>p.state!=="Z" && p.cmdline.includes("/vox.notebook/notebook.py")),"独立进程随宿主退出");
-    log(`  ok  ${kind} 插件：安装、启用字幕便笺、连续发言、关闭和重开悬浮窗、退出清理`);
+    log(`  ok  ${kind} 插件：便笺独立页面、显示插件、悬浮层不抢焦点、托盘隐藏和停用清理`);
   } catch(e) {
     a.p.kill("SIGKILL");
     throw Object.assign(e,{out:a.out});

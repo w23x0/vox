@@ -1,4 +1,4 @@
-// Package plugin 定义 Vox 与独立进程间的 JSON 行。插件只看得到自己声明的
+// Package plugin 定义桌面插件的清单和进程间的 JSON 行。插件只看得到自己声明的
 // 输入、输出和获准的内容，协议里没有查找或调用其他插件的操作。
 package plugin
 
@@ -30,11 +30,11 @@ type Manifest struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description,omitempty"`
-	Entry       string    `json:"entry"`
+	Entry       string    `json:"entry,omitempty"`
 	Inputs      []Port    `json:"inputs,omitempty"`
 	Outputs     []Port    `json:"outputs,omitempty"`
 	Settings    []Setting `json:"settings,omitempty"`
-	Page        bool      `json:"page,omitempty"`
+	Views       []View    `json:"views,omitempty"`
 }
 
 // Port 中输入的 Received 表示内容来自外部。输出的 Scope 决定是否受统一暂停控制。
@@ -71,25 +71,21 @@ type Message struct {
 	Value    json.RawMessage   `json:"value,omitempty"`
 	Settings map[string]string `json:"settings,omitempty"`
 	Paused   bool              `json:"paused,omitempty"`
-	Page     *Page             `json:"page,omitempty"`
 	Status   string            `json:"status,omitempty"`
 }
 
-// Page 由 Vox 绘制，按钮和表单事件只回到原进程。页面没有桌面 IPC 或脚本权限。
-type Page struct {
-	Title   string   `json:"title"`
-	Detail  string   `json:"detail,omitempty"`
-	Rows    []Row    `json:"rows,omitempty"`
-	Actions []Action `json:"actions,omitempty"`
-}
-type Row struct {
-	Label string `json:"label"`
-	Text  string `json:"text"`
-}
-type Action struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Input string `json:"input,omitempty"`
+// View 只描述打包的资源和可用的显示方式。页面布局、交互、进程状态的结构由插件定义。
+// Accepts 允许用户逐路给这个页面选择本机显示内容，不授予任何外发权限。
+type View struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	HTML    string   `json:"html"`
+	CSS     string   `json:"css,omitempty"`
+	Script  string   `json:"script,omitempty"`
+	Accepts []string `json:"accepts,omitempty"`
+	Width   int      `json:"width,omitempty"`
+	Height  int      `json:"height,omitempty"`
+	Overlay bool     `json:"overlay,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
@@ -127,10 +123,13 @@ func Kind(s string) routing.Content {
 }
 
 func (m Manifest) Validate() error {
-	if m.Version != Version || !ID(m.ID) || !ID(m.Entry) || m.Entry == "plugin.json" || strings.TrimSpace(m.Name) == "" || !Label(m.Name, 120) || !Label(m.Description, 800) {
+	if m.Version != Version || !ID(m.ID) || m.Entry != "" && (!ID(m.Entry) || strings.EqualFold(m.Entry, "plugin.json")) || strings.TrimSpace(m.Name) == "" || !Label(m.Name, 120) || !Label(m.Description, 800) {
 		return errors.New("请检查插件版本、标识、名称和入口文件名")
 	}
-	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 {
+	if m.Entry == "" && (len(m.Views) == 0 || len(m.Inputs)+len(m.Outputs) > 0) {
+		return errors.New("纯界面插件需要声明页面，进程端口需要可执行入口")
+	}
+	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 || len(m.Views) > 12 {
 		return errors.New("插件声明过多")
 	}
 	for i, ports := range [][]Port{m.Inputs, m.Outputs} {
@@ -152,25 +151,29 @@ func (m Manifest) Validate() error {
 		}
 		seen[s.ID] = true
 	}
+	seen = map[string]bool{}
+	for _, v := range m.Views {
+		if !ID(v.ID) || seen[v.ID] || !Label(v.Name, 120) || strings.TrimSpace(v.Name) == "" || v.HTML == "" {
+			return errors.New("页面标识、名称或 HTML 声明无效")
+		}
+		seen[v.ID] = true
+		if v.Width != 0 && (v.Width < 160 || v.Width > 3840) || v.Height != 0 && (v.Height < 48 || v.Height > 2160) {
+			return errors.New("页面尺寸不在允许范围内")
+		}
+		for _, name := range []string{v.HTML, v.CSS, v.Script} {
+			if name != "" && (!ID(name) || strings.EqualFold(name, "plugin.json") || strings.EqualFold(name, m.Entry)) {
+				return errors.New("页面资源必须是插件目录内的独立文件")
+			}
+		}
+		types := map[string]bool{}
+		for _, kind := range v.Accepts {
+			if Kind(kind) == 0 || types[kind] {
+				return errors.New("页面接收类型重复或无效")
+			}
+			types[kind] = true
+		}
+	}
 	return nil
-}
-func (p Page) Valid() bool {
-	if !Label(p.Title, 160) || p.Title == "" || len(p.Detail) > 8192 || len(p.Rows) > 80 || len(p.Actions) > 16 {
-		return false
-	}
-	for _, r := range p.Rows {
-		if !Label(r.Label, 240) || len(r.Text) > 8192 {
-			return false
-		}
-	}
-	seen := map[string]bool{}
-	for _, a := range p.Actions {
-		if !ID(a.ID) || seen[a.ID] || !Label(a.Label, 120) || a.Label == "" || !Label(a.Input, 160) {
-			return false
-		}
-		seen[a.ID] = true
-	}
-	return true
 }
 
 // Frame 校验进程传入的值，并转换成底座和协作服务使用的帧。

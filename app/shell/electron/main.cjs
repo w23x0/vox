@@ -10,6 +10,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, nativeTheme } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const os = require("node:os");
 const readline = require("node:readline");
 
@@ -98,8 +99,7 @@ readline.createInterface({ input: host.stdout }).on("line", (line) => {
           microphone = mic;
           if (tray) tray.setContextMenu(trayMenu());
         }
-        setOverlay(msg.data.overlay.stream);
-        if (overlay && !overlay.isDestroyed()) overlay.webContents.send("vox:event", {name:msg.name,data:msg.data});
+        syncWindows(msg.data);
       }
       if (win && !win.isDestroyed()) win.webContents.send("vox:event", { name: msg.name, data: msg.data });
       break;
@@ -116,35 +116,60 @@ function call(method, params) {
 }
 
 // ---- 窗口和托盘 ----
-/** @type {BrowserWindow | null} */
-let overlay = null;
-let overlayStream = 0;
 let microphone = false;
 let listening = false;
-/** @param {number} stream */
-function setOverlay(stream) {
-  overlayStream = stream;
-  if (!stream || quitting) {
-    const old = overlay;
-    overlay = null;
-    if (old && !old.isDestroyed()) old.close();
-    return;
-  }
-  if (overlay) return;
-  const w = new BrowserWindow({
-    title: "Vox 字幕", width: 600, height: 156, resizable: false,
-    backgroundColor: "#151b29", alwaysOnTop: true, frame: false, skipTaskbar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true },
-  });
-  overlay = w;
+/** @type {Map<number, BrowserWindow>} */
+const pages = new Map();
+let revision = -1;
+
+/** @param {BrowserWindow} w */
+function protect(w) {
   w.setMenu(null);
-  w.on("closed", () => {
-    if (overlay === w) {
-      overlay = null;
-      if (!quitting) call("dismissOverlay", {stream:overlayStream}).catch(()=>{});
-    }
+  w.webContents.setWindowOpenHandler(() => ({action: "deny"}));
+  w.webContents.on("will-navigate", event => event.preventDefault());
+  w.webContents.on("will-frame-navigate", event => {
+    if (event.isMainFrame || event.url !== pathToFileURL(path.join(frontend, "frame.html")).href) event.preventDefault();
   });
-  void w.loadFile(path.join(frontend, "overlay.html"));
+}
+
+/** @param {any} state */
+function syncWindows(state) {
+  if (quitting || state.revision <= revision) return;
+  revision = state.revision;
+  const keep = new Set();
+  for (const p of state.plugins) for (const v of p.views) {
+    const number = v.window;
+    if (!number) continue;
+    keep.add(number);
+    let w = pages.get(number);
+    if (!w) {
+      const spec = p.manifest.views.find(/** @param {{id:string}} x */x => x.id === v.view);
+      const page = new BrowserWindow({
+        title: p.manifest.name + " · " + spec.name,
+        width: Math.max(300, spec.width || 560), height: Math.max(160, spec.height || 400),
+        minWidth: 260, minHeight: 140,
+        backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1e" : "#f6f6f4",
+        webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true },
+      });
+      protect(page);
+      pages.set(number, page);
+      page.on("closed", () => {
+        if (pages.get(number) !== page) return;
+        pages.delete(number);
+        if (!quitting) void call("viewWindow", {
+          id:v.id, instance:v.instance, view:v.view, open:false, window:number
+        }).catch(()=>{});
+      });
+      void page.loadFile(path.join(frontend,"window.html"), { query: {window:String(number)} });
+      w = page;
+    }
+    if (!w.isDestroyed()) w.webContents.send("vox:event", {name:"workspace",data:state});
+  }
+  for (const [id,page] of pages) {
+    if (keep.has(id)) continue;
+    pages.delete(id);
+    if (!page.isDestroyed()) page.destroy();
+  }
 }
 
 function open() {
@@ -167,12 +192,12 @@ function open() {
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), sandbox: true, contextIsolation: true },
   });
-  w.setMenu(null);
+  protect(w);
   w.on("closed", () => {
     if (win === w) {
       win = null;
       call("windowOpen", { open: false }).catch(() => {});
-      if (!quitting && !trayAvailable && overlay) quit();
+      if (!quitting && !trayAvailable && pages.size) quit();
     }
   });
   call("windowOpen", { open: true }).catch(() => {});
@@ -185,7 +210,14 @@ function quit() {
   app.quit();
 }
 
-ipcMain.handle("vox:call", (_event, method, params) => {
+ipcMain.handle("vox:call", (event, method, params) => {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (!sender || event.senderFrame !== event.sender.mainFrame) throw new Error("只接受宿主页面的调用");
+  if (sender !== win) {
+    if (![...pages.values()].includes(sender) || !["viewBundle","viewData","workspace","viewEvent"].includes(method)) {
+      throw new Error("独立页面不支持此操作");
+    }
+  }
   if (method === "choosePlugin") {
     return dialog.showOpenDialog({ title: "选择含有 plugin.json 的文件夹", properties: ["openDirectory"] })
       .then((result) => result.filePaths[0] ?? "");
@@ -247,6 +279,7 @@ function trayMenu() {
       click: () => call("retry", { source: "tray" }).catch((e) => console.error("托盘重新识别：", e.message)),
     },
     { type: "separator" },
+    { label: "隐藏所有悬浮层", click: () => call("hideLayers", {}).catch(()=>{}) },
     { label: "暂停对外发送", click: () => call("pauseSending", {paused:true}).catch(()=>{}) },
     { label: "关闭协作麦克风", enabled:microphone, click: () => call("collaborationMic", {enabled:false}).catch(()=>{}) },
     { label: "停止实时翻译", enabled:listening, click: () => call("stopListening", {}).catch(()=>{}) },

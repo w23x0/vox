@@ -1,4 +1,4 @@
-// 主窗口和字幕窗共用外壳连接。页面只订阅需要的事件，不轮询桌面状态。
+// 主窗口和独立插件页共用外壳连接。页面只订阅需要的事件，不轮询桌面状态。
 interface CoreEvent {
   name: "workspace" | "listening" | "dictation" | "changed" | "history";
   data: unknown;

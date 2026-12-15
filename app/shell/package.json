@@ -4,7 +4,7 @@
   "description": "Vox 桌面客户端：共用前端 + Electron 外壳（Wails 外壳见 wails/）",
   "main": "electron/main.cjs",
   "scripts": {
-    "build:frontend": "tsc -p tsconfig.json && cp frontend/index.html frontend/style.css frontend/workspace.css frontend/overlay.css frontend/overlay.html frontend/icon.png frontend/icon-rec.png frontend/icon-busy.png frontend/dist/",
+    "build:frontend": "tsc -p tsconfig.json && cp frontend/index.html frontend/style.css frontend/workspace.css frontend/frame.html frontend/window.html frontend/icon.png frontend/icon-rec.png frontend/icon-busy.png frontend/dist/",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json"
   },
   "devDependencies": {

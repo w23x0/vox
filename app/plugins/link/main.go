@@ -26,6 +26,34 @@ func main() { _ = run(os.Stdin, os.Stdout) }
 
 type emit func(plugin.Message)
 
+type panelState struct {
+	Phase     string      `json:"phase"`
+	Identity  string      `json:"identity,omitempty"`
+	Server    string      `json:"server,omitempty"`
+	Message   string      `json:"message,omitempty"`
+	Transfers []flowState `json:"transfers,omitempty"`
+}
+type flowState struct {
+	Sending  bool   `json:"sending"`
+	Active   bool   `json:"active"`
+	Track    string `json:"track"`
+	Kind     string `json:"kind"`
+	Language string `json:"language,omitempty"`
+	Peer     string `json:"peer"`
+}
+
+func (send emit) panel(state panelState) {
+	value, _ := json.Marshal(state)
+	send(plugin.Message{Op: "view", ID: "connection", Value: value})
+}
+func command(m plugin.Message) string {
+	var action string
+	if m.Op != "event" || m.ID != "connection" || json.Unmarshal(m.Value, &action) != nil {
+		return ""
+	}
+	return action
+}
+
 func run(input io.Reader, output io.Writer) error {
 	in := make(chan plugin.Message)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -51,7 +79,7 @@ func run(input io.Reader, output io.Writer) error {
 		return errors.New("缺少启动信息")
 	}
 	enc := json.NewEncoder(output)
-	send := func(m plugin.Message) { _ = enc.Encode(m) }
+	var send emit = func(m plugin.Message) { _ = enc.Encode(m) }
 	send(plugin.Message{Op: "ready"})
 	idFile := first.Settings["identity"]
 	if idFile == "" {
@@ -59,20 +87,23 @@ func run(input io.Reader, output io.Writer) error {
 	}
 	id, err := stream.LoadOrCreateIdentity(idFile)
 	if err != nil {
-		send(plugin.Message{Op: "status", Status: "无法读取设备身份，请检查文件和权限"})
+		send.panel(panelState{Phase: "error", Message: "无法读取设备身份，请检查文件和权限"})
 		for range in {
 		}
 		return nil
 	}
-	state := "尚未连接。请先配置节点地址、会话凭证和收发凭证目录。"
+	state := "请先配置节点地址、会话凭证和收发凭证目录。"
+	if first.Settings["url"] != "" && first.Settings["session"] != "" && first.Settings["flows"] != "" {
+		state = ""
+	}
 	var serial uint64
 	for {
-		send(plugin.Message{Op: "page", Page: &plugin.Page{Title: "协作连接", Detail: state, Rows: []plugin.Row{{Label: "本机 ID", Text: id.ID()}}, Actions: []plugin.Action{{ID: "connect", Label: "连接服务"}}}})
+		send.panel(panelState{Phase: "idle", Identity: id.ID(), Message: state})
 		m, ok := <-in
 		if !ok {
 			return nil
 		}
-		if m.Op != "action" || m.ID != "connect" {
+		if command(m) != "connect" {
 			continue
 		}
 		conf, e := load(first.Settings, id)
@@ -80,7 +111,7 @@ func run(input io.Reader, output io.Writer) error {
 			state = e.Error()
 			continue
 		}
-		send(plugin.Message{Op: "page", Page: &plugin.Page{Title: "正在连接", Detail: conf.address, Actions: []plugin.Action{{ID: "disconnect", Label: "断开"}}}})
+		send.panel(panelState{Phase: "connecting", Server: conf.address})
 		state = conf.serve(ctx, in, send, &serial)
 	}
 }

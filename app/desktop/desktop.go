@@ -391,7 +391,9 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.listeningCall(method, params)
 	case "pluginPackages":
 		return localPackages(), nil
-	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginAction", "bindOutput", "pauseSending", "setOverlay", "dismissOverlay", "collaborationMic":
+	case "viewBundle", "viewData", "viewEvent", "viewSource", "viewWindow", "viewLayer", "hideLayers":
+		return c.plugins.viewCall(method, params)
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "bindOutput", "pauseSending", "collaborationMic":
 		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil

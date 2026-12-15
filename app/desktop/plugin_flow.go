@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 
 	"github.com/w23x0/Vox/app/plugin"
@@ -19,12 +18,16 @@ type liveStream struct {
 	input   string
 	serial  uint64
 	source  routing.Source
-	lines   []contract.Caption
+	lines   []captionLine
 	finals  map[captionKey]bool
 	recent  []captionKey
 	readers map[*streamTap]bool
 }
 type captionKey struct{ role, id string }
+type captionLine struct {
+	key captionKey
+	ViewSample
+}
 
 // 供桌面音频处理读取。取消订阅、换流和关闭有同一把锁保护。
 type streamTap struct {
@@ -47,6 +50,8 @@ type StreamInfo struct {
 	Received bool   `json:"received,omitempty"`
 	Session  string `json:"session,omitempty"`
 	Source   string `json:"source,omitempty"`
+	Track    string `json:"track,omitempty"`
+	Speaker  string `json:"speaker,omitempty"`
 	Rate     int    `json:"rate,omitempty"`
 }
 type RequestInfo struct {
@@ -100,11 +105,13 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			return errors.New("无效的插件状态")
 		}
 		r.status = m.Status
-	case "page":
-		if !manifest.Page || m.Page == nil || !m.Page.Valid() {
-			return errors.New("未声明页面或页面内容无效")
+	case "view":
+		v := r.views[m.ID]
+		if v == nil || len(m.Value) == 0 || len(m.Value) > plugin.MaxLine-256 {
+			return errors.New("页面未声明或缺少有效的页面数据")
 		}
-		r.page = m.Page
+		v.value = m.Value
+		v.revision++
 	case "subscribe", "unsubscribe":
 		p, ok := portByID(manifest.Outputs, m)
 		if !ok || len(r.requests) >= 128 && r.requests[m.ID] == nil {
@@ -173,6 +180,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 
 func (h *pluginHost) openStream(info StreamInfo, source routing.Source) *liveStream {
 	info.ID = h.number()
+	info.Track, info.Speaker = source.Track, source.Speaker
 	if source.Session == "" {
 		source.Session = fmt.Sprint("vox-", info.ID)
 	}
@@ -197,6 +205,12 @@ func (h *pluginHost) closeStream(s *liveStream) {
 	}
 	for _, p := range h.plugins {
 		if r := p.run; r != nil {
+			for _, v := range r.views {
+				if _, exists := v.sources[s.ID]; exists {
+					delete(v.sources, s.ID)
+					v.revision++
+				}
+			}
 			for _, sub := range r.requests {
 				if sub.stream == s.ID {
 					h.unbind(r, sub)
@@ -208,9 +222,6 @@ func (h *pluginHost) closeStream(s *liveStream) {
 		reader.stop(errors.New("插件声音已结束"))
 		close(reader.data)
 		delete(s.readers, reader)
-	}
-	if h.overlay == s.ID {
-		h.overlay = 0
 	}
 	h.signal()
 }
@@ -265,8 +276,7 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64) error {
 	// 只有本机显示需要衔接正在看的字幕。新接入的外发目标绝不回放。
 	if sub.port.Scope == plugin.Local {
 		for _, line := range s.lines {
-			b, _ := json.Marshal(line)
-			h.deliver(r, sub, s, b)
+			h.deliver(r, sub, s, line.Value)
 		}
 	}
 	h.signal()
@@ -281,7 +291,7 @@ func (h *pluginHost) deliver(r *process, sub *subscription, s *liveStream, b jso
 }
 
 // 同一来源、同一角色、同一句话的预览只更新原行。离开该流后释放全部缓存。
-func (s *liveStream) update(c contract.Caption) bool {
+func (s *liveStream) update(c contract.Caption, sample ViewSample) bool {
 	key := captionKey{c.Role, c.ID}
 	if s.finals[key] {
 		return false
@@ -295,12 +305,12 @@ func (s *liveStream) update(c contract.Caption) bool {
 		s.finals[key] = true
 	}
 	for i, line := range s.lines {
-		if line.Role == c.Role && line.ID == c.ID {
-			s.lines[i] = c
+		if line.key == key {
+			s.lines[i].Value = sample.Value
 			return true
 		}
 	}
-	s.lines = append(s.lines, c)
+	s.lines = append(s.lines, captionLine{key, sample})
 	if len(s.lines) > 6 {
 		s.lines = s.lines[1:]
 	}
@@ -311,13 +321,15 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 	if h.streams[s.ID] != s {
 		return
 	}
+	var sample ViewSample
 	if s.Kind == "captions" {
 		var c contract.Caption
-		if json.Unmarshal(f.Data, &c) != nil || !s.update(c) {
+		if plugin.Decode(f.Data, &c) != nil {
 			return
 		}
-		if h.overlay == s.ID {
-			h.signal()
+		sample = ViewSample{h.number(), f.Data}
+		if !s.update(c, sample) {
+			return
 		}
 	}
 	for tap := range s.readers {
@@ -329,41 +341,33 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 			close(tap.data)
 		}
 	}
-	var data json.RawMessage
+	// 同一帧只编码一次，只有用户选择的页面或进程能收到。
+	data := func() bool {
+		if sample.Value == nil {
+			b, err := plugin.Value(f)
+			if err != nil {
+				return false
+			}
+			sample = ViewSample{h.number(), b}
+		}
+		return true
+	}
 	for _, p := range h.plugins {
 		if r := p.run; r != nil {
-			for _, sub := range r.requests {
-				if sub.stream != s.ID {
-					continue
-				}
-				if data == nil {
-					var err error
-					data, err = plugin.Value(f)
-					if err != nil {
-						return
+			for _, v := range r.views {
+				if _, ok := v.sources[s.ID]; ok && data() {
+					if s.Kind != "captions" {
+						v.sources[s.ID] = sample
 					}
+					v.revision++
+					h.signal()
 				}
-				h.deliver(r, sub, s, data)
+			}
+			for _, sub := range r.requests {
+				if sub.stream == s.ID && data() {
+					h.deliver(r, sub, s, sample.Value)
+				}
 			}
 		}
 	}
-}
-func (h *pluginHost) setOverlay(id uint64) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if id != 0 {
-		s := h.streams[id]
-		if s == nil || s.Kind != "captions" {
-			return errors.New("选择的字幕已经结束")
-		}
-	}
-	h.overlay = id
-	h.signal()
-	return nil
-}
-func (h *pluginHost) overlayLocked() OverlayState {
-	if s := h.streams[h.overlay]; s != nil {
-		return OverlayState{Stream: s.ID, Name: s.Name, Lines: slices.Clone(s.lines)}
-	}
-	return OverlayState{}
 }

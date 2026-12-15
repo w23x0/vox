@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; object-src 'none'">
   <title>Vox</title>
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
@@ -26,7 +26,7 @@
     <button role="tab" id="tab-dictate" aria-controls="panel-dictate" aria-selected="true">语音输入</button>
     <button role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" tabindex="-1">历史</button>
     <button role="tab" id="tab-models" aria-controls="panel-models" aria-selected="false" tabindex="-1">模型</button>
-    <button role="tab" id="tab-listen" aria-controls="panel-listen" aria-selected="false" tabindex="-1">字幕</button>
+    <button role="tab" id="tab-listen" aria-controls="panel-listen" aria-selected="false" tabindex="-1">翻译</button>
     <button role="tab" id="tab-plugins" aria-controls="panel-plugins" aria-selected="false" tabindex="-1">插件</button>
     <button role="tab" id="tab-app" aria-controls="panel-app" aria-selected="false" tabindex="-1">常驻</button>
   </nav>
@@ -208,7 +208,7 @@
     <section id="panel-listen" role="tabpanel" aria-labelledby="tab-listen" hidden>
       <div id="listening"></div>
       <div id="mic-source"></div>
-      <div id="local-subs"></div>
+      <div id="live-outputs"></div>
     </section>
     <section id="panel-plugins" role="tabpanel" aria-labelledby="tab-plugins" hidden>
       <div id="plugin-overview"></div>

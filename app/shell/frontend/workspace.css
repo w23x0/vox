@@ -31,15 +31,9 @@ nav button {white-space:nowrap; flex:none}
 .plug-form label {display:grid;gap:4px;font-size:13px}
 .plug-form input {font-size:14px}
 .plug-card summary {cursor:pointer;font-weight:500}
-.plug-page {border-top:3px solid var(--accent)}
-.page-actions,.tag-list,.bind-row{margin-top:10px}
-.page-actions form {flex:1 1 100%}
-.plug-rows {max-height:290px;overflow:auto}
-.plug-line {display:grid;grid-template-columns:minmax(54px,22%) 1fr;gap:10px;padding-top:10px;margin-top:10px;border-top:1px solid var(--line);white-space:pre-wrap;user-select:text}
+.tag-list,.bind-row{margin-top:10px}
 .plugin-empty {padding:18px;border-radius:10px;color:var(--muted);border:1px dashed var(--line);font-size:13px;text-align:center}
 .tag-list {display:flex;gap:6px;flex-wrap:wrap}
-.caption-sample {padding:16px 20px;background:#202739;border-radius:12px;color:#f6f8ff;line-height:1.65;font-size:16px;max-height:220px;overflow:auto;white-space:pre-wrap}
-.caption-sample .preview {color:#a6caff}
 .listen-form {display:grid;gap:12px}
 .listen-form > label {display:grid;grid-template-columns:5em minmax(0,1fr);align-items:center;gap:10px;font-size:13px}
 .listen-form .switch {font-size:13px;margin-right:10px}
@@ -51,3 +45,20 @@ nav button {white-space:nowrap; flex:none}
 
 .outbound.danger {color:var(--error);border-color:currentColor}
 header {flex-wrap:wrap}
+#plugin-detail {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#plugin-detail > :empty {display:none}
+.view-card {border:1px solid var(--line);background:var(--card);border-radius:14px;overflow:hidden}
+.view-bar {padding:10px 15px;border-bottom:1px solid var(--line);gap:14px;font-size:13px}
+.view-frame {display:block;border:0;width:100%}
+.view-window {margin:0;height:100vh;display:flex;flex-direction:column}
+.view-window .view-frame {flex:1;min-height:0}
+.view-controls {padding:14px 16px;border-top:1px solid var(--line);font-size:13px}
+.view-sources {display:grid;gap:5px;overflow-wrap:anywhere;padding:11px 16px;font-size:13px;border-bottom:1px solid var(--line)}
+.placement summary {cursor:pointer;color:var(--muted)}
+.placement-form {margin:12px 0;display:grid;grid-template-columns:minmax(7.5em,1.6fr) repeat(3,minmax(0,1fr));align-items:end;gap:8px}
+.placement-form input {color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;font:inherit;padding:4px 6px;width:100%;min-width:0}
+.placement-form label {min-width:0;display:grid;gap:4px}
+@media(max-width:500px){.placement-form {grid-template-columns:1fr 1fr}}
+#view-tabs button[aria-pressed=true] {border-color:var(--accent);color:var(--accent)}
+.plug-icon.display {color:#8c69ce}
+.toast {z-index:2}
