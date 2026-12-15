@@ -19,8 +19,10 @@ import (
 
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway/captiongw"
+	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
+	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
@@ -70,6 +72,8 @@ func cmdTranslate(args []string) (result error) {
 	fs := flag.NewFlagSet("vox translate", flag.ContinueOnError)
 	ip := identityFlag(fs)
 	plan := planOptions(fs)
+	sessionFile := fs.String("session-file", "", "多人协商凭证，与 -plan-file 分开使用")
+	waitFor := fs.Int("wait-for", 1, "多人代译开始前等待的接收者确认数")
 	address := fs.String("url", "", "代译服务地址 wss://…/v1/node")
 	tokenFile := fs.String("token-file", "", "签发给发声方的 translate 凭证文件")
 	allow := fs.Bool("send-voice", false, "允许发送标准输入的单声道 PCM16 小端原声")
@@ -97,9 +101,28 @@ func cmdTranslate(args []string) (result error) {
 		return err
 	}
 	o := node.DialOptions{Identity: id, Token: strings.TrimSpace(string(raw))}
-	tr, err := captiongw.AuthorizedTranslation(o)
-	if err != nil {
-		return err
+	var tr captiongw.Translation
+	var p flowgw.Permit
+	if *sessionFile != "" {
+		if plan.file != "" || plan.track != "" {
+			return errors.New("-session-file 使用 flow 凭证指定的来源，不能再指定 -plan-file 或 -track")
+		}
+		p, err = flowgw.Authorized(o)
+		if err != nil {
+			return err
+		}
+		if p.Process == nil || p.Topic.Source.Origin != id.ID() {
+			return stream.ErrForbidden
+		}
+		tr.Profile, tr.Payment = p.Process.Model, p.Process.Payment
+	} else {
+		if *waitFor != 1 {
+			return errors.New("-wait-for 仅用于多人代译")
+		}
+		tr, err = captiongw.AuthorizedTranslation(o)
+		if err != nil {
+			return err
+		}
 	}
 	if tr.Profile != *model || string(tr.Payment) != *pay {
 		return errors.New("凭证的模型或额度与本机同意的范围不符")
@@ -133,6 +156,16 @@ func cmdTranslate(args []string) (result error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *sessionFile != "" {
+		options := flowOptions{permit: p, data: o, url: *address, sessionFile: *sessionFile, waitFor: *waitFor}
+		return options.run(ctx, func(ctx context.Context, c stream.Conn) error {
+			link, err := captiongw.OpenFlowTranslation(ctx, c, o, captiongw.FlowOptions{Expected: p, AllowVoice: *allow, Tenant: opt.Tenant, Profile: opt.Profile})
+			if err != nil {
+				return err
+			}
+			return uploadTranslation(ctx, link, *rate)
+		})
+	}
 	if plan.file != "" {
 		agreement, err := plan.start(ctx, *address, o, tr.Route, routing.Voice)
 		if err != nil {
@@ -151,8 +184,12 @@ func cmdTranslate(args []string) (result error) {
 	if err != nil {
 		return err
 	}
+	return uploadTranslation(ctx, link, *rate)
+}
+
+func uploadTranslation(ctx context.Context, link *captiongw.TranslationLink, rate int) error {
 	defer link.Close()
-	if link.AudioIn().Rate != *rate {
+	if link.AudioIn().Rate != rate {
 		return fmt.Errorf("此模型需要 %d Hz 单声道 PCM16", link.AudioIn().Rate)
 	}
 	fmt.Fprintln(os.Stderr, "已连接代译服务，等待原声")

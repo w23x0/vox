@@ -260,6 +260,9 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 	decision, err := proposal.Decision()
 	permitted := who.Accept == nil || who.Accept(proposal.clone())
 	if err != nil {
+		// 等服务端把同一份提案交给另一端再关连接，否则先算完的一方
+		// 会让另一方误报「对端离线」，拿不到排除原因。
+		_, _ = tc.Recv(wait)
 		return nil, err
 	}
 	if !permitted {

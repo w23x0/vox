@@ -64,7 +64,7 @@ func (t *Translator) Serve(ctx context.Context, sc *node.ServerConn) error {
 		return err
 	}
 	tc := sc.Talk()
-	call := translationCall{owner: t, tr: tr, model: model, src: tc, dst: dst, budget: b}
+	call := translationCall{owner: t, tr: tr, model: model, src: tc, receiving: dst.ctx, deliver: dst.send, budget: b}
 	usage, err := call.run(ctx, stop)
 	if err == nil {
 		dst.stop(io.EOF)
@@ -80,12 +80,13 @@ func (t *Translator) Serve(ctx context.Context, sc *node.ServerConn) error {
 }
 
 type translationCall struct {
-	owner  *Translator
-	tr     Translation
-	model  modelConfig
-	src    *node.TalkConn
-	dst    *receiver
-	budget *budget
+	owner     *Translator
+	tr        Translation
+	model     modelConfig
+	src       *node.TalkConn
+	receiving context.Context
+	deliver   func(context.Context, contract.Frame) error
+	budget    *budget
 }
 
 func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc) (*contract.Usage, error) {
@@ -124,7 +125,7 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 	if !expires.IsZero() && !time.Now().Before(expires) {
 		return nil, stream.ErrExpired
 	}
-	if c.dst.ctx.Err() != nil {
+	if c.receiving.Err() != nil {
 		return nil, node.ErrOffline
 	}
 	if err := context.Cause(ctx); err != nil {
@@ -164,7 +165,7 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 				output <- node.ErrBadRequest
 				return
 			}
-			if outCtx.Err() != nil || c.dst.ctx.Err() != nil {
+			if outCtx.Err() != nil || c.receiving.Err() != nil {
 				output <- node.ErrOffline
 				return
 			}
@@ -175,7 +176,7 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 				elapsed.Observe(cap, time.Since(started))
 			}
 			f.Data, _ = json.Marshal(cap)
-			if err := c.dst.send(outCtx, f); err != nil {
+			if err := c.deliver(outCtx, f); err != nil {
 				output <- node.ErrOffline
 				return
 			}
@@ -295,7 +296,7 @@ func (c *translationCall) open(ctx context.Context, delegated contract.Model) (*
 func (c *translationCall) feed(ctx context.Context, s *engine.Session, first node.TalkMsg, messages <-chan node.TalkMsg, output <-chan error) error {
 	ended := false
 	send := func(f *contract.Frame) error {
-		if c.dst.ctx.Err() != nil {
+		if c.receiving.Err() != nil {
 			return node.ErrOffline
 		}
 		if cause := context.Cause(ctx); cause != nil {

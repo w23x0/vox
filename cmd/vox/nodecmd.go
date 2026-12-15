@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/gateway/captiongw"
+	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
@@ -37,6 +38,8 @@ func subcommand(args []string) (handled bool, err error) {
 		return true, cmdSpeak(args[1:])
 	case "translate":
 		return true, cmdTranslate(args[1:])
+	case "flow":
+		return true, cmdFlow(args[1:])
 	case "captions":
 		return true, cmdCaptions(args[1:])
 	case "token":
@@ -94,10 +97,16 @@ func cmdID(args []string) error {
 func cmdIssue(args []string) error {
 	fs := flag.NewFlagSet("vox token issue", flag.ContinueOnError)
 	ip := identityFlag(fs)
-	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）、translate（代译）、plan（协商）")
+	rights := fs.String("rights", "talk", "权限：talk（对方说话、本机看字）、signal（经本机牵线），或单独签 caption（中继字幕）、translate（代译）、plan（双端协商）、session（多人协商）、flow（信息流）")
 	model := fs.String("model", "", "代译服务允许的模型名")
 	pay := fs.String("pay", "", "代译额度来源 service（服务方）或 delegated（受限用户授权）")
-	session := fs.String("session", "", "字幕中继会话名")
+	session := fs.String("session", "", "会话名")
+	peers := fs.String("peers", "", "session 可协商的机器 ID，用逗号分开")
+	track := fs.String("track", "", "flow 的来源流 ID")
+	speaker := fs.String("speaker", "", "可确认的原始说话人标识")
+	utterance := fs.String("utterance", "", "可确认的原始发言标识")
+	channel := fs.String("channel", "", "flow 的上行或下行 ID")
+	kind := fs.String("kind", "", "flow 的输出类型 text、captions、voice 或 image")
 	lang := fs.String("lang", "", "译文字幕目标语言")
 	from := fs.String("from", "", "给字幕接收方签发时指定发送方机器 ID")
 	to := fs.String("to", "", "给字幕发送方签发时指定接收方机器 ID")
@@ -114,6 +123,48 @@ func cmdIssue(args []string) error {
 		return err
 	}
 	c := stream.Caveats{NotAfter: time.Now().Add(*ttl)}
+	if *rights != "flow" && (*track != "" || *speaker != "" || *utterance != "" || *channel != "" || *kind != "") {
+		return errors.New("来源、通道和信息类型仅适用于 flow 凭证")
+	}
+	if *rights != "session" && *peers != "" {
+		return errors.New("-peers 仅适用于 session 凭证")
+	}
+	if *rights == "session" {
+		if *holder == "" || *from != "" || *to != "" || *lang != "" || *model != "" || *pay != "" || *peers == "" {
+			return errors.New("session 需要 -holder、-session、-peers，只授权协商")
+		}
+		m := flowgw.Membership{Session: *session, Peers: strings.Split(*peers, ",")}
+		tok, err := m.Issue(id, *holder, c.NotAfter)
+		if err != nil {
+			return err
+		}
+		fmt.Println(tok.String())
+		return nil
+	}
+	if *rights == "flow" {
+		if *holder == "" || (*from == "") == (*to == "") {
+			return errors.New("flow 需要 -holder，发布方用 -to，接收方用 -from")
+		}
+		info := routing.Info{Kind: map[string]routing.Content{"text": routing.Text, "voice": routing.Voice, "captions": routing.Captions, "image": routing.Image}[*kind], Language: strings.ToLower(*lang)}
+		source := routing.Source{Origin: *from, Session: *session, Track: *track, Speaker: *speaker, Utterance: *utterance}
+		p := flowgw.Permit{Channel: *channel, Topic: flowgw.Topic{Source: source, Info: info}}
+		if *to != "" {
+			p.Topic.Source.Origin = *holder
+			p.Audience = strings.Split(*to, ",")
+		}
+		if *model != "" || *pay != "" {
+			if *to == "" || info.Kind != routing.Captions || info.Language == "" || *model == "" || *pay == "" {
+				return errors.New("代译上行需同时指定 -to、-kind captions、-lang、-model 和 -pay")
+			}
+			p.Process = &flowgw.Transform{Input: routing.Info{Kind: routing.Voice}, Model: *model, Payment: routing.Payment(*pay)}
+		}
+		tok, err := p.Issue(id, *holder, c.NotAfter)
+		if err != nil {
+			return err
+		}
+		fmt.Println(tok.String())
+		return nil
+	}
 	if *rights != "translate" && (*model != "" || *pay != "") {
 		return errors.New("-model 和 -pay 仅适用于 -rights translate")
 	}

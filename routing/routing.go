@@ -73,6 +73,7 @@ type Hop struct {
 	ID       string
 	From, To string
 	Supports Content
+	Only     Info // 非零时只传这一种信息，语种也要匹配
 	Allowed  Content
 	Delay    Delay
 }
@@ -194,7 +195,7 @@ func assess(d Demand, p Path) (Timing, string) {
 			switch {
 			case s.ID == "" || s.From != at || s.To == "" || s.To == at:
 				return invalid("通道标识、方向或可达范围不符")
-			case s.Supports&info.Kind == 0:
+			case s.Supports&info.Kind == 0 || s.Only != (Info{}) && s.Only != info:
 				return invalid("通道不能传送这类信息")
 			case s.Allowed&info.Kind == 0:
 				return invalid("未授权传送这类信息")

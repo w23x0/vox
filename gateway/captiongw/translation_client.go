@@ -81,6 +81,11 @@ func OpenTranslation(ctx context.Context, conn stream.Conn, o node.DialOptions, 
 		}
 		return nil, stream.ErrForbidden
 	}
+	return openModelLink(ctx, conn, o, opt, node.OpTranslate)
+}
+
+func openModelLink(ctx context.Context, conn stream.Conn, o node.DialOptions, opt TranslationOptions, op string) (*TranslationLink, error) {
+	tr := opt.Expected
 	switch tr.Payment {
 	case routing.Service:
 		if opt.Tenant != nil || opt.Profile != "" {
@@ -93,7 +98,7 @@ func OpenTranslation(ctx context.Context, conn stream.Conn, o node.DialOptions, 
 			return nil, stream.ErrForbidden
 		}
 	}
-	call, err := node.Open(ctx, conn, o, node.Request{Op: node.OpTranslate})
+	call, err := node.Open(ctx, conn, o, node.Request{Op: op})
 	if err != nil {
 		return nil, err
 	}

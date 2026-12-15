@@ -109,7 +109,7 @@ func (n Network) Candidates(d Demand) ([]Path, error) {
 			path.Steps = path.Steps[:len(path.Steps)-1]
 		}
 		for _, h := range channels[pos.at] {
-			if h.Supports&pos.info.Kind == 0 {
+			if h.Supports&pos.info.Kind == 0 || h.Only != (Info{}) && h.Only != pos.info {
 				continue
 			}
 			path.Steps = append(path.Steps, h)

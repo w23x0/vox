@@ -48,6 +48,9 @@ type Server struct {
 	// Translate 只接获准的原声代译，Plan 只协商。分别启用，互不授予其他操作。
 	Translate func(ctx context.Context, sc *node.ServerConn) error
 	Plan      func(ctx context.Context, sc *node.ServerConn) error
+	// Session 处理会话成员的独立需求，Flow 只接收获准的数据连接。
+	Session func(ctx context.Context, sc *node.ServerConn) error
+	Flow    func(ctx context.Context, sc *node.ServerConn) error
 	// Admit 在握手通过、交给上层之前调用，可以做限流、按名单放行等；返回错误就拒绝。nil 全放行。
 	// Recheck 时对进行中的连接会再调一次。
 	Admit func(node.Caller, node.Request) error
@@ -158,6 +161,10 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		serve = s.Translate
 	case node.OpPlan:
 		serve = s.Plan
+	case node.OpSession:
+		serve = s.Session
+	case node.OpFlow:
+		serve = s.Flow
 	}
 	switch {
 	case req.Op == node.OpTalk && s.Talk != nil:

@@ -1,4 +1,41 @@
-# 双人翻译与协作服务
+# 多人协作与翻译服务
+
+一台机器在一个会话里可以同时提供和接收多路信息。每项需求有独立的来源、接收方和期望结果。双方只交换有关的声明，各自复算并确认路线。更换需求时撤销旧的 ID，再提出新需求。退出一条订阅不会停掉其余订阅。
+
+## 多人信息流
+
+服务端单开 `-plan` 只协商。开启 `-flow` 同时允许中继获准的流。两者都可以加 `-translate-config` 开放指定的模型处理。命令行用 `vox flow` 传送每行一份的 `contract.Frame` JSON，`Data` 用 base64 编码。类型可以是 `text`、`captions`、`voice`、`image`，分别用 UTF-8、字幕快照、PCM16、PNG。发声音还要显式加 `-send-voice`。
+
+例如让 A 发送同一份文本给 B 和 C。三台机器各运行 `./vox id`，在服务端把机器 ID 分别存入 `A`、`B`、`C`。在服务端签发以下文件，每人只取自己的两份。跨机部署请配置 TLS，使用 `wss://`。
+
+```sh
+umask 077
+./vox token issue -rights session -session meeting -holder "$A" -peers "$B,$C" >a.session
+./vox token issue -rights flow -session meeting -track chat -kind text -channel up -holder "$A" -to "$B,$C" >a.flow
+for role in b c; do
+  if [ "$role" = b ]; then id="$B"; else id="$C"; fi
+  ./vox token issue -rights session -session meeting -holder "$id" -peers "$A" >"$role.session"
+  ./vox token issue -rights flow -session meeting -track chat -kind text -channel down -holder "$id" -from "$A" >"$role.flow"
+done
+./vox -addr 127.0.0.1:8787 -flow
+```
+
+将 `URL` 设为节点地址，本机可用 `ws://127.0.0.1:8787/v1/node`。先启动 A，等它加入会话后分别启动 B、C。默认第一位接收者确认后即开始，后加入者只接收新内容。这里让 A 等两位都准备好。
+
+```sh
+# A
+printf '%s\n' '{"Kind":2,"Codec":"text","Data":"SGVsbG8="}' | ./vox flow -url "$URL" -session-file a.session -token-file a.flow -wait-for 2
+# B
+./vox flow -url "$URL" -session-file b.session -token-file b.flow
+# C
+./vox flow -url "$URL" -session-file c.session -token-file c.flow
+```
+
+要共享一次代译，三张数据凭证都改用 `-kind captions -lang en`，发布方凭证另加 `-model live -pay service`。按下文配置翻译服务后，A 用 `./vox translate -url "$URL" -session-file a.session -token-file a.flow -model live -pay service -send-voice -wait-for 2 <voice.pcm` 发送原声。B、C 仍用 `vox flow`。相同上行授权和处理步骤的订阅共用一次上传和调用，最后一个接收者离开会停止处理。
+
+Go 接入用 [flowgw](../../gateway/flowgw)。`Join` 建立控制连接。接收方先用 `Open` 建立接收连接，再 `Request`。来源方收到 `Requested` 后 `Offer`。双方检查 `Proposed`，同意时 `Accept`，收到 `Ready` 才可执行。来源方对同一上行只开一条连接，`Shared` 表示已预留或正在共享。单独撤销用 `Cancel`。每个连接只用一个读者，结束时调用 `Close`。
+
+## 原有双端字幕接口
 
 A 说话，B 要英文字幕。游戏照常传原声。B 拿得到游戏语音时，可以直接用 `captiongw.TranslateLocal` 和自己的模型处理，无需注册、连接 Vox 服务器或在 A 安装软件。要由 A 提供字幕或把原声交给指定服务端 S，才需要两端都参与。
 
@@ -7,7 +44,7 @@ A 说话，B 要英文字幕。游戏照常传原声。B 拿得到游戏语音�
 在仓库根目录执行下面的测试。它们只使用临时身份、回环网络和模拟厂商，不需要麦克风或厂商密钥。
 
 ```sh
-go test -race -count=1 ./routing ./node ./gateway/peergw ./gateway/captiongw ./cmd/vox
+go test -race -count=1 ./routing ./node ./gateway/peergw ./gateway/flowgw ./gateway/captiongw ./cmd/vox
 ```
 
 [分进程测试](../../cmd/vox/collaboration_test.go)实际启动服务端、发送端和接收端，验证收到同一句的预览与定稿、使用服务方或用户额度代译时只调用一次、只中继时不调用模型、服务器日志不含正文和凭证。[协商测试](../../gateway/captiongw/plan_test.go)还覆盖听者独立翻译、用户临时授权和断线撤权。[并行通道测试](../../gateway/captiongw/channels_test.go)验证同一份译文经不同通道交付、单独撤权和按上行绑定模型。[直连测试](../../gateway/captiongw/direct_test.go)只用回环网卡，不能据此推断公网穿透成功率。

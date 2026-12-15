@@ -1,6 +1,7 @@
 // Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后按操作分流：
 //
 //   - talk：两个互相允许的节点之间「起点说话、终点看字」（见 talk.go，上层在 gateway/peergw）；
+//   - session / flow：会话内按需求协商，以及收发获准的信息流（gateway/flowgw）；
 //   - caption / translate / plan：指定两端传译文、委托翻译或只协商，权限分别签发（gateway/captiongw）；
 //   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
 //
@@ -57,6 +58,8 @@ const (
 	OpCaption   = "caption"
 	OpTranslate = "translate"
 	OpPlan      = "plan"
+	OpSession   = "session"
+	OpFlow      = "flow"
 )
 
 const challengeSize = 32

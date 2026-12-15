@@ -92,8 +92,8 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	switch h.Op {
 	case OpTalk:
 		need = stream.RightTalk
-	case OpCaption, OpTranslate, OpPlan:
-		need = map[string]stream.Rights{OpCaption: stream.RightCaption, OpTranslate: stream.RightTranslate, OpPlan: stream.RightPlan}[h.Op]
+	case OpCaption, OpTranslate, OpPlan, OpSession, OpFlow:
+		need = map[string]stream.Rights{OpCaption: stream.RightCaption, OpTranslate: stream.RightTranslate, OpPlan: stream.RightPlan, OpSession: stream.RightPlan, OpFlow: stream.RightFlow}[h.Op]
 		if h.Target != "" || len(h.Params) != 0 {
 			return nil, fmt.Errorf("%w：协作的收发范围由凭证指定", ErrBadRequest)
 		}
@@ -152,7 +152,9 @@ func (s *ServerConn) Request() Request { return s.req }
 // Caller 返回验证过的调用方。
 func (s *ServerConn) Caller() Caller { return s.caller }
 
-func scoped(op string) bool { return op == OpCaption || op == OpTranslate || op == OpPlan }
+func scoped(op string) bool {
+	return op == OpCaption || op == OpTranslate || op == OpPlan || op == OpSession || op == OpFlow
+}
 
 // ExpiresAt 是本次连接的截止时间。协作与牵线凭证严格到期，talk 沿用握手的时钟容差。
 func (s *ServerConn) ExpiresAt() time.Time {

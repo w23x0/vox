@@ -36,11 +36,13 @@ const (
 	RightCaption
 	// RightTranslate：把原声送给本节点，按凭证指定的模型和额度翻译成字幕。
 	RightTranslate
-	// RightPlan：只协商一路翻译需求，不授予收发正文或调用模型的权限。
+	// RightPlan：只协商信息需求，不授予收发正文或调用模型的权限。
 	RightPlan
+	// RightFlow：收发指定来源、方向和信息类型的数据。处理权限必须另行授予。
+	RightFlow
 
 	// rightsIssuable 是现在能签发的权限；rightsAll 还包括保留位（解析和叠加时接受）。
-	rightsIssuable = RightTalk | RightSignal | RightCaption | RightTranslate | RightPlan
+	rightsIssuable = RightTalk | RightSignal | RightCaption | RightTranslate | RightPlan | RightFlow
 	rightsAll      = rightsIssuable | rightReservedSubscribe | rightReservedCall
 )
 
@@ -66,6 +68,9 @@ func (r Rights) String() string {
 	}
 	if r&RightPlan != 0 {
 		s = append(s, "plan")
+	}
+	if r&RightFlow != 0 {
+		s = append(s, "flow")
 	}
 	if len(s) == 0 {
 		return "none"

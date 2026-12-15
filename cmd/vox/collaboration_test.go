@@ -41,10 +41,12 @@ func TestCollaborationCLI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("退出测试使用 Unix 信号")
 	}
-	for _, scenario := range []string{"service", "delegated", "caption"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, test := range []string{"service", "delegated", "caption", "multi-service", "multi-delegated", "multi-text"} {
+		t.Run(test, func(t *testing.T) {
+			scenario := strings.TrimPrefix(test, "multi-")
+			multi := test != scenario
 			op := "translate"
-			if scenario == "caption" {
+			if scenario == "caption" || scenario == "text" {
 				op = "caption"
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -87,10 +89,15 @@ func TestCollaborationCLI(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			issue("a", "plan")
-			issue("b", "plan")
-			issue("a", op)
-			issue("b", "caption")
+			if multi {
+				c := run("id", "-identity", "c.id")
+				issueGroup(t, home, run, scenario, a, b, c)
+			} else {
+				issue("a", "plan")
+				issue("b", "plan")
+				issue("a", op)
+				issue("b", "caption")
+			}
 			audio := bytes.Repeat([]byte{1, 2, 3, 4}, 12000)
 			var count, issued atomic.Int32
 			vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +182,8 @@ func TestCollaborationCLI(t *testing.T) {
 					t.Fatal(err)
 				}
 				serverArgs = append(serverArgs, "-translate-config", "cfg.json")
+			} else if multi {
+				serverArgs = append(serverArgs, "-flow")
 			} else {
 				serverArgs = append(serverArgs, "-relay")
 			}
@@ -209,57 +218,61 @@ func TestCollaborationCLI(t *testing.T) {
 			if url == "" {
 				t.Fatal("server failed to start")
 			}
-			recv := cmd("captions", "-identity", "b.id", "-url", url, "-token-file", "b.caption", "-plan-file", "b.plan")
-			var captions, receiverLog bytes.Buffer
-			recv.Stdout, recv.Stderr = &captions, &receiverLog
-			if err := recv.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if recv.ProcessState == nil {
-					_ = recv.Process.Kill()
-					_ = recv.Wait()
-				}
-			}()
-			args := []string{"-identity", "a.id", "-url", url, "-token-file", "a." + op, "-plan-file", "a.plan", "-track", "mic1"}
-			var send *exec.Cmd
-			if op == "translate" {
-				if scenario == "delegated" {
-					args = append(args, "-config", "local.json", "-profile", "mine")
-				}
-				send = cmd(append([]string{"translate", "-model", "live", "-pay", scenario, "-send-voice"}, args...)...)
-				if scenario == "delegated" {
-					send.Env = append(send.Env, "CLIENT_SECRET=client-private-key")
-				}
-				send.Stdin = bytes.NewReader(audio)
+			if multi {
+				runGroup(t, cmd, scenario, url, audio)
 			} else {
-				send = cmd(append([]string{"captions"}, args...)...)
-				send.Stdin = strings.NewReader(`{"role":"target","id":"t1","text":"private-preview"}
+				recv := cmd("captions", "-identity", "b.id", "-url", url, "-token-file", "b.caption", "-plan-file", "b.plan")
+				var captions, receiverLog bytes.Buffer
+				recv.Stdout, recv.Stderr = &captions, &receiverLog
+				if err := recv.Start(); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if recv.ProcessState == nil {
+						_ = recv.Process.Kill()
+						_ = recv.Wait()
+					}
+				}()
+				args := []string{"-identity", "a.id", "-url", url, "-token-file", "a." + op, "-plan-file", "a.plan", "-track", "mic1"}
+				var send *exec.Cmd
+				if op == "translate" {
+					if scenario == "delegated" {
+						args = append(args, "-config", "local.json", "-profile", "mine")
+					}
+					send = cmd(append([]string{"translate", "-model", "live", "-pay", scenario, "-send-voice"}, args...)...)
+					if scenario == "delegated" {
+						send.Env = append(send.Env, "CLIENT_SECRET=client-private-key")
+					}
+					send.Stdin = bytes.NewReader(audio)
+				} else {
+					send = cmd(append([]string{"captions"}, args...)...)
+					send.Stdin = strings.NewReader(`{"role":"target","id":"t1","text":"private-preview"}
 {"role":"target","id":"t1","text":"private-final","final":true}
 `)
-			}
-			out, err := send.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "协商通过") {
-				t.Fatalf("sender: %v %s", err, out)
-			}
-			if err := recv.Wait(); err != nil || !strings.Contains(receiverLog.String(), "协商通过") {
-				t.Fatalf("receiver: %v %s", err, receiverLog.String())
-			}
-			decoder := json.NewDecoder(&captions)
-			want := []string{"private-preview", "private-final"}
-			if scenario == "delegated" {
-				want[1] = want[0]
-			}
-			var sentence string
-			for i, text := range want {
-				var c contract.Caption
-				if err := decoder.Decode(&c); err != nil || c.Role != contract.CaptionTarget || c.ID == "" || (i == 1 && c.ID != sentence) || c.Text != text || c.Final != (i == 1) {
-					t.Fatalf("caption %d: %+v %v", i, c, err)
 				}
-				sentence = c.ID
-			}
-			if decoder.Decode(new(any)) != io.EOF {
-				t.Fatal("unexpected extra output")
+				out, err := send.CombinedOutput()
+				if err != nil || !strings.Contains(string(out), "协商通过") {
+					t.Fatalf("sender: %v %s", err, out)
+				}
+				if err := recv.Wait(); err != nil || !strings.Contains(receiverLog.String(), "协商通过") {
+					t.Fatalf("receiver: %v %s", err, receiverLog.String())
+				}
+				decoder := json.NewDecoder(&captions)
+				want := []string{"private-preview", "private-final"}
+				if scenario == "delegated" {
+					want[1] = want[0]
+				}
+				var sentence string
+				for i, text := range want {
+					var c contract.Caption
+					if err := decoder.Decode(&c); err != nil || c.Role != contract.CaptionTarget || c.ID == "" || (i == 1 && c.ID != sentence) || c.Text != text || c.Final != (i == 1) {
+						t.Fatalf("caption %d: %+v %v", i, c, err)
+					}
+					sentence = c.ID
+				}
+				if decoder.Decode(new(any)) != io.EOF {
+					t.Fatal("unexpected extra output")
+				}
 			}
 			if err := server.Process.Signal(os.Interrupt); err != nil {
 				t.Fatal(err)
