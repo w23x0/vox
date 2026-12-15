@@ -110,12 +110,12 @@ set -a; . ../.env; set +a
 
 ### 3. 桌面客户端（Linux）
 
-需要 Node 22+ / npm；Wails 外壳另需 `gcc`、`pkg-config`、GTK3 与 WebKitGTK 4.1 开发包（Debian/Ubuntu：`libgtk-3-dev libwebkit2gtk-4.1-dev`）。两套外壳功能相同，任选一个运行：
+两套外壳共用一份界面，构建需要 Node 22+ 和 npm。Wails 和可选悬浮层还需要 C 编译器、`pkg-config`、GTK3、WebKitGTK 4.1。悬浮层另用 `xxd`，Wayland 下还要有 `gtk-layer-shell` 和支持该协议的合成器。Debian / Ubuntu 上对应的开发包为 `libgtk-3-dev libwebkit2gtk-4.1-dev libgtk-layer-shell-dev`。缺少悬浮层依赖时仍可单独运行 `make electron` 构建客户端。
 
 ```sh
 cd app/shell
 make all            # npm ci、构建界面，再编出 bin/vox-wails 和 bin/voxdesktop（Electron 的 Go 子进程）
-./bin/vox-wails     # Wails 外壳（单个可执行文件）
+./bin/vox-wails     # Wails 外壳
 npx electron .      # Electron 外壳
 make check          # TypeScript 类型检查 + go vet
 make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍（需要 bwrap、dbus-run-session、sway、wtype、wl-clipboard、zenity、PipeWire 和 pactl / paplay）
@@ -125,13 +125,18 @@ make test-sandbox   # 在 bwrap 私有沙盒里真的启动两套外壳测一遍
 - 没有托盘（例如没装扩展的 GNOME）时关窗即退出，免得界面被藏起来找不回；有托盘时关窗只销毁窗口、留在托盘。
 - 开机自启写在 `~/.config/autostart/vox.desktop`，指向打开它的那个外壳；只有在界面里切换时才写，普通运行不改任何配置。
 
-### 桌面字幕和插件
+### 桌面翻译和插件
 
-- 「字幕」页可选择正在发声的程序，或者取用已开启的协作麦克风和插件声音。选择模型和目标语种后点「开始翻译」，可以同时开悬浮窗和播放译音。调用模型会使用自己的额度。协作麦克风沿用语音输入选定的设备，独立开关，默认关闭。
-- 已有字幕可以直接悬浮显示，关窗保留输入和处理。要结束模型调用，请点「停止翻译」或托盘的「停止实时翻译」。同一句预览在原位置更新，定稿保留一份。
-- 「插件」页的三个本地可选包由 `make all` 放在 `bin/plugins/`。字幕便笺和 OSC 聊天框需要 Python 3，协作连接是独立 Go 程序。新安装的插件默认停用。可先用字幕便笺键入一句话，按回车后点「悬浮显示」，不需要配置模型或联网。
-- 在每个插件的「去向」为本机显示、指定对象或公共区域分别选择来源。主窗口和托盘都能暂停对外发送。恢复只发送新内容。插件以当前用户权限运行，请只启用可信的软件。接入方法见[桌面插件](docs/dev/plugins.md)。
-- 两套外壳的插件安装、功能页、连续出字与关窗重开在隔离的 Wayland 桌面跑过。本机程序抓音到译音和字幕的处理使用了模拟设备与模型。尚未验证真实第三方聊天应用、真实模型或各桌面环境的置顶行为。
+「翻译」页可选正在发声的程序、独立开启的协作麦克风或插件提供的声音。选定模型和目标语种后可以播放译音，翻译结果也能供插件使用。调用模型会使用自己的额度。关闭显示页面会保留处理，结束计费调用请点「停止翻译」。
+
+「插件」页可以安装本地文件夹，也能安装 `make all` 放在 `bin/plugins/` 的可选包。首次启动没有默认插件、显示位置或服务器。安装后需要单独启用。带可执行程序的插件使用当前用户权限，请只启用可信软件。
+
+- **字幕便笺**支持键入发言和独立阅读。**协作连接**接入指定服务。**OSC 聊天框**将定稿送至支持的公开聊天框。便笺和 OSC 需要 Python 3。
+- **悬浮字幕**只带 HTML、CSS 和 JavaScript。启用后勾选要阅读的来源，可以同时看多路字幕和文字，选择在插件页阅读、独立打开或悬浮显示。悬浮层可调整大小、位置、字号和底色，从托盘可以全部隐藏。
+- 试用时可以只启用便笺和悬浮字幕，在便笺里键入发言，在悬浮字幕里选择便笺来源。全程不需要联网或配置模型。
+- 每个外发去向单独选择来源和接收范围。暂停对外发送时，本机显示与接收继续，恢复后只发送新内容。接入方法见[桌面插件](docs/dev/plugins.md)。
+
+两套外壳在隔离的 Wayland 桌面上运行过，覆盖独立页面、悬浮层、焦点、鼠标穿透和退出清理。程序抓音、译音和模型调用使用了模拟设备与模型。尚未验证真实桌面、X11、第三方聊天应用或真实模型。
 
 ### 语音输入
 
@@ -185,7 +190,7 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ internal/fakeportal/  测试用的假 GlobalShortcuts portal（只在私有会话总线上用）
   ├─ cmd/voxpipe/   命令行流水线
   ├─ plugin/          与语言无关的桌面插件 JSON 行协议
-  ├─ plugins/         可选的字幕便笺、OSC 聊天框与协作连接
+  ├─ plugins/         可选的字幕便笺、悬浮字幕、OSC 聊天框与协作连接
   ├─ cmd/voxdesktop/  Electron 外壳的 Go 子进程（经标准输入输出提供 desktop 核心）
   └─ shell/         桌面外壳（独立 Go 模块，隔离 cgo / GTK 依赖）：frontend/ 共用 TS 界面、wails/、electron/、test/ 沙盒测试（假托盘面板、假 portal、假识别服务）
 ```
