@@ -13,7 +13,7 @@ import (
 func newCore(t *testing.T) (*Core, string) {
 	t.Helper()
 	dir := t.TempDir()
-	c, err := New(Options{Shell: "wails", Exec: []string{"/opt/my vox/vox-wails"}, ConfigDir: filepath.Join(dir, "config"), AutostartDir: filepath.Join(dir, "autostart")})
+	c, err := New(Options{Shell: "host", Exec: []string{"/opt/my vox/vox-host"}, ConfigDir: filepath.Join(dir, "config"), AutostartDir: filepath.Join(dir, "autostart")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestAutostartRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !s.Autostart.Enabled || s.Autostart.Shell != "wails" || s.Autostart.Exec != `"/opt/my vox/vox-wails" --background` {
+	if !s.Autostart.Enabled || s.Autostart.Shell != "host" || s.Autostart.Exec != `"/opt/my vox/vox-host" --background` {
 		t.Fatalf("开了之后状态不对：%+v", s.Autostart)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "autostart", "vox.desktop"))
@@ -61,8 +61,8 @@ func TestAutostartDisabledByDesktop(t *testing.T) {
 }
 
 func TestExecLine(t *testing.T) {
-	got := execLine([]string{"/usr/bin/electron", "/a b/app", `x"$y`, "50%", ""})
-	want := `/usr/bin/electron "/a b/app" "x\\"\\$y" 50%% ""`
+	got := execLine([]string{"/usr/bin/host", "/a b/app", `x"$y`, "50%", ""})
+	want := `/usr/bin/host "/a b/app" "x\\"\\$y" 50%% ""`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
@@ -104,12 +104,27 @@ func TestCall(t *testing.T) {
 	}
 }
 
-func TestPolicy(t *testing.T) {
-	if !ShowAtStart(false, true) || !ShowAtStart(true, false) || ShowAtStart(true, true) {
-		t.Fatal("ShowAtStart")
+func TestCoreWithoutShell(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_DATA_HOME", dir)
+	t.Setenv("XDG_DATA_DIRS", dir)
+	c, err := New(Options{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !QuitOnClose(false) || QuitOnClose(true) {
-		t.Fatal("QuitOnClose")
+	defer c.Close()
+	if _, err := c.Call("workspace", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SetAutostart(true); err == nil {
+		t.Fatal("未提供启动命令时写入了自启项")
+	}
+	if wrote, err := c.ensureDesktopEntry(); wrote || err == nil {
+		t.Fatal("未提供启动命令时生成了注册文件")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
+		t.Fatalf("不应写入宿主配置 %v %v", entries, err)
 	}
 }
 

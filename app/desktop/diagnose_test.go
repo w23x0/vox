@@ -34,7 +34,7 @@ func TestDiagnose(t *testing.T) {
 	if c := checkOf(d, "麦克风"); c.Status != "error" || c.Hint == "" {
 		t.Fatalf("音频服务连不上：%+v", c)
 	}
-	if c := checkOf(d, "全局热键"); c.Status != "warn" || !strings.Contains(c.Hint, "托盘") {
+	if c := checkOf(d, "全局热键"); c.Status != "warn" || !strings.Contains(c.Hint, "StartRecording") {
 		t.Fatalf("热键不支持：%+v", c)
 	}
 	if c := checkOf(d, "剪贴板 / 粘贴"); c.Status != "ok" {

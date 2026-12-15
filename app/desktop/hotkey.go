@@ -295,7 +295,7 @@ func (c *Core) closeHotkeys() {
 }
 
 // 全局热键要求程序有 .desktop 文件。系统里还没有时，往 $XDG_DATA_HOME/applications 写一个最小的（只在用户启用热键时写），
-// 指向当前外壳。只写 / 改带 X-Vox-Generated 标记的文件；系统或用户自己装的同名文件一律不碰。
+// 指向宿主程序。只写 / 改带 X-Vox-Generated 标记的文件；系统或用户自己装的同名文件一律不碰。
 const generatedMark = "X-Vox-Generated=true"
 
 func (c *Core) ensureDesktopEntry() (bool, error) {
@@ -326,6 +326,9 @@ func (c *Core) ensureDesktopEntry() (bool, error) {
 		if !strings.Contains(string(old), generatedMark) || string(old) == want {
 			return false, nil
 		}
+	}
+	if len(c.opts.Exec) == 0 || c.opts.Exec[0] == "" {
+		return false, errors.New("注册全局热键需要已有的 .desktop 文件或宿主启动命令")
 	}
 	if err := os.MkdirAll(filepath.Dir(own), 0o755); err != nil {
 		return false, err

@@ -63,7 +63,7 @@ func awaitWorkspace(t *testing.T, h *pluginHost, check func(Workspace) bool) Wor
 		}
 		if time.Now().After(end) {
 			data, _ := json.Marshal(w)
-			t.Fatalf("界面状态未到达预期 %s", data)
+			t.Fatalf("宿主状态未到达预期 %s", data)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -113,7 +113,7 @@ type displayTest struct {
 
 func selectDisplay(t *testing.T, h *pluginHost, stream uint64) displayTest {
 	t.Helper()
-	id := installExample(t, h, "subtitles")
+	id := installReader(t, h)
 	enabledPlugin(t, h, id, true)
 	ref := testView(t, h, id)
 	mustPlugin(t, h.viewSource(ref, stream, true))
@@ -144,7 +144,7 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	root := t.TempDir()
 	h := testHost(t, root)
 	id := installExample(t, h, "notebook")
-	if h.snapshot().Plugins[0].Running {
+	if getPlugin(h.snapshot(), id).Running {
 		t.Fatal("安装后不应运行")
 	}
 	enabledPlugin(t, h, id, true)
@@ -168,7 +168,10 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	h.close()
 	h2 := testHost(t, root)
 	awaitWorkspace(t, h2, func(w Workspace) bool {
-		return w.Paused && len(w.Plugins[0].Requests) == 1 && w.Plugins[0].Requests[0].Stream == 0 && len(getPlugin(w, display.ref.ID).Views[0].Streams) == 0
+		book := getPlugin(w, id)
+		reader := getPlugin(w, display.ref.ID)
+		return w.Paused && len(book.Requests) == 1 && book.Requests[0].Stream == 0 &&
+			len(reader.Views) == 1 && len(reader.Views[0].Streams) == 0
 	})
 	mustPlugin(t, h2.configure(id, nil, nil, true))
 	if len(h2.snapshot().Streams) != 0 {
@@ -209,11 +212,9 @@ func TestPluginPackageAndPermissions(t *testing.T) {
 func linkPackage(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"plugin.json", "link.js", "link.html", "link.css"} {
-		b, err := os.ReadFile(filepath.Join("../plugins/link", name))
-		mustPlugin(t, err)
-		mustPlugin(t, os.WriteFile(filepath.Join(dir, name), b, 0600))
-	}
+	b, err := os.ReadFile("../plugins/link/plugin.json")
+	mustPlugin(t, err)
+	mustPlugin(t, os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600))
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "voxlink"), "../plugins/link")
 	if data, err := build.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))

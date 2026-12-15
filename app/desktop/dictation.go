@@ -18,11 +18,11 @@ import (
 	"github.com/w23x0/Vox/transcribe"
 )
 
-// 语音输入：按住热键（或界面上的按钮）录音，松开后把整段录音交给 transcribe.WAV 识别，
+// 语音输入：由全局热键或宿主启动录音，松开后把整段录音交给 transcribe.WAV 识别，
 // 文字按设置粘贴到当前窗口 / 复制到剪贴板 / 只记历史，每一段都记进历史（失败的也记，带原因）。
 //
 // 边说边出字（Settings.Streaming，模型声明了 Duplex 识别时才用）：排除误触、收到声音后开实时识别会话（transcribe.Stream），
-// 录音随录随送，界面和托盘提示里显示预览（DictationStatus.Preview）。预览只给人看，从不粘贴；松开后等实时会话定稿，
+// 录音随录随送，状态里包含预览（DictationStatus.Preview）。预览只给人看，从不粘贴；松开后等实时会话定稿，
 // 送出的只有定稿全文，所以不会把预览和结果各送一遍。实时会话出错、丢帧时，用留着的整段录音改走整段识别（transcribe.WAV），
 // 结果里注明；服务商明确拒绝（密钥、权限、额度、参数）时不再重试，直接报。取消、退出、误触时实时会话立刻关掉。
 //
@@ -33,8 +33,7 @@ import (
 // 录音和识别分开：识别在一个后台协程里按先后顺序做，所以上一段还在识别时就可以按住说下一段，
 // 结果按说话的先后送出。窗口关着也照样工作（这些都在 Go 核心里，和界面无关）。
 //
-// 验证：只用假录音 + 本地假的百炼服务（dictation_test.go）和隔离沙盒（私有 PipeWire、假 portal、假识别服务，
-// app/shell/test）跑过；真麦克风、真识别模型、真桌面的 portal **都还没用过**。
+// 测试使用合成音和本地模拟服务，未验证真实麦克风、识别模型和桌面 portal。
 
 // Recorder 录输入设备的 16 位单声道 PCM。device 是 audio.Device.ID，空 = 系统默认输入设备。
 // onData 在音频线程里调用，必须立即返回。stop 停止录音并报告录音过程中设备有没有出问题。
@@ -45,7 +44,7 @@ type Recorder interface {
 }
 
 // ErrMicrophoneGone：设置里选的麦克风现在不在了。不悄悄换成系统默认设备，让用户自己选。
-var ErrMicrophoneGone = errors.New("选的麦克风现在不在（拔掉了或改了名）：请在「语音输入」里换一个，或改回「系统默认」")
+var ErrMicrophoneGone = errors.New("选的麦克风现在不在，请更换设备或使用系统默认输入")
 
 // 录音来源。
 const (
@@ -98,7 +97,7 @@ type DictationStatus struct {
 	Live    bool             `json:"live,omitempty"`    // 正在录的这段在边说边出字
 	Preview string           `json:"preview,omitempty"` // 边说边出字的预览（只显示，不送出）；出结果或取消后清空
 	Last    *DictationResult `json:"last,omitempty"`    // 最近一段的结果
-	Tooltip string           `json:"tooltip"`           // 托盘图标的提示文字
+
 	// Retryable：现在能「重新识别上一段」（开着保留录音、有保留的录音、没在录也没在识别）。
 	Retryable bool `json:"retryable,omitempty"`
 }
@@ -248,20 +247,6 @@ func (c *Core) Dictation() DictationStatus {
 	if d.rec != nil {
 		st.State, st.Source, st.Since, st.Level, st.Live = "recording", d.rec.source, d.rec.start, d.level, d.rec.live != nil
 	}
-	switch {
-	case st.State == "recording" && st.Preview != "":
-		st.Tooltip = "Vox：" + tail(st.Preview, 40) + "（" + stopHint(d.rec) + "）"
-	case st.State == "recording":
-		st.Tooltip = "Vox：正在录音，" + stopHint(d.rec)
-	case st.State == "transcribing":
-		st.Tooltip = "Vox：正在识别"
-	case st.Last != nil && !st.Last.OK:
-		st.Tooltip = "Vox：上一段失败：" + st.Last.Message
-	case st.Last != nil:
-		st.Tooltip = "Vox：" + st.Last.Message
-	default:
-		st.Tooltip = "Vox"
-	}
 	return st
 }
 
@@ -274,28 +259,6 @@ func (c *Core) dictationStatus() DictationStatus {
 		st.Retryable = err == nil && set.KeepAudio && c.kept.exists()
 	}
 	return st
-}
-
-// tail 取最后 n 个字（托盘提示放不下长句）。
-func tail(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return "…" + string(r[len(r)-n:])
-}
-
-// stopHint 说明正在录的这段怎么结束。
-func stopHint(r *recording) string {
-	switch {
-	case r.hold:
-		return "松开热键结束"
-	case r.source == SourceHotkey:
-		return "再按一次热键结束"
-	case r.source == SourceTray:
-		return "在托盘菜单里点「结束并识别」"
-	}
-	return "在窗口里点「结束并识别」"
 }
 
 func (c *Core) dictationChanged() { c.emit("dictation", c.dictationStatus()) }
@@ -319,7 +282,7 @@ func (c *Core) fail(err error) {
 // pickModel 按设置找识别模型，检查它现在能不能用。
 func (c *Core) pickModel(st Settings) (dictModel, error) {
 	if st.Model == "" {
-		return dictModel{}, errors.New("还没有选语音识别模型：请在「语音输入」里选一个")
+		return dictModel{}, errors.New("还没有选语音识别模型，请先配置识别模型")
 	}
 	if b := c.current(); b.state.Error != "" && len(b.chs) == 0 {
 		return dictModel{}, errors.New("渠道配置读不出来，没法识别：" + b.state.Error)
@@ -876,7 +839,7 @@ func explainTranscribeError(err error) string {
 		detail := strings.TrimSpace(ue.Code + " " + ue.Message)
 		switch ue.Class {
 		case contract.UpstreamAuth:
-			return "服务商不认这把密钥，请在「模型」里换一把（" + detail + "）"
+			return "服务商不认这把密钥，请更换渠道密钥（" + detail + "）"
 		case contract.UpstreamPermission:
 			return "账号没有权限或欠费，请到服务商控制台处理（" + detail + "）"
 		case contract.UpstreamNotFound:

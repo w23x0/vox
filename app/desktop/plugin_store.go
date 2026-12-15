@@ -14,7 +14,7 @@ import (
 	"github.com/w23x0/Vox/app/plugin"
 )
 
-// 安装只复制清单、可选的入口和页面声明的资源。安装、启用、准许某一场的外发是三个独立操作。
+// 安装只复制清单和可选的入口程序。安装、启用、准许某一场的外发是三个独立操作。
 type pluginConfig struct {
 	Enabled bool              `json:"enabled"`
 	Values  map[string]string `json:"values"`
@@ -60,24 +60,6 @@ func packageText(dir, name string, limit int64) (string, error) {
 	return string(b), nil
 }
 
-func readAssets(dir string, m plugin.Manifest) (map[string]string, error) {
-	assets := map[string]string{}
-	remaining := int64(4 << 20)
-	for _, view := range m.Views {
-		for _, name := range []string{view.HTML, view.CSS, view.Script} {
-			if name == "" || assets[name] != "" {
-				continue
-			}
-			text, err := packageText(dir, name, min(2<<20, remaining))
-			if err != nil {
-				return nil, err
-			}
-			remaining -= int64(len(text))
-			assets[name] = text
-		}
-	}
-	return assets, nil
-}
 func readPlugin(dir string) (plugin.Manifest, error) {
 	var m plugin.Manifest
 	raw, err := packageText(dir, "plugin.json", 64<<10)
@@ -208,17 +190,8 @@ func (h *pluginHost) install(dir string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	assets, err := readAssets(dir, m)
-	if err != nil {
-		return "", err
-	}
 	if err = copyProgram(dir, temp, m.Entry); err != nil {
 		return "", err
-	}
-	for name, data := range assets {
-		if err = os.WriteFile(filepath.Join(temp, name), []byte(data), 0600); err != nil {
-			return "", err
-		}
 	}
 	b, _ := json.Marshal(m)
 	if err = os.WriteFile(filepath.Join(temp, "plugin.json"), b, 0600); err != nil {
@@ -253,7 +226,7 @@ func (h *pluginHost) install(dir string) (string, error) {
 	return m.ID, nil
 }
 
-// 外发授权、会话、实时字幕和页面正文均不写入配置。
+// 外发授权、会话、实时字幕和视图内容均不写入配置。
 func (h *pluginHost) configure(id string, enabled *bool, settings map[string]string, remove bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -299,7 +272,7 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 		if p.manifest.Entry != "" {
 			h.stopLocked(p)
 		} else if p.run != nil {
-			// 纯页面调整字号等外观设置时保留本次已选来源和窗口。
+			// 无进程的视图更新设置时保留已授权的来源。
 			for _, v := range p.run.views {
 				v.revision++
 			}
@@ -339,29 +312,3 @@ func (h *pluginHost) pause(v bool) error {
 }
 
 func sortedKeys[K ~string | ~uint64, V any](m map[K]V) []K { return slices.Sorted(maps.Keys(m)) }
-
-type PluginPackage struct {
-	Path     string          `json:"path"`
-	Manifest plugin.Manifest `json:"manifest"`
-}
-
-// 发行包旁的备选插件。只读清单，是否安装、是否运行分别由用户决定。
-func localPackages() []PluginPackage {
-	out := []PluginPackage{}
-	exe, err := os.Executable()
-	if err != nil {
-		return out
-	}
-	dir := filepath.Join(filepath.Dir(exe), "plugins")
-	dirs, _ := os.ReadDir(dir)
-	for _, d := range dirs {
-		if !d.IsDir() || !plugin.ID(d.Name()) {
-			continue
-		}
-		path := filepath.Join(dir, d.Name())
-		if m, err := readPlugin(path); err == nil {
-			out = append(out, PluginPackage{path, m})
-		}
-	}
-	return out
-}

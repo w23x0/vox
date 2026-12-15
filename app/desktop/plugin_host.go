@@ -89,7 +89,6 @@ func (h *pluginHost) start() {
 					return
 				case <-time.After(24 * time.Millisecond):
 				}
-				h.flushLayers()
 				h.notify("workspace", h.snapshot())
 			}
 		}
@@ -148,15 +147,9 @@ func pluginEnv() []string {
 
 func (h *pluginHost) startLocked(p *installed) error {
 	dir := h.dir(p.manifest.ID)
-	assets, err := readAssets(dir, p.manifest)
-	if err != nil {
-		p.problem = err.Error()
-		h.signal()
-		return err
-	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	r := &process{p: p, instance: h.number(), ctx: ctx, cancel: cancel, inputs: map[string]*liveStream{}, requests: map[string]*subscription{}}
-	r.initViews(assets)
+	r.initViews()
 	if p.manifest.Entry == "" {
 		p.run = r
 		r.ready = true

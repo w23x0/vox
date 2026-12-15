@@ -866,7 +866,7 @@ func TestTrayRecording(t *testing.T) {
 	if _, err := h.core.Call("record", json.RawMessage(`{"action":"start","source":"tray"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if s := h.core.Dictation(); s.State != "recording" || s.Source != SourceTray || !strings.Contains(s.Tooltip, "托盘") {
+	if s := h.core.Dictation(); s.State != "recording" || s.Source != SourceTray {
 		t.Fatalf("托盘开始：%+v", s)
 	}
 	h.core.Call("record", json.RawMessage(`{"action":"start","source":"tray"}`))

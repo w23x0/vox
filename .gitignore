@@ -15,18 +15,14 @@ coverage.*
 .vscode/
 .DS_Store
 
-# 桌面 App 构建产物（绑定和前端都由 `wails3 build` 生成）
+# 本机命令行工具
 /app/bin/
-/app/frontend/node_modules/
-/app/frontend/dist/
-/app/frontend/bindings/
 
 # Claude Code 本地状态（子代理 worktree、本机设置）
 /.claude/worktrees/
 /.claude/settings.local.json
 
-# 字幕观看平台：页面构建产物；自己录的数据不进仓库（样例和打分保留）
-/app/frontend/viewer-dist/
+# 本机录音，只跟踪样例和打分
 /app/recordings/*
 !/app/recordings/samples/
 !/app/recordings/ratings/

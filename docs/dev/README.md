@@ -11,7 +11,7 @@
 | 自家网关协议：`/v1/unary`、`/v1/stream`、`/v1/ws`、`/v1/rtc/offer`、`/v1/profiles`、`/v1/sessions` | `0.1` | [protocol.md](protocol.md) |
 | driver 接口（`contract` 包） | 内部接口，随代码变 | [drivers.md](drivers.md) |
 
-鉴权对所有接口都一样，见 [auth.md](auth.md)。
+网关鉴权见[鉴权与令牌](auth.md)。嵌入本机 Go 服务时，参见[插件接口](plugins.md)和[多人协作](collaboration.md)。
 
 ## 快速开始
 

@@ -2,7 +2,7 @@
 
 字幕快照的格式，`voxpipe -record` 录的就是它。代码在 `app/captionfeed/feed.go`（`captionfeed.Version = 1`）。
 
-格式里**不带任何显示信息**：原文译文怎么配对、怎么排版、怎么动画，全由出口自己决定（Vox 自己的显示引擎在 `app/frontend/src/caption`）。
+格式只记录字幕数据，原文译文的配对、排版和动画由接收方决定。
 
 ## 快照
 

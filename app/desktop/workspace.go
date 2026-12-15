@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/w23x0/Vox/app/plugin"
 )
@@ -27,13 +28,25 @@ type PluginState struct {
 	Requests []RequestInfo     `json:"requests"`
 }
 
+// 宿主可直接使用 Go 返回值。复制各声明，避免调用方修改插件的收发权限。
+func manifestSnapshot(m plugin.Manifest) plugin.Manifest {
+	m.Inputs = slices.Clone(m.Inputs)
+	m.Outputs = slices.Clone(m.Outputs)
+	m.Settings = slices.Clone(m.Settings)
+	m.Views = slices.Clone(m.Views)
+	for i := range m.Views {
+		m.Views[i].Accepts = slices.Clone(m.Views[i].Accepts)
+	}
+	return m
+}
+
 func (h *pluginHost) snapshot() Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
-		st := PluginState{Manifest: p.manifest, Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
+		st := PluginState{Manifest: manifestSnapshot(p.manifest), Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
 		if r := p.run; r != nil {
 			st.Ready, st.Running, st.Status = r.ready, true, r.status
 			if r.ready {

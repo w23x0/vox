@@ -168,7 +168,7 @@ func realtimeHarness(t *testing.T) (*harness, *fakeRealtime) {
 	return h, f
 }
 
-// 边说边出字：录音中有预览（托盘提示里也有），预览不送出；松开后只送一次定稿全文；录音一个字节不差到了上游；连接收干净。
+// 边说边出字：录音中有预览，预览不送出；松开后只送一次定稿全文；录音一个字节不差到了上游；连接收干净。
 func TestRealtimeDictation(t *testing.T) {
 	noPortal(t)
 	h, f := realtimeHarness(t)
@@ -177,7 +177,7 @@ func TestRealtimeDictation(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitState(t, h, func(s DictationStatus) bool {
-		return s.State == "recording" && s.Live && len([]rune(s.Preview)) >= 2 && strings.Contains(s.Tooltip, s.Preview)
+		return s.State == "recording" && s.Live && len([]rune(s.Preview)) >= 2
 	})
 	if got := h.tools.take(); len(got) != 0 {
 		t.Fatalf("预览不该送出：%v", got)

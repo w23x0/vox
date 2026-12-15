@@ -2,13 +2,13 @@
   "version": 1,
   "id": "vox.notebook",
   "name": "字幕便笺",
-  "description": "用键盘发言，在独立页面阅读字幕。仅在内存中保留最近的对话。",
+  "description": "发布和接收字幕，最近的对话只保留在内存里。",
   "entry": "notebook.py",
-  "views": [{"id":"book","name":"便笺","html":"book.html","css":"book.css","script":"book.js","width":520,"height":282}],
+  "views": [{"id":"book","name":"便笺"}],
   "settings": [
     {"id": "speaker", "label": "我的署名", "default": "我"},
     {"id": "language", "label": "输入语种", "hint": "例如 zh、en、ja，留空表示未知"}
   ],
   "inputs": [{"id": "typed", "name": "键入的字幕", "kind": "captions"}],
-  "outputs": [{"id": "read", "name": "便笺阅读页", "kind": "captions", "scope": "local"}]
+  "outputs": [{"id": "read", "name": "便笺记录", "kind": "captions", "scope": "local"}]
 }

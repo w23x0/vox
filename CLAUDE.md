@@ -1,6 +1,6 @@
 # Vox 开发约定
 
-Vox 是用 Go 写的模型调用底座和网络底座：节点和节点之间、节点和模型服务商之间传信息流（文字、声音、图片……）。同一份底座库既跑在用户自己的电脑上，也能部署在服务器上；用户电脑上的客户端外壳：以前的 Linux 桌面 App 写在设计之前，已删掉（代码在标签 `app-prototype-final`）；现在 `app/` 里是和系统打交道的能力代码（音频、热键、流水线、命令行 `voxpipe`）和新的桌面客户端（`app/desktop` 共用 Go 核心 + `app/shell` 里同一份 TS 界面和 Wails、Electron 两套薄外壳，还没二选一）。
+Vox 以 Go 模型调用和网络底座库为主，同一份库可在个人设备和服务器上运行。`app/` 是独立 Go 模块，保留音频、热键、插件宿主、桌面服务和命令行工具 `voxpipe`。桌面前端和外壳已撤下，相关问题见 [app 模块说明](app/README.md)。
 
 设计以代码为准，不另写设计文档或路线图。目录结构见 `README.md`；`docs/dev/` 是给外部使用者的接口说明（快速开始、鉴权、兼容接口、协议、driver）。
 
@@ -20,12 +20,7 @@ go run ./cmd/vox                         # 默认带 echo 模型，不需要任�
 cd app && go vet ./... && go test ./...
 ```
 
-桌面外壳 `app/shell`（独立 Go 模块，要 cgo + GTK3 / WebKitGTK 4.1、Node）：
-
-```sh
-cd app/shell && make all check            # 构建两套外壳 + 类型检查 + vet
-make test-sandbox                           # bwrap 私有沙盒里真启动两套外壳（不碰真实桌面、配置、自启项）
-```
+插件联调测试需要 Python 3。使用临时配置、模拟设备和本机回环，无需厂商密钥。
 
 ## 工程约束
 

@@ -74,18 +74,11 @@ type Message struct {
 	Status   string            `json:"status,omitempty"`
 }
 
-// View 只描述打包的资源和可用的显示方式。页面布局、交互、进程状态的结构由插件定义。
-// Accepts 允许用户逐路给这个页面选择本机显示内容，不授予任何外发权限。
+// View 声明一个本机数据视图。Accepts 限制可授权的流类型，视图本身不授予收发权限。
 type View struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
-	HTML    string   `json:"html"`
-	CSS     string   `json:"css,omitempty"`
-	Script  string   `json:"script,omitempty"`
 	Accepts []string `json:"accepts,omitempty"`
-	Width   int      `json:"width,omitempty"`
-	Height  int      `json:"height,omitempty"`
-	Overlay bool     `json:"overlay,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
@@ -127,7 +120,7 @@ func (m Manifest) Validate() error {
 		return errors.New("请检查插件版本、标识、名称和入口文件名")
 	}
 	if m.Entry == "" && (len(m.Views) == 0 || len(m.Inputs)+len(m.Outputs) > 0) {
-		return errors.New("纯界面插件需要声明页面，进程端口需要可执行入口")
+		return errors.New("无入口的插件只能声明数据视图，进程端口需要可执行入口")
 	}
 	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 || len(m.Views) > 12 {
 		return errors.New("插件声明过多")
@@ -153,22 +146,17 @@ func (m Manifest) Validate() error {
 	}
 	seen = map[string]bool{}
 	for _, v := range m.Views {
-		if !ID(v.ID) || seen[v.ID] || !Label(v.Name, 120) || strings.TrimSpace(v.Name) == "" || v.HTML == "" {
-			return errors.New("页面标识、名称或 HTML 声明无效")
+		if !ID(v.ID) || seen[v.ID] || !Label(v.Name, 120) || strings.TrimSpace(v.Name) == "" {
+			return errors.New("数据视图标识或名称无效")
 		}
 		seen[v.ID] = true
-		if v.Width != 0 && (v.Width < 160 || v.Width > 3840) || v.Height != 0 && (v.Height < 48 || v.Height > 2160) {
-			return errors.New("页面尺寸不在允许范围内")
-		}
-		for _, name := range []string{v.HTML, v.CSS, v.Script} {
-			if name != "" && (!ID(name) || strings.EqualFold(name, "plugin.json") || strings.EqualFold(name, m.Entry)) {
-				return errors.New("页面资源必须是插件目录内的独立文件")
-			}
+		if m.Entry == "" && len(v.Accepts) == 0 {
+			return errors.New("无进程的视图需要声明接收类型")
 		}
 		types := map[string]bool{}
 		for _, kind := range v.Accepts {
 			if Kind(kind) == 0 || types[kind] {
-				return errors.New("页面接收类型重复或无效")
+				return errors.New("视图接收类型重复或无效")
 			}
 			types[kind] = true
 		}

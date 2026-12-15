@@ -262,7 +262,7 @@ func TestHotkeyPortal(t *testing.T) {
 	calls := h.up.count()
 	fp.Press("dictate")
 	waitState(t, h, func(s DictationStatus) bool {
-		return s.State == "recording" && strings.Contains(s.Tooltip, "再按一次")
+		return s.State == "recording" && s.Source == SourceHotkey
 	})
 	fp.Release("dictate")
 	time.Sleep(400 * time.Millisecond)
@@ -363,13 +363,13 @@ func TestEnsureDesktopEntry(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	t.Setenv("XDG_DATA_DIRS", filepath.Join(data, "none"))
-	c := &Core{opts: Options{Exec: []string{"/opt/my vox/vox-wails"}}}
+	c := &Core{opts: Options{Exec: []string{"/opt/my vox/vox-host"}}}
 	path := filepath.Join(data, "applications", AppID+".desktop")
 	if wrote, err := c.ensureDesktopEntry(); err != nil || !wrote {
 		t.Fatal(wrote, err)
 	}
 	b, _ := os.ReadFile(path)
-	if !strings.Contains(string(b), `Exec="/opt/my vox/vox-wails"`) || !strings.Contains(string(b), generatedMark) {
+	if !strings.Contains(string(b), `Exec="/opt/my vox/vox-host"`) || !strings.Contains(string(b), generatedMark) {
 		t.Fatalf("%s", b)
 	}
 	if wrote, _ := c.ensureDesktopEntry(); wrote {

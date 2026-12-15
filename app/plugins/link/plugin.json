@@ -4,7 +4,7 @@
   "name": "协作连接",
   "entry": "voxlink",
   "description": "接入指定的 Vox 服务。连接后按凭证分别接收或共享内容，发送前仍需在 Vox 选择来源。",
-  "views": [{"id":"connection","name":"连接状态","html":"link.html","css":"link.css","script":"link.js","width":560,"height":240}],
+  "views": [{"id":"connection","name":"连接状态"}],
   "settings": [
     {"id":"url","label":"节点地址","hint":"wss://主机/v1/node"},
     {"id":"identity","label":"设备身份文件","hint":"留空使用本机 Vox 身份"},

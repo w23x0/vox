@@ -40,7 +40,7 @@ type subscription struct {
 	revision, stream uint64
 }
 
-// 只有本机界面能看到来源插件和最后一次准许的去向。
+// 只有本机宿主能看到来源插件和最后一次准许的去向。
 type StreamInfo struct {
 	Provider string `json:"provider,omitempty"`
 	ID       uint64 `json:"id"`
@@ -108,7 +108,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 	case "view":
 		v := r.views[m.ID]
 		if v == nil || len(m.Value) == 0 || len(m.Value) > plugin.MaxLine-256 {
-			return errors.New("页面未声明或缺少有效的页面数据")
+			return errors.New("视图未声明或缺少有效的视图数据")
 		}
 		v.value = m.Value
 		v.revision++
@@ -341,7 +341,7 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 			close(tap.data)
 		}
 	}
-	// 同一帧只编码一次，只有用户选择的页面或进程能收到。
+	// 同一帧只编码一次，只有用户选择的视图或进程能收到。
 	data := func() bool {
 		if sample.Value == nil {
 			b, err := plugin.Value(f)

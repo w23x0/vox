@@ -1,18 +1,6 @@
-// Package desktop 是各桌面客户端外壳共用的 Go 应用核心：单实例、开机自启、托盘可用性、渠道和密钥的配置、
-// 语音输入（全局热键 → 录音 → 识别 → 粘贴 / 剪贴板 / 历史），以及给界面看的状态。
-//
-// 外壳只管窗口和托盘，业务都在这里，界面经同一组方法（Call）拿数据：
-//   - Wails 外壳在进程内直接用 Core；
-//   - Electron 外壳起一个 Go 子进程（app/cmd/voxdesktop），经标准输入输出的 JSON 行调用同一个 Core。
-//
-// 两套外壳共用一把单实例锁（见 instance_unix.go），所以无论先起哪个，同一用户同一时刻只常驻一个 Vox；
-// 后起的那个把已常驻的窗口叫出来后自己退出。开机自启项也只有一个文件（$XDG_CONFIG_HOME/autostart/vox.desktop），
-// 哪个外壳打开自启就指向哪个外壳。
-//
-// 核心有变化时经 OnEvent 推给外壳（外壳转给界面、更新托盘图标），界面不用轮询。
-//
-// 窗口策略（ShowAtStart、QuitOnClose）也在这里定，两套外壳照着做：有托盘时关窗只销毁窗口、进程留在托盘；
-// 没有托盘（例如没装扩展的 GNOME）时关窗就退出，以免唯一的界面被藏起来再也找不回。
+// Package desktop 提供可嵌入的桌面服务，包括渠道配置、语音输入、实时翻译、
+// 插件收发、全局热键、单实例和自启。宿主可直接调用 Go 方法或使用 Core.Call，
+// 通过 Core.OnEvent 接收状态变化。
 package desktop
 
 import (
@@ -33,8 +21,8 @@ import (
 
 // Options 配置一个 Core。零值字段用缺省值。
 type Options struct {
-	Shell string   // 外壳名："wails" 或 "electron"，显示给用户、写进自启项
-	Exec  []string // 开机自启时要执行的命令（不含 --background，自启项会自己加上）
+	Shell string   // 可选的宿主标识，记录到自启项
+	Exec  []string // 仅写入自启项或热键注册文件时需要。自启时自动追加 --background。
 
 	ConfigDir    string // 渠道和语音输入设置的目录，缺省 channel.DefaultDir()
 	AutostartDir string // 自启项目录，缺省 $XDG_CONFIG_HOME/autostart
@@ -85,12 +73,9 @@ type Core struct {
 	onEvent func(name string, data any)
 }
 
-// New 建一个 Core。只读不写：普通运行不改用户的任何配置；用户在界面里改设置、切换自启时才写。
+// New 建一个 Core。只读不写：普通运行不改用户的任何配置；显式修改设置或切换自启时才写。
 // 建好后调用 Start 开始语音输入和全局热键，退出前调用 Close。
 func New(o Options) (*Core, error) {
-	if o.Shell == "" || len(o.Exec) == 0 {
-		return nil, errors.New("desktop: 缺少 Shell 或 Exec")
-	}
 	if o.ConfigDir == "" {
 		dir, err := channel.DefaultDir()
 		if err != nil {
@@ -155,11 +140,13 @@ func New(o Options) (*Core, error) {
 	return c, nil
 }
 
-// OnEvent 设置推送给外壳的事件（在核心的协程里调用，要立即返回）：
+// OnEvent 设置推送给宿主的事件（在核心的协程里调用，要立即返回）：
 //
 //	"dictation"  DictationStatus  语音输入状态变了（录音电平约每 100 ms 一次）
-//	"changed"    nil              配置、热键等变了，界面重新取 state
-//	"history"    nil              历史多了一条，界面重新取历史
+//	"changed"    nil              配置、热键等变了，宿主重新取 state
+//	"history"    nil              历史多了一条，宿主重新取历史
+//	"workspace"  Workspace        插件状态、来源或授权发生变化
+//	"listening"  Listening        本机实时翻译开始或停止
 func (c *Core) OnEvent(fn func(name string, data any)) {
 	c.evMu.Lock()
 	c.onEvent = fn
@@ -228,13 +215,7 @@ func (c *Core) WatchTray(ctx context.Context, changed func(bool)) {
 // Tray 报告现在有没有能显示托盘图标的面板。
 func (c *Core) Tray() bool { return c.tray.Load() }
 
-// ShowAtStart：启动时要不要开窗口。开机自启（background）且有托盘时只进托盘，其余情况都开窗口。
-func ShowAtStart(background, tray bool) bool { return !background || !tray }
-
-// QuitOnClose：关掉窗口时要不要退出。没有托盘就退出，免得留一个看不见也找不回的进程。
-func QuitOnClose(tray bool) bool { return !tray }
-
-// State 是界面显示的真实状态。不含任何密钥。
+// State 是桌面服务的状态，不含密钥。
 type State struct {
 	Shell         string             `json:"shell"`
 	PID           int                `json:"pid"`
@@ -377,8 +358,7 @@ func (c *Core) CopyHistory(id string) error {
 	return err
 }
 
-// Call 是界面调用核心的唯一入口：方法名 + JSON 参数 → 可编码成 JSON 的结果。
-// 两套外壳都把界面的调用原样转到这里，所以界面拿到的东西完全一样。参数里多出来的字段报错，不悄悄忽略。
+// Call 按方法名和 JSON 参数调用核心，返回可编码为 JSON 的结果。
 func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 	ok := func(err error) (any, error) {
 		if err != nil {
@@ -389,9 +369,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "listening", "programs", "listen", "stopListening":
 		return c.listeningCall(method, params)
-	case "pluginPackages":
-		return localPackages(), nil
-	case "viewBundle", "viewData", "viewEvent", "viewSource", "viewWindow", "viewLayer", "hideLayers":
+	case "viewData", "viewEvent", "viewSource":
 		return c.plugins.viewCall(method, params)
 	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "bindOutput", "pauseSending", "collaborationMic":
 		return c.workspaceCall(method, params)
@@ -437,7 +415,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 			return nil, errors.New("setKey 需要参数 {\"id\": \"渠道 ID\", \"key\": \"密钥\"}") // 不带解析错误：里面可能有密钥片段
 		}
 		if p.Key == "" {
-			return nil, errors.New("密钥是空的；要清除请用「清除密钥」")
+			return nil, errors.New("密钥是空的，清除密钥请用 clearKey")
 		}
 		return ok(c.SetKey(p.ID, p.Key))
 	case "updateSettings":
@@ -520,7 +498,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		}
 		return c.Diagnose(), nil
 	case "testModel":
-		// 会调用服务商、可能计费：只由界面上用户点的按钮发起。
+		// 会调用服务商、可能计费：仅由宿主显式调用。
 		var p struct {
 			Target string `json:"target"`
 		}

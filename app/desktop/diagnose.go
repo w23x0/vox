@@ -21,7 +21,7 @@ import (
 // 自检：和 dictate doctor 用途相近，但只看桌面客户端用得到的几项（设置、识别模型和密钥、麦克风、全局热键、剪贴板 / 粘贴、托盘），
 // 都用已有的状态，不录音、不调识别服务、不碰剪贴板，每项给一句能照着做的提示。
 //
-// 识别通路测试（TestModel）单独一个按钮：用户点了才发一段合成的 1 秒正弦音（不是用户录音）给选的识别模型，
+// 识别通路测试（TestModel）需要显式调用，会发一段合成的 1 秒正弦音（不是用户录音）给选的识别模型，
 // 会真的调用服务商、可能计费。不记历史、不粘贴、不碰剪贴板和保留的录音；报错里的密钥原文换成「***」。
 
 // Check 是自检的一项。
@@ -37,14 +37,14 @@ type Diagnosis struct {
 	Checks []Check `json:"checks"`
 	// Model 是识别通路测试会调用的模型（显示名）；空 = 现在没有能测的模型（原因在检查项里）。
 	Model  string `json:"model,omitempty"`
-	Target string `json:"target,omitempty"` // 绑定检查时的渠道版本和所选模型，供测试按钮原样传回
+	Target string `json:"target,omitempty"` // 绑定检查时的渠道版本和所选模型，供 TestModel 原样传回
 }
 
 func testTarget(b *built, st Settings) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(b.stamp+"\x00"+st.Model+"\x00"+st.Language)))
 }
 
-// Diagnose 逐项检查。列麦克风要连音频服务，所以不放进 State，界面点「自检」时才调。
+// Diagnose 逐项检查。列麦克风要连音频服务，所以不放进 State，仅在主动自检时调用。
 func (c *Core) Diagnose() Diagnosis {
 	var d Diagnosis
 	add := func(name, status, detail, hint string) {
@@ -60,9 +60,9 @@ func (c *Core) Diagnose() Diagnosis {
 	if serr == nil {
 		b := c.current()
 		if m, err := c.pickModel(st); err != nil {
-			hint := "到「语音输入」选一个识别模型"
+			hint := "请选择可用的语音识别模型"
 			if strings.Contains(err.Error(), "密钥") {
-				hint = "到「模型」页给这个渠道填密钥"
+				hint = "请配置该渠道的密钥"
 			}
 			add("识别模型", "error", err.Error(), hint)
 		} else {
@@ -82,7 +82,7 @@ func (c *Core) Diagnose() Diagnosis {
 	} else if len(mics) == 0 {
 		add("麦克风", "error", "没有找到输入设备", "插上麦克风，或在系统声音设置里打开输入设备")
 	} else if st.Microphone != "" && !slices.ContainsFunc(mics, func(m audio.Device) bool { return m.ID == st.Microphone }) {
-		add("麦克风", "error", "选的麦克风 "+st.Microphone+" 现在不在", "在「语音输入」里换一个，或改回「系统默认」")
+		add("麦克风", "error", "选的麦克风 "+st.Microphone+" 现在不在", "请更换设备或使用系统默认输入")
 	} else {
 		name := "系统默认输入设备"
 		for _, m := range mics {
@@ -97,17 +97,17 @@ func (c *Core) Diagnose() Diagnosis {
 	h := c.Hotkey()
 	switch {
 	case h.Checking:
-		add("全局热键", "warn", "还在检查桌面是否支持", "稍后再点「自检」")
+		add("全局热键", "warn", "还在检查桌面是否支持", "稍后重新检查")
 	case !h.Supported:
-		add("全局热键", "warn", h.Reason, "可以用「开始录音」按钮或托盘菜单录音")
+		add("全局热键", "warn", h.Reason, "可以由宿主直接调用 StartRecording 录音")
 	case h.Active && h.Trigger == "":
-		add("全局热键", "warn", "已启用，但桌面还没给它分配按键", "在「语音输入」点「更改按键」，或到系统快捷键设置里设一个")
+		add("全局热键", "warn", "已启用，但桌面还没给它分配按键", "请在系统快捷键设置里分配按键")
 	case h.Active:
 		add("全局热键", "ok", "已启用："+h.Trigger, "")
 	case h.Error != "":
-		add("全局热键", "error", h.Error, "在「语音输入」重新勾选「全局热键」")
+		add("全局热键", "error", h.Error, "请重新启用全局热键")
 	default:
-		add("全局热键", "warn", "没有启用", "在「语音输入」勾选「全局热键」")
+		add("全局热键", "warn", "没有启用", "请启用全局热键")
 	}
 
 	// 剪贴板和粘贴工具：只在设置要用到时才算问题。
@@ -125,9 +125,9 @@ func (c *Core) Diagnose() Diagnosis {
 	}
 
 	if c.Tray() {
-		add("托盘", "ok", "可用：关掉窗口后留在托盘", "")
+		add("托盘", "ok", "检测到托盘服务", "")
 	} else {
-		add("托盘", "warn", "没有可用的托盘：关掉窗口即退出", "GNOME 需要装 AppIndicator 扩展；也可以开着窗口用")
+		add("托盘", "warn", "未检测到可用的托盘服务", "请检查桌面面板是否支持 StatusNotifierItem")
 	}
 	return d
 }
@@ -150,7 +150,7 @@ type ModelTest struct {
 
 const modelTestWait = time.Minute
 
-// TestModel 发 1 秒合成的正弦音给现在选的识别模型（整段识别），看通路通不通。会调用服务商、可能计费，只在用户点了按钮时调。
+// TestModel 发 1 秒合成的正弦音给现在选的识别模型（整段识别），看通路通不通。会调用服务商、可能计费，只在用户要求测试时调用。
 // 不记历史、不粘贴、不碰剪贴板和保留的录音；同一时刻只测一次。
 func (c *Core) TestModel(target string) (ModelTest, error) {
 	if !c.testing.CompareAndSwap(false, true) {
@@ -162,7 +162,7 @@ func (c *Core) TestModel(target string) (ModelTest, error) {
 		return ModelTest{}, err
 	}
 	b := c.current()
-	configChanged := errors.New("识别配置已变化，请重新点「检查」确认要测试的模型")
+	configChanged := errors.New("识别配置已变化，请重新自检以确认要测试的模型")
 	if target != testTarget(b, st) {
 		return ModelTest{}, configChanged
 	}

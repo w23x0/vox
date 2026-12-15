@@ -11,7 +11,7 @@ import (
 )
 
 // Autostart 管登录时自动启动：XDG 自启项 <Dir>/vox.desktop（各桌面环境登录时都读这个目录）。
-// 两套外壳共用这一个文件，打开自启时写当前外壳的命令，关掉时删文件。
+// 打开自启时写入宿主命令，关闭时删除文件。
 type Autostart struct {
 	Dir   string
 	Shell string
@@ -21,12 +21,12 @@ type Autostart struct {
 // AutostartState 是自启的现状。
 type AutostartState struct {
 	Enabled bool   `json:"enabled"`
-	Shell   string `json:"shell,omitempty"` // 自启项是哪个外壳写的（不认识时为空）
+	Shell   string `json:"shell,omitempty"` // 自启项是哪个宿主写的（不认识时为空）
 	Exec    string `json:"exec,omitempty"`  // 自启项里的命令行
 	Error   string `json:"error,omitempty"` // 读不出来
 }
 
-// BackgroundFlag 加在自启命令后面：登录时启动只进托盘，不弹窗口。
+// BackgroundFlag 加在自启命令后面：宿主自行处理后台启动。
 const BackgroundFlag = "--background"
 
 const shellKey = "X-Vox-Shell"
@@ -77,7 +77,7 @@ func (a Autostart) State() AutostartState {
 	return st
 }
 
-// Set 打开（写自启项，指向当前外壳）或关掉（删自启项）。
+// Set 打开（写自启项，指向宿主程序）或关掉（删自启项）。
 func (a Autostart) Set(on bool) error {
 	if !on {
 		err := os.Remove(a.path())
@@ -86,7 +86,7 @@ func (a Autostart) Set(on bool) error {
 		}
 		return err
 	}
-	if len(a.Exec) == 0 {
+	if len(a.Exec) == 0 || a.Exec[0] == "" {
 		return errors.New("autostart: 没有可执行的命令")
 	}
 	if err := os.MkdirAll(a.Dir, 0o700); err != nil {
@@ -94,7 +94,7 @@ func (a Autostart) Set(on bool) error {
 	}
 	argv := append(append([]string{}, a.Exec...), BackgroundFlag)
 	var b strings.Builder
-	b.WriteString("[Desktop Entry]\nType=Application\nName=Vox\nComment=Vox 常驻托盘\n")
+	b.WriteString("[Desktop Entry]\nType=Application\nName=Vox\nComment=Vox\n")
 	b.WriteString("Exec=" + execLine(argv) + "\n")
 	b.WriteString("Terminal=false\nX-GNOME-Autostart-enabled=true\n")
 	b.WriteString(shellKey + "=" + a.Shell + "\n")

@@ -148,11 +148,11 @@ func TestAutoStopRace(t *testing.T) {
 	}
 }
 
-// 托盘「重新识别上一段」：和界面按钮同一条规则——开着保留、有录音、空闲时才能点；结果只复制不粘贴；失败时通知。
+// 仅在开启保留、有录音且空闲时允许重试。结果只复制，失败时通知。
 func TestTrayRetry(t *testing.T) {
 	noPortal(t)
 	h := newHarness(t)
-	if m := TrayMenuFor(h.core.dictationStatus()); m.Retry {
+	if h.core.dictationStatus().Retryable {
 		t.Fatal("没有保留的录音时不能重新识别")
 	}
 	h.call("updateSettings", map[string]bool{"keepAudio": true})
@@ -163,12 +163,12 @@ func TestTrayRetry(t *testing.T) {
 		}
 	})
 	h.say(SourceHotkey, 400*time.Millisecond)
-	if m := TrayMenuFor(h.core.dictationStatus()); !m.Retry || !m.Start || m.Stop || m.Cancel {
-		t.Fatalf("保留了录音后托盘菜单：%+v", m)
+	if m := h.core.dictationStatus(); !m.Retryable || m.State != "idle" {
+		t.Fatalf("保留录音后的状态：%+v", m)
 	}
 	// 录音时不能重新识别。
 	h.core.StartRecording(SourceWindow)
-	if m := TrayMenuFor(h.core.dictationStatus()); m.Retry {
+	if h.core.dictationStatus().Retryable {
 		t.Fatal("录音时不能重新识别")
 	}
 	h.core.CancelDictation()
@@ -176,7 +176,7 @@ func TestTrayRetry(t *testing.T) {
 	h.tools.take()
 	before := h.core.Dictation().Last
 	h.call("retry", map[string]string{"source": "tray"})
-	if m := TrayMenuFor(h.core.dictationStatus()); m.Retry {
+	if h.core.dictationStatus().Retryable {
 		t.Fatal("识别中不能再重新识别")
 	}
 	r := h.waitResult(before)
@@ -186,9 +186,9 @@ func TestTrayRetry(t *testing.T) {
 	if got := h.tools.take(); len(got) != 1 || !strings.HasPrefix(got[0], "wl-copy:") {
 		t.Fatalf("只复制：%v", got)
 	}
-	// 关掉保留：菜单项灰掉；这时从托盘点（菜单还没刷新）如实报错、发通知。
+	// 关闭保留录音后再重试，应当报错并发通知。
 	h.call("updateSettings", map[string]bool{"keepAudio": false})
-	if m := TrayMenuFor(h.core.dictationStatus()); m.Retry {
+	if h.core.dictationStatus().Retryable {
 		t.Fatal("关掉保留后不能重新识别")
 	}
 	if err := h.callErr("retry", map[string]string{"source": "tray"}); err == nil {

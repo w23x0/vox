@@ -9,43 +9,30 @@ import (
 	"github.com/w23x0/Vox/app/plugin"
 )
 
-// 页面引用只由可信的外壳构造。停用、重启或重装后，旧页面的引用立即失效。
+// ViewRef 绑定本次启用的插件实例。停用、重启或重装后，旧引用立即失效。
 type ViewRef struct {
 	ID       string `json:"id"`
 	Instance uint64 `json:"instance"`
 	View     string `json:"view"`
 }
 
-// Workspace 只携带页面的管理信息。资源和内容按页面读取，不广播给其他页面。
+// Workspace 只广播元数据。内容按视图读取，避免把私有内容混入状态通知。
 type ViewInfo struct {
 	ViewRef
-	Revision uint64          `json:"revision"`
-	Window   uint64          `json:"window"`
-	Streams  []uint64        `json:"streams"`
-	Layer    *LayerPlacement `json:"layer,omitempty"`
-	Problem  string          `json:"problem,omitempty"`
-}
-
-type ViewBundle struct {
-	HTML        string `json:"html"`
-	CSS         string `json:"css,omitempty"`
-	Script      string `json:"script,omitempty"`
-	Interactive bool   `json:"interactive"`
+	Revision uint64   `json:"revision"`
+	Streams  []uint64 `json:"streams"`
 }
 
 type viewRun struct {
-	ref    ViewRef
-	spec   plugin.View
-	bundle ViewBundle
-	value  json.RawMessage
+	ref   ViewRef
+	spec  plugin.View
+	value json.RawMessage
 	// 只有明确选中的流才有条目。关闭流即撤销授权，重开的同名流有新编号。
-	sources          map[uint64]ViewSample
-	revision, window uint64
-	layer            *layerProcess
-	problem          string
+	sources  map[uint64]ViewSample
+	revision uint64
 }
 
-// 页面是当前画面的快照。需要逐帧处理音频或接收完整事件序列时使用进程端口。
+// ViewData 是一次快照。需要逐帧处理或接收完整事件序列时使用进程端口。
 type ViewData struct {
 	Revision uint64            `json:"revision"`
 	Value    json.RawMessage   `json:"value"`
@@ -69,24 +56,19 @@ type ViewSample struct {
 	Value json.RawMessage `json:"value"`
 }
 
-func (r *process) initViews(assets map[string]string) {
+func (r *process) initViews() {
 	r.views = map[string]*viewRun{}
 	for _, v := range r.p.manifest.Views {
 		r.views[v.ID] = &viewRun{
 			ref:     ViewRef{r.p.manifest.ID, r.instance, v.ID},
 			spec:    v,
-			bundle:  ViewBundle{assets[v.HTML], assets[v.CSS], assets[v.Script], r.p.manifest.Entry != ""},
 			sources: map[uint64]ViewSample{}, revision: 1,
 		}
 	}
 }
 
 func (v *viewRun) info() ViewInfo {
-	info := ViewInfo{ViewRef: v.ref, Revision: v.revision, Window: v.window, Streams: sortedKeys(v.sources), Problem: v.problem}
-	if v.layer != nil {
-		place := v.layer.place
-		info.Layer = &place
-	}
+	info := ViewInfo{ViewRef: v.ref, Revision: v.revision, Streams: sortedKeys(v.sources)}
 	if info.Streams == nil {
 		info.Streams = []uint64{}
 	}
@@ -100,11 +82,11 @@ func (h *pluginHost) findView(ref ViewRef) (*process, *viewRun, error) {
 			return p.run, v, nil
 		}
 	}
-	return nil, nil, errors.New("插件页面已关闭或已重新启动")
+	return nil, nil, errors.New("插件视图已关闭或已重新启动")
 }
 
 func (h *pluginHost) viewDataLocked(r *process, v *viewRun) ViewData {
-	out := ViewData{Revision: v.revision, Value: v.value, Settings: maps.Clone(r.p.config.Values), Streams: []ViewStream{}}
+	out := ViewData{Revision: v.revision, Value: slices.Clone(v.value), Settings: maps.Clone(r.p.config.Values), Streams: []ViewStream{}}
 	for _, id := range sortedKeys(v.sources) {
 		s := h.streams[id]
 		if s == nil {
@@ -119,6 +101,9 @@ func (h *pluginHost) viewDataLocked(r *process, v *viewRun) ViewData {
 		} else if frame := v.sources[id]; frame.Order != 0 {
 			part.Samples = append(part.Samples, frame)
 		}
+		for i := range part.Samples {
+			part.Samples[i].Value = slices.Clone(part.Samples[i].Value)
+		}
 		out.Streams = append(out.Streams, part)
 	}
 	return out
@@ -132,15 +117,6 @@ func (h *pluginHost) viewData(ref ViewRef) (ViewData, error) {
 	}
 	return h.viewDataLocked(r, v), nil
 }
-func (h *pluginHost) viewBundle(ref ViewRef) (ViewBundle, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, v, err := h.findView(ref)
-	if err != nil {
-		return ViewBundle{}, err
-	}
-	return v.bundle, nil
-}
 func (h *pluginHost) viewEvent(ref ViewRef, value json.RawMessage) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -149,7 +125,7 @@ func (h *pluginHost) viewEvent(ref ViewRef, value json.RawMessage) error {
 		return err
 	}
 	if r.out == nil || len(value) > 64<<10 || !json.Valid(value) {
-		return errors.New("页面没有对应进程或操作内容无效")
+		return errors.New("视图没有对应进程或事件无效")
 	}
 	h.queue(r, delivery{msg: plugin.Message{Op: "event", ID: v.spec.ID, Value: value}})
 	return nil
@@ -164,14 +140,14 @@ func (h *pluginHost) viewSource(ref ViewRef, stream uint64, on bool) error {
 	}
 	s := h.streams[stream]
 	if s == nil || !slices.Contains(v.spec.Accepts, s.Kind) {
-		return errors.New("来源已结束或页面不接收这种内容")
+		return errors.New("来源已结束或视图不接收这种内容")
 	}
 	if _, exists := v.sources[stream]; exists == on {
 		return nil
 	}
 	if on {
 		if len(v.sources) >= 32 {
-			return errors.New("单个页面最多同时接入 32 路内容")
+			return errors.New("单个视图最多同时接入 32 路内容")
 		}
 		v.sources[stream] = ViewSample{}
 	} else {
@@ -182,35 +158,13 @@ func (h *pluginHost) viewSource(ref ViewRef, stream uint64, on bool) error {
 	return nil
 }
 
-// 关闭事件只作用于打开时的窗口，迟到的事件不会关掉重新打开的窗口。
-func (h *pluginHost) viewWindow(ref ViewRef, open bool, window uint64) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, v, err := h.findView(ref)
-	if err != nil {
-		return err
-	}
-	if open && v.window == 0 {
-		v.window = h.number()
-		h.signal()
-	}
-	if !open && v.window != 0 && v.window == window {
-		v.window = 0
-		h.signal()
-	}
-	return nil
-}
-
 func (h *pluginHost) viewCall(method string, params json.RawMessage) (any, error) {
 	var err error
 	switch method {
-	case "viewBundle", "viewData":
+	case "viewData":
 		var ref ViewRef
 		if err = decode(params, &ref); err != nil {
 			return nil, err
-		}
-		if method == "viewBundle" {
-			return h.viewBundle(ref)
 		}
 		return h.viewData(ref)
 	case "viewEvent":
@@ -230,33 +184,9 @@ func (h *pluginHost) viewCall(method string, params json.RawMessage) (any, error
 		}
 		if err = decode(params, &p); err == nil {
 			if p.Enabled == nil {
-				return nil, errors.New("缺少显示状态")
+				return nil, errors.New("缺少来源授权状态")
 			}
 			err = h.viewSource(p.ViewRef, p.Stream, *p.Enabled)
-		}
-	case "viewWindow":
-		var p struct {
-			ViewRef
-			Open   *bool
-			Window uint64
-		}
-		if err = decode(params, &p); err == nil {
-			if p.Open == nil {
-				return nil, errors.New("缺少窗口状态")
-			}
-			err = h.viewWindow(p.ViewRef, *p.Open, p.Window)
-		}
-	case "viewLayer":
-		var p struct {
-			ViewRef
-			Place *LayerPlacement
-		}
-		if err = decode(params, &p); err == nil {
-			err = h.viewLayer(p.ViewRef, p.Place)
-		}
-	case "hideLayers":
-		if err = decode(params, &struct{}{}); err == nil {
-			h.hideLayers()
 		}
 	}
 	if err != nil {
