@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/node"
 )
 
@@ -19,11 +20,12 @@ type Server struct {
 }
 
 type receiver struct {
-	ctx     context.Context
-	stop    context.CancelCauseFunc
-	conn    *node.TalkConn
-	ready   chan struct{} // 接收端的 welcome 已写完
-	claimed bool          // 同一时刻只有一个发送端
+	authorized context.Context // 只随接收者本身的连接、到期和撤权结束
+	ctx        context.Context
+	stop       context.CancelCauseFunc
+	conn       *node.TalkConn
+	ready      chan struct{} // 接收端的 welcome 已写完
+	claimed    bool          // 同一时刻只有一个发送端
 }
 
 func (s *Server) join(ctx context.Context, sc *node.ServerConn, r Route, send bool) (*receiver, error) {
@@ -49,7 +51,7 @@ func (s *Server) join(ctx context.Context, sc *node.ServerConn, r Route, send bo
 			s.waiting = make(map[Route]*receiver)
 		}
 		cctx, stop := context.WithCancelCause(ctx)
-		dst = &receiver{ctx: cctx, stop: stop, conn: sc.Talk(), ready: make(chan struct{})}
+		dst = &receiver{authorized: ctx, ctx: cctx, stop: stop, conn: sc.Talk(), ready: make(chan struct{})}
 		s.waiting[r] = dst
 		return dst, nil
 	}
@@ -140,6 +142,24 @@ func watch(dst *receiver) error {
 	return nil
 }
 
+// 每帧开始前检查两端。写到一半取消 WebSocket 的 Write 会关闭整个接收连接，
+// 导致对端拿不到结束原因。已开始的这一帧由接收者的权限和写超时约束，
+// 发送端退出后不再开始下一帧。接收者自己被撤权时仍立即中断写入。
+func (dst *receiver) send(ctx context.Context, f contract.Frame) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	if dst.ctx.Err() != nil {
+		return node.ErrOffline
+	}
+	write, cancel := context.WithTimeout(dst.authorized, 5*time.Second)
+	defer cancel()
+	if err := dst.conn.SendFrame(write, f); err != nil {
+		return node.ErrOffline
+	}
+	return nil
+}
+
 // forward 顺序直写当前接收连接，不设离线队列。任一侧退出后必须重新配对。
 func forward(ctx context.Context, src *node.TalkConn, dst *receiver) error {
 	ctx, stop := context.WithCancelCause(ctx)
@@ -193,11 +213,8 @@ func forward(ctx context.Context, src *node.TalkConn, dst *receiver) error {
 			if err != nil {
 				return err
 			}
-			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err = dst.conn.SendFrame(wctx, *m.Frame)
-			cancel()
-			if err != nil {
-				return node.ErrOffline
+			if err := dst.send(ctx, *m.Frame); err != nil {
+				return err
 			}
 		}
 	}

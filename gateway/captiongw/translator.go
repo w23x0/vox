@@ -175,10 +175,7 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 				elapsed.Observe(cap, time.Since(started))
 			}
 			f.Data, _ = json.Marshal(cap)
-			send, cancel := context.WithTimeout(outCtx, 5*time.Second)
-			err = c.dst.conn.SendFrame(send, f)
-			cancel()
-			if err != nil {
+			if err := c.dst.send(outCtx, f); err != nil {
 				output <- node.ErrOffline
 				return
 			}
