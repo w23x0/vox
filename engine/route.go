@@ -36,7 +36,7 @@ type CandidateStats struct {
 	Latency  time.Duration `json:"latency"`
 	Samples  int           `json:"samples"`
 	LastUsed time.Time     `json:"last_used,omitzero"`
-	// Failures 是连续失败次数（会话没出一帧就出错），成功一次清零。
+	// Failures 是连续失败次数（会话没输出内容就出错），成功一次清零。
 	Failures int       `json:"failures,omitempty"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/w23x0/Vox/contract"
@@ -85,7 +86,7 @@ func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
 	if st := ten.stats.get("peer/x"); st.Samples != 0 {
 		t.Fatalf("ad-hoc session went into route stats: %+v", st)
 	}
-	// profile 会话同样记进按上游的统计（顺手更新）。
+	// 仅探测握手，未产生内容，不能给候选记一次首字延迟。
 	s2, err := ten.Open(context.Background(), OpenOptions{Profile: "live", Mode: contract.Duplex})
 	if err != nil {
 		t.Fatal(err)
@@ -98,35 +99,49 @@ func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
 	if st := ten.UpstreamLatency("p/live"); st.Samples != 2 {
 		t.Fatalf("profile session should also feed the upstream stats: %+v", st)
 	}
-	if st := ten.stats.get("live"); st.Samples != 1 {
-		t.Fatalf("profile stats %+v", st)
+	if st := ten.stats.get("live"); st.Samples != 0 || st.Failures != 0 {
+		t.Fatalf("handshake-only probe changed route stats: %+v", st)
 	}
 }
 
 // 真实调用里常见的顺序：先就绪（CtlReady），调用方后说话。按上游的统计照样记（口径是 Start → 就绪），
 // 记的是握手时间，不是首字时间。
 func TestUpstreamLatencyIsHandshake(t *testing.T) {
-	ten := tokenTenant(t)
-	s, err := ten.Open(context.Background(), OpenOptions{Profile: "live", Mode: contract.Duplex})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sub := s.Subscribe(queue.Reliable, 8)
-	s.Start()
-	if f := <-sub.C(); !f.IsControl(contract.CtlReady) {
-		t.Fatalf("first frame %v", f)
-	}
-	time.Sleep(100 * time.Millisecond) // 调用方晚一点才说话：不能算进握手
-	if err := s.Send(context.Background(), contract.Text("hi")); err != nil {
-		t.Fatal(err)
-	}
-	if f := <-sub.C(); string(f.Data) != "hi" {
-		t.Fatalf("echo %v", f)
-	}
-	s.CloseInput()
-	<-s.Done()
-	st := ten.UpstreamLatency("p/live")
-	if st.Samples != 1 || st.Latency < 30*time.Millisecond || st.Latency >= 100*time.Millisecond {
-		t.Fatalf("upstream stats %+v (want ~30ms handshake)", st)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ten := tokenTenant(t)
+		s, err := ten.Open(context.Background(), OpenOptions{Profile: "live", Mode: contract.Duplex})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub := s.Subscribe(queue.Reliable, 8)
+		s.Start()
+		if f := <-sub.C(); !f.IsControl(contract.CtlReady) {
+			t.Fatalf("first frame %v", f)
+		}
+		if err := s.Send(t.Context(), contract.Control(contract.CtlInterrupt, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if f := <-sub.C(); !f.IsControl(contract.CtlInterrupt) {
+			t.Fatalf("interrupt %v", f)
+		}
+		if f := <-sub.C(); !f.IsControl(contract.CtlTurnEnd) {
+			t.Fatalf("turn end %v", f)
+		}
+		time.Sleep(100 * time.Millisecond) // 用户晚一点才说话，不计入握手或首字
+		if err := s.Send(context.Background(), contract.Text("hi")); err != nil {
+			t.Fatal(err)
+		}
+		if f := <-sub.C(); string(f.Data) != "hi" {
+			t.Fatalf("echo %v", f)
+		}
+		s.CloseInput()
+		<-s.Done()
+		st := ten.UpstreamLatency("p/live")
+		if st.Samples != 1 || st.Latency != 30*time.Millisecond {
+			t.Fatalf("upstream stats %+v (want ~30ms handshake)", st)
+		}
+		if route := ten.stats.get("live"); route.Samples != 1 || route.Latency != 0 {
+			t.Fatalf("echo answers immediately after input: %+v", route)
+		}
+	})
 }

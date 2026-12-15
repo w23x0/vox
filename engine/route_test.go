@@ -192,6 +192,27 @@ func TestRunFailureCounts(t *testing.T) {
 	}
 }
 
+func TestReadyThenErrorCountsAsRouteFailure(t *testing.T) {
+	rec := new(recorder)
+	ten, err := New(rec).AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
+		"x": {Driver: "engine-test-failing"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ten.Close()
+	if _, err := runOnce(t, ten, "x"); err == nil {
+		t.Fatal("want error after ready")
+	}
+	_, stats, _ := rec.only(t)
+	if stats.FirstOutput <= 0 || stats.FramesOut != 1 {
+		t.Fatalf("ready should still count as an output frame: %+v", stats)
+	}
+	if st := ten.stats.get("x"); st.Samples != 0 || st.Failures != 1 {
+		t.Fatalf("ready should not count as a result: %+v", st)
+	}
+}
+
 // 换掉选法：Selector 决定谁先；它塞进路线以外的候选会被忽略，一个都不留则开会话失败。
 type reverse struct{ seen []Candidate }
 

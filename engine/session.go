@@ -62,13 +62,14 @@ type Session struct {
 	done       chan struct{}
 	err        error // done 关闭后只读
 
-	outSeq   [contract.KindControl + 1]atomic.Uint64 // 输出序号，按 Kind 各自计数
-	firstOut atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
-	firstIn  atomic.Int64                            // 第一帧输入相对 Started 的时间（纳秒），0 = 还没有
-	startAt  time.Time                               // Start 的时刻；Start 之前写、模型协程里读（go 语句保证先后）
-	ready    atomic.Int64                            // Start → 第一个 CtlReady（纳秒），0 = 还没有；见 record
-	framesIn atomic.Uint64
-	framesOu atomic.Uint64
+	outSeq      [contract.KindControl + 1]atomic.Uint64 // 输出序号，按 Kind 各自计数
+	firstOut    atomic.Int64                            // 首帧延迟（纳秒），0 = 还没有输出
+	firstIn     atomic.Int64                            // 第一帧输入内容相对 Started 的时间（纳秒）
+	firstResult atomic.Int64                            // 第一帧输出内容，选路用，忽略就绪等控制帧
+	startAt     time.Time                               // Start 的时刻；Start 之前写、模型协程里读（go 语句保证先后）
+	ready       atomic.Int64                            // Start → 第一个 CtlReady（纳秒），0 = 还没有；见 record
+	framesIn    atomic.Uint64
+	framesOu    atomic.Uint64
 
 	// 本会话累计用量。钩子是给计费/指标的全局观测点，而网关有时需要把用量回给
 	// 这次调用的发起者（比如 OpenAI 兼容响应里的 usage），所以会话自己也记一份。
@@ -246,7 +247,7 @@ func (s *Session) Subscribe(p queue.Policy, size int, kinds ...contract.Kind) *h
 // Send 送入一帧输入。音频默认不阻塞（满了丢旧，ReliableAudio 时等待）；文本/控制在模型跟不上时阻塞（背压）。
 func (s *Session) Send(ctx context.Context, f contract.Frame) error {
 	s.framesIn.Add(1)
-	if s.firstIn.Load() == 0 {
+	if s.firstIn.Load() == 0 && hasContent(f) {
 		s.firstIn.CompareAndSwap(0, int64(max(time.Since(s.info.Started), 1)))
 	}
 	if f.Kind == contract.KindAudio {
@@ -388,10 +389,13 @@ func (s *Session) finish(err error) {
 	})
 }
 
-// record 把这次会话记进选路统计。延迟取「第一帧输入 → 第一帧输出」：这才是这条路线本身的快慢；
-// 从 Started 算会把调用方迟迟不说话的时间也算进来。准备（连远端）的时间不算——Duplex 里
-// 调用方是在 Open 返回之后才开始说话的，准备时间不落在它感受到的延迟上。
-// 没出一帧就出错算这条路失败；被调用方取消、或没输入就结束的不算数。
+// hasContent 只检查帧类型和载荷长度，具体内容由 driver 解释。
+func hasContent(f contract.Frame) bool {
+	return f.Kind != contract.KindControl && len(f.Data) != 0
+}
+
+// record 按首次输入内容到首次输出内容的耗时选路。就绪可能早于用户说话，
+// 也可能晚于第一帧输入。仅握手后取消不采样，出结果前报错记一次失败。
 //
 // 本机直连厂商的会话（Node 为空、声明了上游模型）另外按上游模型记一份「连上厂商要多久」（见 Tenant.UpstreamLatency）：
 // 口径是 Start → 模型发出第一个 CtlReady（实时模型握手完成、会话配置被厂商确认）。只看握手不看首字，
@@ -399,7 +403,7 @@ func (s *Session) finish(err error) {
 // 而且这样测速探测（开会话等就绪就关，见 gateway/peergw）和真实调用是同一个口径，真实调用能顺手更新。
 // 不发 CtlReady 的模型（非实时）不记；没就绪就出错（非取消）记一次失败。
 func (s *Session) record(err error) {
-	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstOut.Load())
+	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstResult.Load())
 	now := time.Now()
 	if s.stat != "" {
 		switch {
@@ -428,7 +432,10 @@ type output Session
 func (o *output) Put(ctx context.Context, f contract.Frame) error {
 	s := (*Session)(o)
 	f = s.stamp(f)
-	elapsed := time.Since(s.info.Started)
+	elapsed := max(time.Since(s.info.Started), 1)
+	if s.firstResult.Load() == 0 && hasContent(f) {
+		s.firstResult.CompareAndSwap(0, int64(elapsed))
+	}
 	if s.firstOut.CompareAndSwap(0, int64(elapsed)) {
 		s.t.e.hooks.FirstOutput(s.info, elapsed)
 	}
