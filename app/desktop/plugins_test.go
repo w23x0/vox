@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/routing"
@@ -178,7 +180,7 @@ func newLinkUser(t *testing.T) *linkUser {
 func (u linkUser) connect(t *testing.T, pkg, url string, server *stream.Identity, peer string, permit flowgw.Permit) {
 	t.Helper()
 	expiry := time.Now().Add(10 * time.Minute)
-	m, err := (flowgw.Membership{Session: permit.Topic.Source.Session, Peers: []string{peer}}).Issue(server, u.id.ID(), expiry)
+	m, err := (flowgw.Membership{Session: permit.Topic.Source.Session, Peers: strings.Split(peer, ",")}).Issue(server, u.id.ID(), expiry)
 	mustPlugin(t, err)
 	p, err := permit.Issue(server, u.id.ID(), expiry)
 	mustPlugin(t, err)
@@ -313,4 +315,92 @@ func TestRevokedPluginDoesNotDrainQueue(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// 由测试显式提交每个帧，便于区分暂停前后产生的内容。
+type collaborationRecorder struct {
+	Recorder
+	put func([]byte)
+}
+
+func (r *collaborationRecorder) Record(device string, rate int, put func([]byte)) (func() error, error) {
+	r.put = put
+	return func() error { r.put = nil; return nil }, nil
+}
+func (*collaborationRecorder) Close() {}
+
+func TestDesktopSharedTranslation(t *testing.T) {
+	pkg := linkPackage(t)
+	service, _ := newCore(t)
+	defer service.Close()
+	mustPlugin(t, service.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+	translator, err := captiongw.NewTranslator(new(captiongw.Server), service.tenant, captiongw.TranslationPolicy{Service: []string{"live"}, MaxConcurrent: 1, MaxCalls: 1, MaxSessionSeconds: 30, MaxAudioSeconds: 30}, nil)
+	mustPlugin(t, err)
+	sid, err := stream.NewIdentity()
+	mustPlugin(t, err)
+	node := &nodegw.Server{Identity: sid}
+	gateway := &flowgw.Server{Processor: translator, Check: node.Check}
+	node.Session, node.Flow = gateway.ServeSession, gateway.ServeFlow
+	server := httptest.NewServer(nodegw.Handler(node))
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http")
+	client, dir := newCore(t)
+	defer client.Close()
+	mic := &collaborationRecorder{}
+	client.recorder = mic
+	client.plugins.start()
+	identity, err := stream.LoadOrCreateIdentity(filepath.Join(dir, "identity"))
+	mustPlugin(t, err)
+	a := &linkUser{client.plugins, identity, dir}
+	b, c := newLinkUser(t), newLinkUser(t)
+	peers := []string{b.id.ID(), c.id.ID()}
+	topic := flowgw.Topic{Source: routing.Source{Session: "meeting", Origin: a.id.ID(), Track: "mic"}, Info: routing.Info{Kind: routing.Captions, Language: "zh"}}
+	before := listenTestCalls.Load()
+	a.connect(t, pkg, url, sid, strings.Join(peers, ","), flowgw.Permit{Topic: topic, Channel: "up", Audience: peers, Process: &flowgw.Transform{Input: routing.Info{Kind: routing.Voice}, Model: "live", Payment: routing.Service}})
+	for _, u := range []*linkUser{b, c} {
+		u.connect(t, pkg, url, sid, a.id.ID(), flowgw.Permit{Topic: topic, Channel: "down"})
+		w := awaitWorkspace(t, u.h, func(w Workspace) bool { return len(w.Streams) == 1 })
+		mustPlugin(t, u.h.setOverlay(w.Streams[0].ID))
+	}
+	mustPlugin(t, client.setCollaborationMic(true))
+	mustPlugin(t, a.h.pause(true))
+	r := bindPlugin(t, a.h, "vox.link", a.h.snapshot().Streams[0].ID)
+	if r.Port.Kind != "voice" || !strings.Contains(r.Target, "服务方额度") {
+		t.Fatal("缺少原声或费用提示")
+	}
+	mic.put([]byte{1, 2})
+	if listenTestCalls.Load() != before {
+		t.Fatal("未经准许就启动了模型")
+	}
+	mustPlugin(t, a.h.pause(false))
+	mic.put([]byte{3, 4})
+	for _, u := range []*linkUser{b, c} {
+		w := awaitWorkspace(t, u.h, func(w Workspace) bool { return hasCaption(w, "下一句") })
+		if len(w.Overlay.Lines) != 2 || w.Overlay.Lines[0].Text != "定稿" {
+			t.Fatal("冻结的字幕被重复交付")
+		}
+	}
+	reader := installExample(t, b.h, "notebook")
+	enabledPlugin(t, b.h, reader, true)
+	stream := b.h.snapshot().Overlay.Stream
+	bindPlugin(t, b.h, reader, stream)
+	mustPlugin(t, b.h.setOverlay(0))
+	awaitWorkspace(t, b.h, func(w Workspace) bool { p := getPlugin(w, reader).Page; return p != nil && len(p.Rows) == 2 })
+	enabledPlugin(t, b.h, reader, false)
+	mustPlugin(t, b.h.setOverlay(stream))
+	if !hasCaption(b.h.snapshot(), "下一句") || listenTestCalls.Load() != before+1 {
+		t.Fatal("切换显示时没有复用已有翻译")
+	}
+	enabledPlugin(t, b.h, "vox.link", false)
+	if len(service.tenant.Sessions()) != 1 {
+		t.Fatal("单人退出中断了共享翻译")
+	}
+	enabledPlugin(t, c.h, "vox.link", false)
+	awaitWorkspace(t, a.h, func(w Workspace) bool {
+		return len(service.tenant.Sessions()) == 0 && len(getPlugin(w, "vox.link").Requests) == 0
+	})
+	if !a.h.snapshot().MicrophoneOn() {
+		t.Fatal("远端退出改变了本机麦克风")
+	}
+	mustPlugin(t, client.setCollaborationMic(false))
 }
