@@ -68,6 +68,7 @@ type Core struct {
 	chMu   sync.Mutex // 串行化渠道的读-改-写和重建
 	built  atomic.Pointer[built]
 
+	plugins    *pluginHost
 	dict       dictation
 	hk         hotkeys
 	windowOpen atomic.Bool
@@ -144,6 +145,7 @@ func New(o Options) (*Core, error) {
 	if c.notify == nil {
 		c.notify = c.notifier.send
 	}
+	c.plugins = newPluginHost(ctx, o.ConfigDir, c.emit)
 	c.dict.jobs = make(chan *job, maxQueued)
 	c.chMu.Lock()
 	c.rebuild(false)
@@ -177,6 +179,7 @@ func (c *Core) Start() {
 		return
 	}
 	go c.worker()
+	c.plugins.start()
 	c.startHotkeys()
 }
 
@@ -186,6 +189,7 @@ func (c *Core) Close() {
 		return
 	}
 	c.CancelDictation()
+	c.plugins.close()
 	c.cancel()
 	if c.started2.Load() {
 		c.dict.mu.Lock()
@@ -379,6 +383,10 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.State(), nil
 	}
 	switch method {
+	case "pluginPackages":
+		return localPackages(), nil
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginAction", "bindOutput", "pauseSending", "setOverlay":
+		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil
 	case "setAutostart":

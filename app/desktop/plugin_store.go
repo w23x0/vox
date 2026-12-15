@@ -1,0 +1,286 @@
+package desktop
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/w23x0/Vox/app/plugin"
+)
+
+// 安装只复制清单与入口文件。安装、启用、准许某一场的外发是三个独立操作。
+type pluginConfig struct {
+	Enabled bool              `json:"enabled"`
+	Values  map[string]string `json:"values"`
+}
+type pluginFile struct {
+	Paused  bool                    `json:"paused"`
+	Plugins map[string]pluginConfig `json:"plugins"`
+}
+
+func readPlugin(dir string) (plugin.Manifest, error) {
+	var m plugin.Manifest
+	name := filepath.Join(dir, "plugin.json")
+	fi, err := os.Lstat(name)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 64<<10 {
+		return m, errors.New("请选择包含 plugin.json 的插件目录")
+	}
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return m, err
+	}
+	if err = plugin.Decode(data, &m); err != nil {
+		return m, err
+	}
+	if err = m.Validate(); err != nil {
+		return m, err
+	}
+	fi, err = os.Lstat(filepath.Join(dir, m.Entry))
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.Size() > 256<<20 {
+		return m, errors.New("插件入口必须是目录内的普通文件，最大 256 MiB")
+	}
+	return m, nil
+}
+
+func (h *pluginHost) dir(id string) string { return filepath.Join(h.root, "plugins", id) }
+func (h *pluginHost) config() string       { return filepath.Join(h.root, "app-plugins.json") }
+func (h *pluginHost) load() {
+	b, err := os.ReadFile(h.config())
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var f pluginFile
+	if err != nil || len(b) > 4<<20 || plugin.Decode(b, &f) != nil || f.Plugins == nil {
+		h.problem = "插件配置无法读取，已停止加载并保留原文件"
+		h.paused = true
+		return
+	}
+	h.paused = f.Paused
+	for id, c := range f.Plugins {
+		if !plugin.ID(id) {
+			h.problem = "插件配置标识无效，已停止加载并保留原文件"
+			h.plugins = map[string]*installed{}
+			h.paused = true
+			return
+		}
+		p := &installed{config: c}
+		h.plugins[id] = p
+		m, e := readPlugin(h.dir(id))
+		if e != nil || m.ID != id || !settingsOK(m, c.Values) {
+			p.manifest = plugin.Manifest{ID: id, Name: id}
+			p.problem = "安装文件不完整或设置无效，请移除后重新安装"
+			p.config.Enabled = false
+			continue
+		}
+		p.manifest = m
+	}
+}
+
+func settingsOK(m plugin.Manifest, v map[string]string) bool {
+	if len(v) != len(m.Settings) {
+		return false
+	}
+	for _, s := range m.Settings {
+		if value, ok := v[s.ID]; !ok || !plugin.Label(value, 4096) {
+			return false
+		}
+	}
+	return true
+}
+func (h *pluginHost) save() error {
+	if h.problem != "" {
+		return errors.New(h.problem)
+	}
+	f := pluginFile{h.paused, make(map[string]pluginConfig)}
+	for k, p := range h.plugins {
+		f.Plugins[k] = p.config
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	if len(b) > 4<<20 {
+		return errors.New("插件配置过大")
+	}
+	return writeFileAtomic(h.config(), append(b, '\n'))
+}
+
+func (h *pluginHost) install(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", errors.New("请使用插件目录的完整路径")
+	}
+	if filepath.Base(dir) == "plugin.json" {
+		dir = filepath.Dir(dir)
+	}
+	m, err := readPlugin(dir)
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(h.dir(""), 0700); err != nil {
+		return "", err
+	}
+	temp, err := os.MkdirTemp(h.dir(""), ".install-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(temp)
+	in, err := os.Open(filepath.Join(dir, m.Entry))
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(filepath.Join(temp, m.Entry), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(out, io.LimitReader(in, 256<<20+1))
+	if e := out.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return "", err
+	}
+	if n == 0 || n > 256<<20 {
+		return "", errors.New("入口文件大小不符合要求")
+	}
+	b, _ := json.Marshal(m)
+	if err = os.WriteFile(filepath.Join(temp, "plugin.json"), b, 0600); err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.problem != "" {
+		return "", errors.New("当前无法安装插件")
+	}
+	if _, ok := h.plugins[m.ID]; ok {
+		return "", fmt.Errorf("已经安装了 %s", m.ID)
+	}
+	dst := h.dir(m.ID)
+	if _, e := os.Lstat(dst); !errors.Is(e, os.ErrNotExist) {
+		return "", errors.New("目标目录已存在，未覆盖")
+	}
+	if err = os.Rename(temp, dst); err != nil {
+		return "", err
+	}
+	p := &installed{manifest: m, config: pluginConfig{Values: map[string]string{}}}
+	for _, s := range m.Settings {
+		p.config.Values[s.ID] = s.Default
+	}
+	h.plugins[m.ID] = p
+	if err = h.save(); err != nil {
+		delete(h.plugins, m.ID)
+		os.RemoveAll(dst)
+		return "", err
+	}
+	h.signal()
+	return m.ID, nil
+}
+
+// 外发授权、会话、实时字幕和页面正文均不写入配置。
+func (h *pluginHost) configure(id string, enabled *bool, settings map[string]string, remove bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.plugins[id]
+	if h.closed || p == nil {
+		return errors.New("插件不存在")
+	}
+	if remove {
+		delete(h.plugins, id)
+		if err := h.save(); err != nil {
+			h.plugins[id] = p
+			return err
+		}
+		h.stopLocked(p)
+		h.signal()
+		return os.RemoveAll(h.dir(id))
+	}
+	old := p.config
+	if settings != nil {
+		if !settingsOK(p.manifest, settings) {
+			return errors.New("插件设置与声明不符")
+		}
+		p.config.Values = maps.Clone(settings)
+	}
+	if enabled != nil {
+		p.config.Enabled = *enabled
+	}
+	if p.config.Enabled && p.manifest.Entry == "" {
+		p.config = old
+		return errors.New("请重新安装这个插件")
+	}
+	if err := h.save(); err != nil {
+		p.config = old
+		if enabled != nil && !*enabled {
+			h.stopLocked(p)
+			h.signal()
+		}
+		return err
+	}
+	if !p.config.Enabled || !maps.Equal(p.config.Values, old.Values) {
+		h.stopLocked(p)
+	}
+	h.signal()
+	if p.config.Enabled && p.run == nil {
+		return h.startLocked(p)
+	}
+	return nil
+}
+
+func (h *pluginHost) pause(v bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return errors.New("Vox 正在退出")
+	}
+	if h.paused == v {
+		return nil
+	}
+	h.paused = v
+	err := h.save()
+	if err != nil && !v {
+		h.paused = true
+		return err
+	}
+	// 暂停即使写盘失败也在本次运行中生效。失效代号让暂停前排队的数据在恢复后也不能出站。
+	h.epoch++
+	for _, p := range h.plugins {
+		if r := p.run; r != nil {
+			h.queue(r, delivery{msg: plugin.Message{Op: "pause", Paused: v}})
+		}
+	}
+	h.signal()
+	return err
+}
+
+func sortedKeys[K ~string | ~uint64, V any](m map[K]V) []K { return slices.Sorted(maps.Keys(m)) }
+
+type PluginPackage struct {
+	Path     string          `json:"path"`
+	Manifest plugin.Manifest `json:"manifest"`
+}
+
+// 发行包旁的备选插件。只读清单，是否安装、是否运行分别由用户决定。
+func localPackages() []PluginPackage {
+	out := []PluginPackage{}
+	exe, err := os.Executable()
+	if err != nil {
+		return out
+	}
+	dir := filepath.Join(filepath.Dir(exe), "plugins")
+	dirs, _ := os.ReadDir(dir)
+	for _, d := range dirs {
+		if !d.IsDir() || !plugin.ID(d.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, d.Name())
+		if m, err := readPlugin(path); err == nil {
+			out = append(out, PluginPackage{path, m})
+		}
+	}
+	return out
+}

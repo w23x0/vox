@@ -1,0 +1,165 @@
+// voxlink 是在桌面运行的独立进程。服务接入和凭证由它管理，Vox 只交付用户选中的信息。
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/gateway/flowgw"
+	"github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/routing"
+	"github.com/w23x0/Vox/stream"
+)
+
+func main() { _ = run(os.Stdin, os.Stdout) }
+
+type emit func(plugin.Message)
+
+func run(input io.Reader, output io.Writer) error {
+	in := make(chan plugin.Message)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer close(in)
+		sc := bufio.NewScanner(input)
+		sc.Buffer(nil, plugin.MaxLine)
+		for sc.Scan() {
+			var m plugin.Message
+			if plugin.Decode(sc.Bytes(), &m) != nil {
+				return
+			}
+			select {
+			case in <- m:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	first, ok := <-in
+	if !ok || first.Op != "start" {
+		return errors.New("缺少启动信息")
+	}
+	enc := json.NewEncoder(output)
+	send := func(m plugin.Message) { _ = enc.Encode(m) }
+	send(plugin.Message{Op: "ready"})
+	idFile := first.Settings["identity"]
+	if idFile == "" {
+		idFile, _ = stream.DefaultIdentityPath()
+	}
+	id, err := stream.LoadOrCreateIdentity(idFile)
+	if err != nil {
+		send(plugin.Message{Op: "status", Status: "无法读取设备身份，请检查文件和权限"})
+		for range in {
+		}
+		return nil
+	}
+	state := "尚未连接。请先配置节点地址、会话凭证和收发凭证目录。"
+	var serial uint64
+	for {
+		send(plugin.Message{Op: "page", Page: &plugin.Page{Title: "协作连接", Detail: state, Rows: []plugin.Row{{Label: "本机 ID", Text: id.ID()}}, Actions: []plugin.Action{{ID: "connect", Label: "连接服务"}}}})
+		m, ok := <-in
+		if !ok {
+			return nil
+		}
+		if m.Op != "action" || m.ID != "connect" {
+			continue
+		}
+		conf, e := load(first.Settings, id)
+		if e != nil {
+			state = e.Error()
+			continue
+		}
+		send(plugin.Message{Op: "page", Page: &plugin.Page{Title: "正在连接", Detail: conf.address, Actions: []plugin.Action{{ID: "disconnect", Label: "断开"}}}})
+		state = conf.serve(ctx, in, send, &serial)
+	}
+}
+
+type grant struct {
+	port string
+	data node.DialOptions
+	p    flowgw.Permit
+}
+
+func (g *grant) sender() bool { return g.p.Topic.Source.Origin == g.data.Identity.ID() }
+
+type config struct {
+	address, server string
+	session         node.DialOptions
+	grants          []*grant
+	rate            int
+}
+
+func token(path string, id *stream.Identity) (node.DialOptions, *stream.Token, error) {
+	bad := errors.New("请提供本机可读、权限为 600 的凭证文件")
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || fi.Size() > 64<<10 {
+		return node.DialOptions{}, nil, bad
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return node.DialOptions{}, nil, bad
+	}
+	o := node.DialOptions{Identity: id, Token: strings.TrimSpace(string(raw))}
+	t, err := stream.ParseToken(o.Token)
+	if err != nil {
+		return node.DialOptions{}, nil, errors.New("凭证格式无效")
+	}
+	return o, t, nil
+}
+func load(v map[string]string, id *stream.Identity) (config, error) {
+	var c config
+	c.address = v["url"]
+	u, e := url.Parse(c.address)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "wss" && !(u.Scheme == "ws" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())) {
+		return c, errors.New("请填写 wss:// 节点地址。仅本机可用 ws://，地址中不能包含凭证")
+	}
+	c.rate, e = strconv.Atoi(v["rate"])
+	if e != nil || c.rate < 8000 || c.rate > 192000 {
+		return c, errors.New("采样率应在 8000 到 192000 Hz 之间")
+	}
+	var t *stream.Token
+	c.session, t, e = token(v["session"], id)
+	if e != nil {
+		return c, e
+	}
+	c.server = stream.EncodeID(t.Addr().Owner)
+	entries, e := os.ReadDir(v["flows"])
+	if e != nil {
+		return c, errors.New("无法读取收发凭证目录")
+	}
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".flow" {
+			continue
+		}
+		o, proof, err := token(filepath.Join(v["flows"], entry.Name()), id)
+		if err != nil {
+			return c, err
+		}
+		p, err := flowgw.Authorized(o)
+		if err != nil || !proof.Addr().Equal(t.Addr()) {
+			return c, errors.New("收发凭证已失效，或不属于本机与当前服务器")
+		}
+		if p.Process != nil && p.Process.Payment != routing.Service {
+			return c, errors.New("此插件未接入用户临时额度，请使用已配置临时授权的命令行客户端")
+		}
+		if len(c.grants) >= 128 {
+			return c, errors.New("单次连接最多载入 128 份凭证")
+		}
+		c.grants = append(c.grants, &grant{port: fmt.Sprintf("flow-%d", len(c.grants)+1), data: o, p: p})
+	}
+	if len(c.grants) == 0 {
+		return c, errors.New("目录中没有 .flow 凭证")
+	}
+	return c, nil
+}

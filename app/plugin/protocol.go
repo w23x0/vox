@@ -1,0 +1,216 @@
+// Package plugin 定义 Vox 与独立进程间的 JSON 行。插件只看得到自己声明的
+// 输入、输出和获准的内容，协议里没有查找或调用其他插件的操作。
+package plugin
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/routing"
+)
+
+const (
+	Version = 1
+	MaxLine = 2 << 20
+	Local   = "local"
+	Private = "private"
+	Public  = "public"
+)
+
+type Manifest struct {
+	Version     int       `json:"version"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Entry       string    `json:"entry"`
+	Inputs      []Port    `json:"inputs,omitempty"`
+	Outputs     []Port    `json:"outputs,omitempty"`
+	Settings    []Setting `json:"settings,omitempty"`
+	Page        bool      `json:"page,omitempty"`
+}
+
+// Port 中输入的 Received 表示内容来自外部。输出的 Scope 决定是否受统一暂停控制。
+// Kind 限定信息类型，空 Language 允许插件在打开流或提出订阅时指定语言。
+type Port struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Language string `json:"language,omitempty"`
+	Received bool   `json:"received,omitempty"`
+	Scope    string `json:"scope,omitempty"`
+}
+type Setting struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Hint    string `json:"hint,omitempty"`
+	Default string `json:"default,omitempty"`
+}
+
+// Message 的方向由 Op 约定。Open/Data/Close 由进程提交，Stream 是进程内
+// 单调递增的流编号。Vox 向进程交付时另编流号，永不传来源插件的标识。
+type Message struct {
+	Port     string            `json:"port,omitempty"` // 可用同一声明开多路，ID 标识实例
+	Op       string            `json:"op"`
+	ID       string            `json:"id,omitempty"`
+	Stream   uint64            `json:"stream,omitempty"`
+	Language string            `json:"language,omitempty"`
+	Session  string            `json:"session,omitempty"`
+	Source   string            `json:"source,omitempty"`
+	Speaker  string            `json:"speaker,omitempty"`
+	Track    string            `json:"track,omitempty"`
+	Rate     int               `json:"rate,omitempty"`
+	Target   string            `json:"target,omitempty"`
+	Value    json.RawMessage   `json:"value,omitempty"`
+	Settings map[string]string `json:"settings,omitempty"`
+	Paused   bool              `json:"paused,omitempty"`
+	Page     *Page             `json:"page,omitempty"`
+	Status   string            `json:"status,omitempty"`
+}
+
+// Page 由 Vox 绘制，按钮和表单事件只回到原进程。页面没有桌面 IPC 或脚本权限。
+type Page struct {
+	Title   string   `json:"title"`
+	Detail  string   `json:"detail,omitempty"`
+	Rows    []Row    `json:"rows,omitempty"`
+	Actions []Action `json:"actions,omitempty"`
+}
+type Row struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+}
+type Action struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Input string `json:"input,omitempty"`
+}
+
+var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
+var langPattern = regexp.MustCompile(`^[a-z]{2,8}(-[a-z0-9]{1,8})*$`)
+
+func ID(s string) bool       { return idPattern.MatchString(s) }
+func Language(s string) bool { return s == "" || len(s) <= 35 && langPattern.MatchString(s) }
+func Label(s string, max int) bool {
+	return len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control)
+	}) < 0
+}
+
+func Decode(b []byte, v any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if !utf8.Valid(b) || d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("JSON 格式或字段不符合插件协议")
+	}
+	return nil
+}
+
+func Kind(s string) routing.Content {
+	switch s {
+	case "text":
+		return routing.Text
+	case "captions":
+		return routing.Captions
+	case "image":
+		return routing.Image
+	case "voice":
+		return routing.Voice
+	}
+	return 0
+}
+
+func (m Manifest) Validate() error {
+	if m.Version != Version || !ID(m.ID) || !ID(m.Entry) || m.Entry == "plugin.json" || strings.TrimSpace(m.Name) == "" || !Label(m.Name, 120) || !Label(m.Description, 800) {
+		return errors.New("请检查插件版本、标识、名称和入口文件名")
+	}
+	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 {
+		return errors.New("插件声明过多")
+	}
+	for i, ports := range [][]Port{m.Inputs, m.Outputs} {
+		seen := map[string]bool{}
+		for _, p := range ports {
+			if !ID(p.ID) || seen[p.ID] || !Label(p.Name, 160) || strings.TrimSpace(p.Name) == "" || Kind(p.Kind) == 0 || !Language(p.Language) {
+				return fmt.Errorf("输入或输出声明无效，检查名称、类型和语种")
+			}
+			if i == 0 && p.Scope != "" || i == 1 && (p.Received || p.Scope != Local && p.Scope != Private && p.Scope != Public) {
+				return errors.New("输入只标来源，输出必须标明 local、private 或 public")
+			}
+			seen[p.ID] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, s := range m.Settings {
+		if !ID(s.ID) || seen[s.ID] || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) || !Label(s.Default, 4096) {
+			return errors.New("插件设置声明无效")
+		}
+		seen[s.ID] = true
+	}
+	return nil
+}
+func (p Page) Valid() bool {
+	if !Label(p.Title, 160) || p.Title == "" || len(p.Detail) > 8192 || len(p.Rows) > 80 || len(p.Actions) > 16 {
+		return false
+	}
+	for _, r := range p.Rows {
+		if !Label(r.Label, 240) || len(r.Text) > 8192 {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, a := range p.Actions {
+		if !ID(a.ID) || seen[a.ID] || !Label(a.Label, 120) || a.Label == "" || !Label(a.Input, 160) {
+			return false
+		}
+		seen[a.ID] = true
+	}
+	return true
+}
+
+// Frame 校验进程传入的值，并转换成底座和协作服务使用的帧。
+func Frame(kind string, value json.RawMessage) (contract.Frame, error) {
+	var f contract.Frame
+	switch kind {
+	case "text":
+		var text string
+		if Decode(value, &text) == nil && text != "" && len(text) <= 65536 {
+			return contract.Text(text), nil
+		}
+	case "captions":
+		var c contract.Caption
+		if Decode(value, &c) == nil && Label(c.ID, 256) && strings.TrimSpace(c.ID) != "" && len(c.Text) <= 16384 && Label(c.Speaker, 160) && Label(c.Ref, 256) && (c.Role == contract.CaptionTarget || c.Role == contract.CaptionSource) {
+			data, _ := json.Marshal(c)
+			return contract.Frame{Kind: contract.KindText, Codec: contract.CodecCaption, Data: data}, nil
+		}
+	case "voice", "image":
+		if Decode(value, &f.Data) == nil && len(f.Data) > 0 && len(f.Data) <= 1<<20 {
+			if kind == "image" {
+				f.Kind, f.Codec = contract.KindImage, contract.CodecPNG
+				return f, nil
+			}
+			if len(f.Data)%2 == 0 {
+				f.Kind, f.Codec = contract.KindAudio, contract.CodecPCM16
+				return f, nil
+			}
+		}
+	}
+	return contract.Frame{}, errors.New("插件数据与声明的信息类型不符")
+}
+
+func Value(f contract.Frame) (json.RawMessage, error) {
+	switch f.Codec {
+	case contract.CodecText:
+		return json.Marshal(string(f.Data))
+	case contract.CodecCaption:
+		return json.RawMessage(f.Data), nil
+	case contract.CodecPCM16, contract.CodecPNG:
+		return json.Marshal(f.Data)
+	}
+	return nil, errors.New("插件不支持这种编码")
+}
