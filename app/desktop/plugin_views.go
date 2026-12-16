@@ -149,7 +149,11 @@ func (h *pluginHost) viewSource(ref ViewRef, stream uint64, on bool) error {
 		if len(v.sources) >= 32 {
 			return errors.New("单个视图最多同时接入 32 路内容")
 		}
-		v.sources[stream] = ViewSample{}
+		result, err := h.resolve(s, s.info())
+		if err != nil {
+			return err
+		}
+		v.sources[result.stream.ID] = ViewSample{}
 	} else {
 		delete(v.sources, stream)
 	}

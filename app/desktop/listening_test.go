@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
@@ -173,5 +174,122 @@ func TestCollaborationMicHasItsOwnLifetime(t *testing.T) {
 	mustPlugin(t, c.setCollaborationMic(true))
 	if h.snapshot().Streams[0].ID == id {
 		t.Fatal("重新采集沿用了上一次的授权")
+	}
+}
+
+func TestListeningIndependentRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := newCore(t)
+		defer c.Close()
+		device := &testSource{}
+		c.recorder = device
+		mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+		before := listenTestCalls.Load()
+		params := json.RawMessage(`{"program":"game","profile":"live","language":"zh","playback":true}`)
+		type reply struct {
+			v   any
+			err error
+		}
+		replies := make(chan reply, 2)
+		for range 2 {
+			go func() {
+				v, err := c.Call("listen", params)
+				replies <- reply{v, err}
+			}()
+		}
+		a, b := <-replies, <-replies
+		mustPlugin(t, a.err)
+		mustPlugin(t, b.err)
+		one, two := a.v.(Listening), b.v.(Listening)
+		synctest.Wait()
+		if one.ID == 0 || one.ID == two.ID || one.Output == 0 || one.Output != two.Output ||
+			listenTestCalls.Load() != before+1 || device.written.Load() != 2 || len(c.tenant.Sessions()) != 1 {
+			t.Fatal("并发需求重复采集、播放或调用模型")
+		}
+		w := c.plugins.snapshot()
+		if len(w.Streams) != 1 || w.Streams[0].ID != one.Output || w.MicrophoneOn() {
+			t.Fatal("程序原声不应对外开放")
+		}
+		if _, err := c.Call("stopListening", nil); err == nil {
+			t.Fatal("多项请求时不能猜测要停止的请求")
+		}
+		ref := func(id uint64) json.RawMessage {
+			raw, _ := json.Marshal(map[string]uint64{"id": id})
+			return raw
+		}
+		end, err := c.Call("stopListening", ref(one.ID))
+		mustPlugin(t, err)
+		state, err := c.Call("listening", ref(two.ID))
+		mustPlugin(t, err)
+		if end.(Listening).Active || !state.(Listening).Active || state.(Listening).Output != two.Output ||
+			len(c.tenant.Sessions()) != 1 || device.closed.Load() != 0 {
+			t.Fatal("停止一个使用者中断了另一个")
+		}
+		other, err := c.Call("listen", json.RawMessage(`{"program":"game","profile":"live","language":"en"}`))
+		mustPlugin(t, err)
+		if other.(Listening).Output == two.Output || len(c.tenant.Sessions()) != 2 {
+			t.Fatal("不同结果不能沿用同一处理")
+		}
+		_, err = c.Call("stopListening", ref(two.ID))
+		mustPlugin(t, err)
+		if device.closed.Load() != 1 || len(c.tenant.Sessions()) != 1 {
+			t.Fatal("只应释放不再需要的播放器和会话")
+		}
+		_, err = c.Call("stopListening", nil)
+		mustPlugin(t, err)
+		if len(c.plugins.snapshot().Streams) != 0 || len(c.tenant.Sessions()) != 0 || device.closed.Load() != 2 {
+			t.Fatal("最后一份请求未释放共享采集和会话")
+		}
+	})
+}
+
+func TestListeningMicSourceEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := newCore(t)
+		defer c.Close()
+		mic := &collaborationRecorder{}
+		c.recorder = mic
+		mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+		mustPlugin(t, c.setCollaborationMic(true))
+		mustPlugin(t, c.setCollaborationMic(true))
+		input := c.plugins.snapshot().Streams[0]
+		o := ListenOptions{Profile: "live", Stream: input.ID, Language: "zh"}
+		mustPlugin(t, c.startListening(o))
+		mustPlugin(t, c.startListening(o))
+		mic.put([]byte{1, 2})
+		synctest.Wait()
+		if len(c.tenant.Sessions()) != 1 || len(c.plugins.snapshot().Streams) != 2 {
+			t.Fatal("麦克风输入没有共享处理")
+		}
+		mustPlugin(t, c.setCollaborationMic(false))
+		synctest.Wait()
+		if c.listening().Active || len(c.tenant.Sessions()) != 0 || len(c.plugins.snapshot().Streams) != 0 || mic.put != nil {
+			t.Fatal("关闭麦克风后仍在处理")
+		}
+		mustPlugin(t, c.setCollaborationMic(true))
+		if err := c.startListening(o); err == nil || len(c.tenant.Sessions()) != 0 {
+			t.Fatal("新一轮采集复用了旧流授权")
+		}
+	})
+}
+
+func TestListeningRejectsChangedConfiguration(t *testing.T) {
+	c, _ := newCore(t)
+	defer c.Close()
+	device := &testSource{}
+	c.recorder = device
+	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+	tr, rate, err := c.translation(ListenOptions{Profile: "live", Language: "zh", Playback: true})
+	mustPlugin(t, err)
+	before := listenTestCalls.Load()
+	// 模拟选定模型后重建渠道，即便 profile 名称与声明未变也要重新获得授权。
+	replacement := *c.built.Load()
+	c.built.Store(&replacement)
+	if _, err := c.processAudio("game", 0, rate, tr); err == nil {
+		t.Fatal("改配置后仍使用旧的模型授权")
+	}
+	if listenTestCalls.Load() != before || len(c.tenant.Sessions()) != 0 || device.closed.Load() != 2 ||
+		len(c.plugins.snapshot().Streams) != 0 {
+		t.Fatal("启动失败仍调用了模型或未释放设备")
 	}
 }

@@ -1,0 +1,127 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+
+	"github.com/w23x0/Vox/app/pipeline"
+	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/routing"
+)
+
+type TranslationModel struct {
+	Profile     string                 `json:"profile"`
+	Label       string                 `json:"label"`
+	Rate        int                    `json:"rate"`
+	Playback    bool                   `json:"playback"`
+	Ability     contract.LiveTranslate `json:"ability"`
+	Unavailable string                 `json:"unavailable,omitempty"`
+}
+
+func translationModel(profile, label, why string, spec *contract.Spec) (TranslationModel, bool) {
+	if spec == nil || spec.LiveTranslate == nil || !slices.Contains(spec.Modes, contract.Duplex) || !pipeline.MonoPCM16(spec.AudioIn) || !spec.LiveTranslate.CanSource("") {
+		return TranslationModel{}, false
+	}
+	return TranslationModel{Profile: profile, Label: label, Rate: spec.AudioIn.Rate, Playback: pipeline.MonoPCM16(spec.AudioOut), Ability: *spec.LiveTranslate, Unavailable: why}, true
+}
+
+// 只声明本次指定的直连模型和个人额度，不展开候选路线。译音需要额外的明确选择。
+func (c *Core) translation(o ListenOptions) (localTransform, int, error) {
+	config := c.current()
+	pi, ok := c.tenant.Profile(o.Profile)
+	if !ok || pi.Route != nil {
+		return localTransform{}, 0, errors.New("请先配置可用的本机实时翻译模型和密钥")
+	}
+	m, ok := translationModel(o.Profile, "", "", pi.Spec)
+	if !ok || !m.Ability.CanTarget(o.Language, !o.Playback) {
+		return localTransform{}, 0, errors.New("模型不支持所选语种或输出方式")
+	}
+	sys, hasAudio := c.recorder.(listenAudio)
+	if o.Playback && (!hasAudio || !m.Playback) {
+		return localTransform{}, 0, errors.New("无法播放这个模型的译音")
+	}
+	transform := localTransform{
+		model: routing.Model{At: localNode, Name: o.Profile, Payment: routing.Own, Authorized: true, Available: true,
+			Input: routing.Info{Kind: routing.Voice}, Output: routing.Info{Kind: routing.Captions, Language: o.Language}},
+		name: "译文", config: config, variant: "captions",
+	}
+	if o.Playback {
+		transform.variant = "captions+playback"
+	}
+	transform.open = func(ctx context.Context, input <-chan contract.Frame, emit func(contract.Frame) error) (localRun, error) {
+		ctx, stop := context.WithCancelCause(ctx)
+		var player listenPlayer
+		if o.Playback {
+			var err error
+			player, err = sys.ListenPlayer(pi.Spec.AudioOut.Rate)
+			if err != nil {
+				stop(err)
+				return nil, errors.New("无法打开系统默认播放设备")
+			}
+			watchDevice(player, "播放设备已断开", stop)
+		}
+		cleanup := func() {
+			stop(context.Canceled)
+			if player != nil {
+				player.Close()
+			}
+		}
+		raw := pipeline.TranslationParams("", o.Language, o.Playback, &m.Ability)
+		// 与文件、设备输入共用同一套背压和收尾处理。宿主只开放本次获准的输出。
+		captions := pipeline.To(routing.Captions, pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error { return emit(f) }))
+		captions.Role = contract.CaptionTarget
+		plan := pipeline.Plan{Input: pipeline.Frames(m.Rate, input), Outputs: []pipeline.Output{captions}}
+		if player != nil {
+			plan.Outputs = append(plan.Outputs, pipeline.To(routing.Voice, pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error { player.Write(f.Data); return nil })))
+		}
+		plan.Process.Open = func(ctx context.Context, _ routing.Content, reliable bool) (*engine.Session, error) {
+			return c.openLocalSession(ctx, config, pi, engine.OpenOptions{Profile: o.Profile, Mode: contract.Duplex, Params: raw, ReliableAudio: reliable})
+		}
+		pipe, err := pipeline.StartPlan(ctx, plan)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		return func() error {
+			defer cleanup()
+			err := pipe.Wait()
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			if err != nil {
+				return errors.New("实时翻译中断，请检查渠道、额度和网络")
+			}
+			return nil
+		}, nil
+	}
+	return transform, m.Rate, nil
+}
+
+// 授权绑定配置快照。渠道重建时，同名 profile 也可能已更换模型或额度。
+// 只在登记会话时和重建互斥，核对直连模型与能力后才能 Start。
+func (c *Core) openLocalSession(ctx context.Context, config *built, profile engine.ProfileInfo, options engine.OpenOptions) (*engine.Session, error) {
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	changed := errors.New("模型配置已改变，请重新选择")
+	c.chMu.Lock()
+	if c.built.Load() != config || profile.Route != nil || profile.Name != options.Profile || profile.Spec == nil {
+		c.chMu.Unlock()
+		return nil, changed
+	}
+	s, err := c.tenant.Open(ctx, options)
+	c.chMu.Unlock()
+	if err != nil {
+		return nil, errors.New("无法建立本机模型会话，请检查模型设置")
+	}
+	spec, ok := s.Spec()
+	if !ok || s.Info().Via != "" || s.Info().Driver != profile.Driver || !reflect.DeepEqual(spec, *profile.Spec) || ctx.Err() != nil {
+		s.Cancel()
+		<-s.Done()
+		return nil, changed
+	}
+	return s, nil
+}

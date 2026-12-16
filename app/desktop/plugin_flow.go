@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,14 +13,18 @@ import (
 
 type liveStream struct {
 	StreamInfo
-	owner   *process
-	input   string
-	serial  uint64
-	source  routing.Source
-	lines   []captionLine
-	finals  map[captionKey]bool
-	recent  []captionKey
-	readers map[*streamTap]bool
+	owner      *process
+	input      string
+	serial     uint64
+	source     routing.Source
+	lines      []captionLine
+	finals     map[captionKey]bool
+	recent     []captionKey
+	closed     bool
+	done       chan struct{}
+	cause      error
+	exposures  int // 请求将处理结果提供给本机的使用者数量
+	processing map[processKey]*localProcess
 }
 type captionKey struct{ role, id string }
 type captionLine struct {
@@ -29,11 +32,6 @@ type captionLine struct {
 	ViewSample
 }
 
-// 供桌面音频处理读取。取消订阅、换流和关闭有同一把锁保护。
-type streamTap struct {
-	data chan contract.Frame
-	stop context.CancelCauseFunc
-}
 type subscription struct {
 	port             plugin.Port
 	language, target string
@@ -42,17 +40,18 @@ type subscription struct {
 
 // 只有本机宿主能看到来源插件和最后一次准许的去向。
 type StreamInfo struct {
-	Provider string `json:"provider,omitempty"`
-	ID       uint64 `json:"id"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	Language string `json:"language,omitempty"`
-	Received bool   `json:"received,omitempty"`
-	Session  string `json:"session,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Track    string `json:"track,omitempty"`
-	Speaker  string `json:"speaker,omitempty"`
-	Rate     int    `json:"rate,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	ID         uint64 `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Language   string `json:"language,omitempty"`
+	Received   bool   `json:"received,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Track      string `json:"track,omitempty"`
+	Speaker    string `json:"speaker,omitempty"`
+	Rate       int    `json:"rate,omitempty"`
+	Microphone bool   `json:"microphone,omitempty"`
 }
 type RequestInfo struct {
 	Port     plugin.Port `json:"port"`
@@ -179,30 +178,59 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 }
 
 func (h *pluginHost) openStream(info StreamInfo, source routing.Source) *liveStream {
+	s := h.newStream(info, source)
+	h.expose(s)
+	return s
+}
+
+// 程序抓音和中间结果也有独立来源编号，只有显式开放的流可以被选作去向的输入。
+func (h *pluginHost) newStream(info StreamInfo, source routing.Source) *liveStream {
 	info.ID = h.number()
 	info.Track, info.Speaker = source.Track, source.Speaker
 	if source.Session == "" {
 		source.Session = fmt.Sprint("vox-", info.ID)
 	}
 	if source.Origin == "" {
-		source.Origin = "desktop"
+		source.Origin = localNode
 	}
 	if source.Track == "" {
 		source.Track = strconv.FormatUint(info.ID, 10)
 	}
-	s := &liveStream{StreamInfo: info, source: source, readers: map[*streamTap]bool{}, finals: map[captionKey]bool{}}
-	h.streams[s.ID] = s
-	h.signal()
-	return s
+	return &liveStream{StreamInfo: info, source: source, done: make(chan struct{}),
+		processing: map[processKey]*localProcess{}, finals: map[captionKey]bool{}}
+}
+func (h *pluginHost) expose(s *liveStream) {
+	if !s.closed && h.streams[s.ID] == nil {
+		h.streams[s.ID] = s
+		h.signal()
+	}
 }
 func (h *pluginHost) closeStream(s *liveStream) {
+	h.endStream(s, errors.New("输入已经停止"))
+}
+
+func (h *pluginHost) endStream(s *liveStream, cause error) {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.cause = cause
+	close(s.done)
+	for _, p := range s.processing {
+		h.endProcess(p, cause)
+	}
+	if s.owner != nil {
+		delete(s.owner.inputs, s.input)
+	}
+	h.conceal(s)
+}
+
+// 同一份结果也可能仍被后续步骤使用。撤回直接访问时一起撤销旧绑定。
+func (h *pluginHost) conceal(s *liveStream) {
 	if h.streams[s.ID] != s {
 		return
 	}
 	delete(h.streams, s.ID)
-	if s.owner != nil {
-		delete(s.owner.inputs, s.input)
-	}
 	for _, p := range h.plugins {
 		if r := p.run; r != nil {
 			for _, v := range r.views {
@@ -217,11 +245,6 @@ func (h *pluginHost) closeStream(s *liveStream) {
 				}
 			}
 		}
-	}
-	for reader := range s.readers {
-		reader.stop(errors.New("插件声音已结束"))
-		close(reader.data)
-		delete(s.readers, reader)
 	}
 	h.signal()
 }
@@ -259,19 +282,17 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64) error {
 	if s == nil {
 		return errors.New("这一路内容已结束")
 	}
-	input := routing.Info{Kind: plugin.Kind(s.Kind), Language: s.Language}
 	want := routing.Info{Kind: plugin.Kind(sub.port.Kind), Language: sub.language}
 	if want.Language == "" {
-		want.Language = input.Language
+		want.Language = s.Language
 	}
-	// 此处只接已存在的结果。请求另一种结果需单独开启处理，不因多一处显示而重调模型。
-	in := routing.Input{ID: strconv.FormatUint(s.ID, 10), At: "desktop", Source: s.source, Info: input}
-	net := routing.Network{Inputs: []routing.Input{in}, Channels: []routing.Hop{{ID: port, From: "desktop", To: "destination", Supports: want.Kind, Only: want, Allowed: want.Kind}}}
-	if _, err := net.Plan(routing.Demand{Source: s.source, Receiver: "destination", Want: want}, nil); err != nil {
+	// 端口只获准接收这一条已有的流，不附带模型授权。
+	result, err := h.resolve(s, want)
+	if err != nil {
 		return errors.New("内容类型或语种与接收方的需求不符")
 	}
 	h.unbind(r, sub)
-	sub.stream = stream
+	sub.stream = result.stream.ID
 	sub.revision = h.number()
 	// 只有本机显示需要衔接正在看的字幕。新接入的外发目标绝不回放。
 	if sub.port.Scope == plugin.Local {
@@ -318,7 +339,7 @@ func (s *liveStream) update(c contract.Caption, sample ViewSample) bool {
 }
 
 func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
-	if h.streams[s.ID] != s {
+	if s.closed || h.closed {
 		return
 	}
 	var sample ViewSample
@@ -332,14 +353,15 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 			return
 		}
 	}
-	for tap := range s.readers {
+	for _, p := range s.processing {
 		select {
-		case tap.data <- f:
+		case p.frames <- f:
 		default:
-			tap.stop(errors.New("插件声音处理跟不上，翻译已停止"))
-			delete(s.readers, tap)
-			close(tap.data)
+			h.endProcess(p, errors.New("本机处理跟不上输入，已停止"))
 		}
+	}
+	if h.streams[s.ID] != s {
+		return
 	}
 	// 同一帧只编码一次，只有用户选择的视图或进程能收到。
 	data := func() bool {

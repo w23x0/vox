@@ -56,7 +56,7 @@ type Core struct {
 	chMu   sync.Mutex // 串行化渠道的读-改-写和重建
 	built  atomic.Pointer[built]
 
-	mic        collaborationMic
+	sources    audioSources
 	listen     listener
 	plugins    *pluginHost
 	dict       dictation
