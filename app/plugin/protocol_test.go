@@ -1,10 +1,26 @@
 package plugin
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 
 	"github.com/w23x0/Vox/routing"
 )
+
+func TestLocalOnlyMessage(t *testing.T) {
+	var m Message
+	if err := Decode([]byte(`{"op":"subscribe","localOnly":true}`), &m); err != nil || !m.LocalOnly {
+		t.Fatal(m, err)
+	}
+	for _, local := range []bool{true, false} {
+		m.LocalOnly = local
+		b, err := json.Marshal(m)
+		if err != nil || bytes.Contains(b, []byte(`"localOnly"`)) != local {
+			t.Fatal(string(b), err)
+		}
+	}
+}
 
 func TestPortFormats(t *testing.T) {
 	for _, k := range []routing.Content{routing.Text, routing.Captions, routing.Image, routing.Voice} {

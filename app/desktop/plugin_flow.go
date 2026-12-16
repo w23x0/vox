@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
@@ -41,7 +42,8 @@ type subscription struct {
 	language, target string
 	revision, stream uint64
 	rate             int
-	required         *liveStream // 进程只可引用自己 open 的输入
+	required         *liveStream     // 进程只可引用自己 open 的输入
+	localSource      *routing.Source // 仅本机协商要求的完整来源，进程无权接收结果
 	result           *localResult
 	problem          string
 	negotiation      string
@@ -65,17 +67,23 @@ type StreamInfo struct {
 	Microphone bool   `json:"microphone,omitempty"`
 }
 type RequestInfo struct {
-	Port     plugin.Port `json:"port"`
-	Language string      `json:"language,omitempty"`
-	Target   string      `json:"target"`
-	Revision uint64      `json:"revision"`
-	Stream   uint64      `json:"stream"`
-	Input    uint64      `json:"input,omitempty"`
-	Rate     int         `json:"rate,omitempty"`
-	Pending  bool        `json:"pending,omitempty"`
-	Reason   string      `json:"reason,omitempty"`
-	Path     *OutputPath `json:"path,omitempty"`
-	Problem  string      `json:"problem,omitempty"`
+	Port      plugin.Port `json:"port"`
+	Language  string      `json:"language,omitempty"`
+	Target    string      `json:"target"`
+	Revision  uint64      `json:"revision"`
+	Stream    uint64      `json:"stream"`
+	Input     uint64      `json:"input,omitempty"`
+	Rate      int         `json:"rate,omitempty"`
+	LocalOnly bool        `json:"localOnly,omitempty"`
+	Session   string      `json:"session,omitempty"`
+	Source    string      `json:"source,omitempty"`
+	Track     string      `json:"track,omitempty"`
+	Speaker   string      `json:"speaker,omitempty"`
+	Utterance string      `json:"utterance,omitempty"`
+	Pending   bool        `json:"pending,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+	Path      *OutputPath `json:"path,omitempty"`
+	Problem   string      `json:"problem,omitempty"`
 }
 
 func (h *pluginHost) number() uint64 { h.next++; return h.next }
@@ -115,10 +123,19 @@ func portLanguage(p plugin.Port, v string) (string, error) {
 	return v, nil
 }
 
+func messageSource(m plugin.Message) (routing.Source, bool) {
+	s := routing.Source{Session: m.Session, Origin: m.Source, Track: m.Track, Speaker: m.Speaker, Utterance: m.Utterance}
+	return s, plugin.Label(s.Session, 160) && plugin.Label(s.Origin, 160) && plugin.Label(s.Track, 160) &&
+		plugin.Label(s.Speaker, 160) && plugin.Label(s.Utterance, 160)
+}
+
 func (h *pluginHost) receive(r *process, m plugin.Message) error {
 	manifest := r.p.manifest
 	if m.Elapsed != nil && (m.Op != "open" || !m.Elapsed.Valid()) {
 		return errors.New("只能在打开来源时提供有效的输入耗时")
+	}
+	if m.LocalOnly && m.Op != "subscribe" {
+		return errors.New("只能在订阅时指定结果仅留在本机")
 	}
 	if m.Op == "ready" && !r.ready {
 		r.ready = true
@@ -168,10 +185,17 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if err != nil {
 				return err
 			}
-			if m.Negotiation != "" && !plugin.ID(m.Negotiation) {
+			if (m.LocalOnly || m.Negotiation != "") && !plugin.ID(m.Negotiation) {
 				return errors.New("无效的协商标识")
 			}
 			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation}
+			if m.LocalOnly {
+				src, valid := messageSource(m)
+				if !valid || strings.TrimSpace(src.Session) == "" || strings.TrimSpace(src.Origin) == "" || strings.TrimSpace(src.Track) == "" {
+					return errors.New("仅本机订阅需要有效的会话、来源和轨道")
+				}
+				sub.localSource = &src
+			}
 			if m.Stream != 0 {
 				for _, src := range r.inputs {
 					if src.serial == m.Stream {
@@ -187,7 +211,8 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		}
 	case "open":
 		p, ok := portByID(manifest.Inputs, m)
-		if !ok || len(r.inputs) >= 128 && r.inputs[m.ID] == nil || m.Stream <= r.lastStream || !plugin.Label(m.Session, 160) || !plugin.Label(m.Source, 160) || !plugin.Label(m.Track, 160) || !plugin.Label(m.Speaker, 160) || !plugin.Label(m.Utterance, 160) {
+		src, valid := messageSource(m)
+		if !ok || len(r.inputs) >= 128 && r.inputs[m.ID] == nil || m.Stream <= r.lastStream || !valid {
 			return errors.New("插件输入未声明或流编号已用过")
 		}
 		rate, err := portRate(p, m.Rate, true)
@@ -203,7 +228,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		}
 		r.lastStream = m.Stream
 		meta := StreamInfo{Provider: manifest.ID, Name: manifest.Name + " · " + p.Name, Kind: p.Kind, Language: lang, Received: p.Received, Session: m.Session, Source: m.Source, Rate: rate}
-		s := h.openStream(meta, routing.Source{Session: m.Session, Origin: m.Source, Track: m.Track, Speaker: m.Speaker, Utterance: m.Utterance})
+		s := h.openStream(meta, src)
 		if m.Elapsed != nil {
 			s.prior = &timing.Sample{At: time.Now(), Elapsed: *m.Elapsed}
 		}
@@ -310,8 +335,13 @@ func (h *pluginHost) conceal(s *liveStream) {
 	h.signal()
 }
 
+// 实时帧和缓存字幕入队、写入插件前都要核对。仅本机协商不授予正文读取权。
+func (h *pluginHost) canDeliver(sub *subscription, epoch uint64) bool {
+	return sub.localSource == nil && (sub.port.Scope == plugin.Local || !h.paused && h.epoch == epoch)
+}
+
 func (h *pluginHost) deliver(r *process, sub *subscription, s *liveStream, b json.RawMessage) {
-	if h.paused && sub.port.Scope != plugin.Local {
+	if !h.canDeliver(sub, h.epoch) {
 		return
 	}
 	h.queue(r, delivery{msg: plugin.Message{Op: "deliver", ID: sub.port.ID, Stream: s.ID, Language: s.Language, Rate: s.Rate, Value: b}, sub: sub, stream: s.ID, epoch: h.epoch, revision: sub.revision})
@@ -393,7 +423,7 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 				}
 			}
 			for _, sub := range r.requests {
-				if sub.stream == s.ID && data() {
+				if sub.stream == s.ID && sub.localSource == nil && data() {
 					h.deliver(r, sub, s, sample.Value)
 				}
 			}
