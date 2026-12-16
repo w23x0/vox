@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
@@ -108,6 +110,8 @@ type Session struct {
 	unlink     func() bool
 	mu         sync.Mutex
 	requests   map[string]*localRequest
+	roundTrip  time.Duration
+	estimate   atomic.Bool
 }
 
 // Join 只建立协商连接，不发送内容、不授予任何模型调用权限。
@@ -126,11 +130,27 @@ func Join(ctx context.Context, c stream.Conn, o node.DialOptions) (*Session, err
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{identity: o.Identity, server: stream.EncodeID(g.Addr.Owner), membership: m, conn: call.Talk(), requests: make(map[string]*localRequest)}
+	s := &Session{identity: o.Identity, server: stream.EncodeID(g.Addr.Owner), membership: m, conn: call.Talk(), requests: make(map[string]*localRequest), roundTrip: call.HandshakeRTT()}
 	s.unlink = context.AfterFunc(ctx, func() { s.conn.Close() })
 	return s, nil
 }
 func (s *Session) Close() error { s.unlink(); return s.conn.Close() }
+
+// EstimateTransport 仅在数据和协商经同一网络到达同一服务时启用。
+// 此后以握手往返的一半补足本端缺失的单程耗时，直连和第三方通道不受影响。
+func (s *Session) EstimateTransport() { s.estimate.Store(true) }
+
+func (s *Session) resources(r Resources) Resources {
+	r = copyResources(r)
+	if s.estimate.Load() && s.roundTrip > 0 {
+		for i, ch := range r.Channels {
+			if ch.Peer == s.server && ch.Delay == (routing.Delay{}) {
+				r.Channels[i].Delay = routing.Delay{Duration: s.roundTrip / 2, Basis: routing.Estimated}
+			}
+		}
+	}
+	return r
+}
 
 func copyResources(r Resources) Resources {
 	return Resources{Inputs: slices.Clone(r.Inputs), Models: slices.Clone(r.Models), Channels: slices.Clone(r.Channels)}
@@ -145,7 +165,7 @@ func (s *Session) Request(ctx context.Context, r Request) (string, error) {
 		return "", stream.ErrForbidden
 	}
 	id := rand.Text()
-	r.Receive = copyResources(r.Receive)
+	r.Receive = s.resources(r.Receive)
 	r.Observed = maps.Clone(r.Observed)
 	s.mu.Lock()
 	s.requests[id] = &localRequest{d: d, need: &r}
@@ -170,7 +190,7 @@ func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 	}
 	d := r.d
 	s.mu.Unlock()
-	pub := copyResources(offer.Send)
+	pub := s.resources(offer.Send)
 	clean := Supply{Send: pub, Tokens: make(map[string]string)}
 	permits := make(map[string]Permit)
 	for _, ch := range pub.Channels {

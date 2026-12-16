@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"time"
 
 	"github.com/w23x0/Vox/stream"
 )
@@ -20,8 +21,13 @@ type DialOptions struct {
 type ClientCall struct {
 	Welcome Welcome
 
-	conn stream.Conn
+	conn      stream.Conn
+	roundTrip time.Duration
 }
+
+// HandshakeRTT 从送出 hello 量到收到 welcome，含对方验签和接入处理。
+// 同一网络上的单程传输可用它的一半估算。不要把等待挑战或建连时间算进去。
+func (c *ClientCall) HandshakeRTT() time.Duration { return c.roundTrip }
 
 // Open 在 conn 上握手，发起 req。对方拒绝时返回的错误能 errors.Is 到 stream / contract / 本包的错误值，
 // 或 errors.As 到 *contract.UpstreamError。失败时 conn 已关闭。
@@ -72,10 +78,12 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 		Proof:  stream.HolderProof(o.Identity, addr, transcript(roleCaller, challenge, nonce, binding)),
 		Params: req.Params, Nonce: nonce, Target: req.Target,
 	}
+	start := time.Now()
 	if err := sendJSON(hctx, conn, msgHello, h); err != nil {
 		return nil, err
 	}
 	msg, err = conn.Recv(hctx)
+	rtt := time.Since(start)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +103,7 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 	if !stream.VerifyHolderProof(addr.Owner, addr, transcript(roleNode, challenge, nonce, binding), w.Proof) {
 		return nil, fmt.Errorf("%w：对方不是凭证里的节点（或连接被人夹在中间）", stream.ErrHolder)
 	}
-	return &ClientCall{Welcome: w, conn: conn}, nil
+	return &ClientCall{Welcome: w, conn: conn, roundTrip: rtt}, nil
 }
 
 func remoteErr(body []byte) error {
