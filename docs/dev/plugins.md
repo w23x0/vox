@@ -108,6 +108,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 | `data` | 按 `id`、`stream` 提交 `value`。同一输入重新打开后，旧编号的数据会丢弃 |
 | `close` | 结束该 `id` 和 `stream`，同时撤回依赖它的去向与本机处理 |
 | `subscribe` | 声明输出 `id`、可选 `language` 和实际可知的接收者 `target`。可用 `stream` 限定本进程已打开的输入。声音输出可用 `rate` 指定采样率。再次声明撤销旧授权 |
+| `activate` | 仅用于[需要协商的订阅](#需要协商的订阅)。回传本次的 `id`、`revision` 和获选的 `choice` |
 | `unsubscribe` | 撤回该输出 `id` 的请求 |
 | `status` | 用 `status` 提供简短运行状态 |
 | `view` | 用 `id` 指定本插件声明的视图，`value` 是自定义的完整 JSON 状态 |
@@ -136,11 +137,29 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 {"op":"deliver","id":"view","stream":12,"language":"en","value":{"role":"target","id":"7","text":"Good morning","final":true}}
 ```
 
+### 需要协商的订阅
+
+普通订阅在宿主授权后直接交付。需要和其他节点共同选路的插件在 `subscribe` 中加 `negotiation`，填写本次协商的独立标识。下面以向一台设备发英文字幕为例。
+
+```json
+{"op":"subscribe","id":"out-1","port":"captions","language":"en","target":"设备 A","negotiation":"session-7"}
+```
+
+1. 先由宿主用 `bindOutput` 选择来源及允许的能力。这时 `workspace` 中该订阅的 `pending` 为真，`input` 已选定，`stream` 仍为 0。这份需求暂不启动模型，也不接收正文。
+2. 插件收到 `candidates`，用 [plugin.Candidates](../../app/plugin/protocol.go) 解析 `value`。其中 `input` 是匿名别名，`info` 和 `elapsed` 分别是输入格式和已有耗时。每个 `options` 项提供一条已批准的完整本机转换的 `id` 和分段 `elapsed`。有选项时只能交付转换结果。没有选项时按原样交付。
+3. 向会话提交本次输入、转换和通道，按原会话的 [协商流程](collaboration.md#多人信息流) 确认路径。收到 `Ready` 后才能发 `activate`。回传 `candidates` 中的订阅 `id` 和 `revision`，`choice` 填获选转换的别名。原样交付时填输入别名。举例假设本次版本是 42，获选别名是 `c861fe57`。
+
+```json
+{"op":"activate","id":"out-1","revision":42,"choice":"c861fe57"}
+```
+
+宿主只接受一次确认，授权失效后不再执行。输入关闭、撤销或换订阅会作废待确认的版本。收到 `end` 时即使尚无 `stream` 也要停止这次协商。别名仅用于核对本次路径，不能作为授权。新增接收者需使用新的订阅编号，同一份共享上行可沿用 `negotiation` 核对来源和处理。其他会话、连接或来源要使用新标识。
+
 ## 连接自建服务
 
 按[多人协作](collaboration.md#多人信息流)签发每台机器的 `session`、`flow` 凭证。若要用桌面字幕，签发相同的 `-kind captions -lang en`，接收端不需要模型密钥。每台机器把自己的 `.flow` 文件放进单独的目录，凭证和身份文件权限设为 600。
 
-在 `app` 目录中准备独立进程的安装目录。字幕便笺和 OSC 聊天框需要 Python 3，可直接使用各自的源码目录。
+新版 `vox.link` 使用协商订阅，需要同时更新宿主和插件。未使用 `negotiation` 的现有插件沿用原有调用方式。在 `app` 目录中准备独立进程的安装目录。字幕便笺和 OSC 聊天框需要 Python 3，可直接使用各自的源码目录。
 
 ```sh
 mkdir -p bin/plugins/link
@@ -150,9 +169,13 @@ cp plugins/link/plugin.json bin/plugins/link/
 
 1. 安装 `bin/plugins/link`，设置 `url`、`identity`、`session`、`flows` 和 `rate`。身份路径留空时沿用本机 Vox 身份。
 2. 启用 `vox.link`。向 `connection` 视图发送 `"connect"` 事件，发布方先连，接收方随后连接。若发布方上线较晚，接收方可发 `"retry"`。用 `viewData` 读取当前连接状态，断开时发 `"disconnect"`。
-3. 发布方核对订阅的类型、语种、目标和额度来源后，使用 `bindOutput` 选择本机来源。插件支持字幕中继和使用服务方额度的代译。受限的用户临时额度可通过[命令行](collaboration.md#使用用户临时授权)使用。
+3. 发布方核对订阅的类型、语种、目标和额度来源后，使用 `bindOutput` 选择本机来源和本次允许使用的能力。先完成这一步，接收方才会出现可供绑定的流。插件支持字幕中继和使用服务方额度的代译。受限的用户临时额度可通过[命令行](collaboration.md#使用用户临时授权)使用。
 4. 接收方可以通过 `viewSource` 授权读取字幕，或通过 `bindOutput` 交给本机进程。切换接收端不会重复调用模型，断开服务也不会停止独立运行的本机抓音。
 
 同一目录内只有来源、授权受众、信息、模型和费用归属一致的通道才作为同一需求的候选。文件名不决定通道。若同一需求匹配多组不同授权，插件拒绝该需求。同一范围内的通道 ID 对应多张不同凭证时，需要明确保留一张。命令行始终只使用 `-token-file` 指定的凭证。
 
-`connection` 视图的 `transfers` 中，`audience` 是获准名单，`ready` 是实际就绪的接收者。增加接收者会换用新的订阅编号，原绑定失效。重新选择来源前不补发内容。向该视图发送 `{"stop":"flow-3"}` 可以停止该路，另传 `receiver` 可以只撤回指定接收者。编号以当前视图返回的 `id` 为准。
+`connection` 视图的 `transfers` 中，`audience` 是获准名单，`ready` 是实际就绪的接收者。增加接收者时，按新名单和新的订阅编号重新授权。正在使用的本机处理会暂时保留，等待期间暂停该路发送。此时 `workspace` 可能同时列出原订阅和新请求，按新请求的目标、编号和版本操作。只有同一来源、同一处理和同一通道才能加入共享。旧端口的内容不会转给新接收者，也不会补发。最后一名原接收者在新名单获准前离开时，剩余请求可重新选择来源。向该视图发送 `{"stop":"flow-3"}` 可以停止该路，另传 `receiver` 可以只撤回指定接收者。编号以当前视图返回的 `id` 为准。
+
+`routes` 按实际就绪的接收者给出 `reason`、输入已有耗时 `input`、处理耗时 `processing`、各段传输耗时 `transport` 和合计 `total`。每项时间里的 `Duration` 单位是纳秒。`Basis` 为 `measured` 表示实测，`estimated` 表示估算，空值表示未知。协作麦克风从采集起点计时，来历不明的已有内容不按零耗时处理。
+
+等待选择和确认超过 30 秒会结束本次需求。双方已确认时，静默与暂停不会因首帧迟到而结束协商。上行在有实际内容可发时才接入。需求超时或授权失效后，接收方可向原连接发送 `"retry"` 重新申请。整个连接断开后需先 `"connect"`。发布方重新选择，旧的订阅编号、输入授权和队列不会转移到新请求。

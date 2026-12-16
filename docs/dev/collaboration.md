@@ -37,7 +37,13 @@ Go 接入用 [flowgw](../../gateway/flowgw)。`Join` 建立控制连接。接收
 
 使用服务端数据通道时，`Session.Endpoints` 接受本次明确选定的凭证。每个插件实例、服务和会话分别调用。接收方调用 `Endpoint.Request` 登记候选下行并提交一项需求。发布方用 `Endpoints.Match` 匹配 `Requested`，调用 `Endpoint.Offer` 提交相同范围内的上行。不同受众、模型或付款方同时匹配时，返回 `ErrAmbiguousPermit`。同一范围的通道 ID 也不能重复指向不同凭证。
 
-双方核对提案后调用 `Exchange.Accept`，收到 `Ready` 再用 `Exchange.Ready` 取得选中的发布凭证或接收连接。用完关闭交付的连接和 `Exchange`。正常结束时读完数据连接直到 EOF，即使控制连接先收到 `Ended` 也要读完。直接使用双方自己的传输时，双方处理完最后一帧后调用 `Session.Finish`。经 `flow` 传送的订阅由数据连接收尾。
+若来源还要在本机加工，发布方用 `Endpoint.OfferLocal(ctx, event, inputs, models)` 同时提交授权的输入和本机模型。输入使用需求中的 `Source`，输入和模型的 `At` 填来源节点。模型使用本机的 `routing.Own` 额度和本次协商内的别名。凭证限定上行允许传出的信息。例如允许本机原声转字幕、只向服务传字幕时，上行仍然只能发送字幕。不要在声明里写配置名称、密钥或本地路径。
+
+`Proposed` 事件的 `Path` 记录选中的输入和有序步骤，`SelectionReason` 和 `Timing` 是本端复算的理由与合计。`Exchange.Channel` 在发布方核对本机处理后的首段上行，在接收方核对末段下行。双方核对提案后调用 `Exchange.Accept`，收到 `Ready` 再用 `Exchange.Ready` 取得选中的发布凭证或接收连接。加入已有共享上行时可用 `Endpoint.OnChannel(id)` 限定已获选的同一通道，仍需为新接收者独立协商。用完关闭交付的连接和 `Exchange`。
+
+流协商等待双方确认的期限为 30 秒。双方确认后可以等首帧到来再开上行。等待中保持控制连接和已登记的下行，授权到期、撤权或断线时释放。此时尚未启动服务端模型，首帧到来时仍须通过额度和模型检查。
+
+正常结束时读完数据连接直到 EOF，即使控制连接先收到 `Ended` 也要读完。下行在提交需求时绑定具体连接。断线后同名新连接不能接替旧需求。重新选择时应释放旧的 `Exchange`，用新的 `Request` 发起协商。直接使用双方自己的传输时，双方处理完最后一帧后调用 `Session.Finish`。经 `flow` 传送的订阅由数据连接收尾。
 
 ## 定向字幕接口
 
