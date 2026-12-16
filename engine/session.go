@@ -398,9 +398,8 @@ func hasContent(f contract.Frame) bool {
 // 也可能晚于第一帧输入。仅握手后取消不采样，出结果前报错记一次失败。
 //
 // 本机直连厂商的会话（Node 为空、声明了上游模型）另外按上游模型记一份「连上厂商要多久」（见 Tenant.UpstreamLatency）：
-// 口径是 Start → 模型发出第一个 CtlReady（实时模型握手完成、会话配置被厂商确认）。只看握手不看首字，
-// 是因为节点之间比较谁去调更快时要的是「这台机器到这家厂商」的线路快慢，模型自己出字的时间两边一样；
-// 而且这样测速探测（开会话等就绪就关，见 gateway/peergw）和真实调用是同一个口径，真实调用能顺手更新。
+// 从 Start 量到第一个 CtlReady，只代表建立连接和确认会话配置的时间。
+// 首次可读内容另行计时，避免把握手当作出字延迟或重复相加。
 // 不发 CtlReady 的模型（非实时）不记；没就绪就出错（非取消）记一次失败。
 func (s *Session) record(err error) {
 	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstResult.Load())

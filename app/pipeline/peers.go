@@ -1,14 +1,14 @@
 package pipeline
 
-// 「对配对的节点说话」：speak 流水线（麦克风）的一种输出，每个配对的节点一路（连接和选走法在 gateway/peergw）。
+// 「对配对的节点说话」：speak 流水线（麦克风）的一种输出，每个配对的节点一路（连接在 gateway/peergw）。
 //
-// 规则（避免同一句话调两次模型、付两份钱）：
-//   - 流水线还开着本机要用模型结果的输出（虚拟麦克风、本机字幕）时，本机已经在调模型，配对节点这几路只能走「起点调」：
-//     把本机会话的字幕原样转过去（peergw.SpeakOptions.Relay）。字幕的语种就是这条流水线的目标语种。
-//   - 只给配对的节点用时，本机不开会话，每一路各自按延迟自动选「起点调 / 终点调」，译成对方要的语种；
-//     麦克风的声音分给每一路（采样率和对方要的不同时在这里转换）。
+// 模型都由本机自己调，麦克风的声音不发给对方，对方也不代调。避免同一句话调两次模型、付两份钱：
+//   - 流水线还开着本机要用模型结果的输出（虚拟麦克风、本机字幕）时，本机已经在调模型，配对节点这几路
+//     只把本机会话的字幕原样转过去（peergw.SpeakOptions.Relay）。字幕的语种就是这条流水线的目标语种。
+//   - 只给配对的节点用时，流水线自己不开会话，每一路各开一个本机会话，译成那个对方要的语种；
+//     麦克风的声音分给每一路（采样率和模型要的不同时在这里转换）。
 //
-// 一路断了会重连几次；对方拒绝（不在名单里、没有能用的走法、凭证不对）就不再试。
+// 一路断了会重连几次；对方拒绝（不在名单里、凭证不对、协议不合）或本机没有模型就不再试。
 
 import (
 	"context"
@@ -37,7 +37,7 @@ type TalkRequest struct {
 	ID string // 配对的节点的机器身份
 	// Relay：本机已经在调模型，只转字幕（Profile、Source 无意义）。
 	Relay bool
-	// Profile 是本机的模型（起点调时用，终点调时用它签令牌）；空 = 本机没有模型。Source 是说的语种，空 = 自动。
+	// Profile 是本机自己调的模型，不是 Relay 时必有。Source 是说的语种，空 = 自动。
 	Profile, Source string
 }
 
@@ -47,9 +47,6 @@ type PeerStatus struct {
 	Name   string `json:"name"`
 	State  string `json:"state"` // connecting / running / reconnecting / error
 	Detail string `json:"detail,omitempty"`
-	// Route / Key 是这一路选的走法（peergw.RouteSelf / RoutePeer）和终点调时用谁的密钥（KeyToken = 我的令牌，KeyOwn = 对方的额度）。
-	Route string `json:"route,omitempty"`
-	Key   string `json:"key,omitempty"`
 }
 
 var (
@@ -69,15 +66,17 @@ type peerOut struct {
 	st PeerStatus
 }
 
-// permanent 是重试也没用的错误：对方拒绝、没有走法、凭证不对。
+// permanent 是重试也没用的错误：对方拒绝、协议不合、本机没有合适的模型、凭证不对。
 func permanent(err error) bool {
-	for _, e := range []error{node.ErrDenied, peergw.ErrNoRoute, peergw.ErrProtocol, stream.ErrBadToken, stream.ErrExpired, stream.ErrRevoked, stream.ErrForbidden, stream.ErrHolder} {
+	for _, e := range []error{node.ErrDenied, node.ErrBadRequest, peergw.ErrNoModel, errAudioFormat, stream.ErrBadToken, stream.ErrExpired, stream.ErrRevoked, stream.ErrForbidden, stream.ErrHolder} {
 		if errors.Is(err, e) {
 			return true
 		}
 	}
 	return false
 }
+
+var errAudioFormat = errors.New("麦克风的声音送不进这个模型")
 
 // AddPeer 开始对配对的节点 id 说话（已经在说就什么都不做）。
 func (p *Pipeline) AddPeer(id string) error {
@@ -86,6 +85,9 @@ func (p *Pipeline) AddPeer(id string) error {
 	}
 	if p.cb.TalkTo == nil {
 		return errors.New("这里不支持对配对的节点说话")
+	}
+	if !p.Local() && p.profile == "" {
+		return peergw.ErrNoModel
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -172,7 +174,7 @@ func (p *Pipeline) runPeer(ctx context.Context, o *peerOut) {
 		}
 		failures++
 		if permanent(err) || failures > peerRetries {
-			p.setPeer(o, func(s *PeerStatus) { s.State, s.Detail, s.Route, s.Key = StateError, errText(err), "", "" })
+			p.setPeer(o, func(s *PeerStatus) { s.State, s.Detail = StateError, errText(err) })
 			p.peerGone()
 			return
 		}
@@ -196,8 +198,7 @@ func (p *Pipeline) peerOnce(ctx context.Context, o *peerOut) error {
 		defer t.Release()
 	}
 	sp := t.Speaker
-	d := sp.Decision
-	p.setPeer(o, func(s *PeerStatus) { s.State, s.Detail, s.Route, s.Key = StateRunning, "", d.Route, d.Key })
+	p.setPeer(o, func(s *PeerStatus) { s.State, s.Detail = StateRunning, "" })
 
 	var rs *resample.Resampler
 	if !req.Relay && sp.AudioIn != nil {
@@ -205,7 +206,7 @@ func (p *Pipeline) peerOnce(ctx context.Context, o *peerOut) error {
 			sp.Close()
 			for range sp.Frames() {
 			}
-			return fmt.Errorf("%w：接收语音的模型要 %s，这里只有 PCM16", peergw.ErrNoRoute, sp.AudioIn.Codec)
+			return fmt.Errorf("%w：它要 %s，这里只有 PCM16", errAudioFormat, sp.AudioIn.Codec)
 		}
 		if sp.AudioIn.Rate != 0 && sp.AudioIn.Rate != p.inRate {
 			if rs, err = resample.New(p.inRate, sp.AudioIn.Rate, 1); err != nil {
@@ -216,7 +217,7 @@ func (p *Pipeline) peerOnce(ctx context.Context, o *peerOut) error {
 			}
 		}
 	}
-	// 本机这边看得到的输出（起点调时是本机会话的全部输出）这里用不到，但要读，不然会堵住发给对方的字幕。
+	// 本机会话的输出这里用不到，但要读，不然会堵住发给对方的字幕。
 	ended := make(chan struct{})
 	go func() {
 		for range sp.Frames() {

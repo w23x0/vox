@@ -1,6 +1,6 @@
 package peergw
 
-// 这些测试只用 echo / 测试 driver 和本机回环（stream.Pipe、本机 WebSocket），证明的是协议和选法的逻辑自洽；
+// 这些测试只用 echo / 测试 driver 和本机回环（stream.Pipe、本机 WebSocket），证明的是协议和数据边界的逻辑自洽；
 // 没有跨真机、没有调真模型。
 
 import (
@@ -20,24 +20,47 @@ import (
 	"github.com/w23x0/Vox/gateway/nodegw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/queue"
-	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
-type pair struct {
-	tenA, tenB *engine.Tenant
-	idA, idB   *stream.Identity
-	token      string // A 签给 B 的 publish 凭证
-	viewer     *Viewer
-	srv        *nodegw.Server
-
+// ledger 记下一个节点上开过的会话和用量，用来确认谁调了模型、账记在谁那里。
+type ledger struct {
+	engine.NopHooks
 	mu    sync.Mutex
-	talks []*Talk
-	got   chan *Talk
+	ended []engine.SessionInfo
+	usage contract.Usage
+	live  atomic.Int32
 }
 
-func newPair(t *testing.T, profA, profB map[string]engine.Profile) *pair {
+func (l *ledger) SessionStart(engine.SessionInfo) { l.live.Add(1) }
+func (l *ledger) SessionEnd(i engine.SessionInfo, st engine.Stats, _ error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ended = append(l.ended, i)
+	l.usage = l.usage.Add(st.Usage)
+	l.live.Add(-1)
+}
+
+func (l *ledger) snapshot() ([]engine.SessionInfo, contract.Usage) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]engine.SessionInfo(nil), l.ended...), l.usage
+}
+
+type pair struct {
+	tenA, tenB *engine.Tenant
+	logA, logB ledger
+	idA, idB   *stream.Identity
+	token      string // A 签给 B 的 talk 凭证
+	srv        *nodegw.Server
+	got        chan *Talk
+}
+
+// modelConfig 是两边都配的模型。A 也有，才能证明 A 有条件代调时也不代调。
+const modelConfig = `{"upstream":"p/live","ready":true,"usage":{"input_tokens":7},"audio":{"codec":"pcm16","rate":16000,"channels":1}}`
+
+func newPair(t *testing.T) *pair {
 	t.Helper()
 	p := &pair{got: make(chan *Talk, 4)}
 	var err error
@@ -54,36 +77,72 @@ func newPair(t *testing.T, profA, profB map[string]engine.Profile) *pair {
 	}
 	p.token = tok.String()
 	for _, x := range []struct {
-		ten   **engine.Tenant
-		profs map[string]engine.Profile
-	}{{&p.tenA, profA}, {&p.tenB, profB}} {
-		e := engine.New(nil)
+		ten **engine.Tenant
+		log *ledger
+	}{{&p.tenA, &p.logA}, {&p.tenB, &p.logB}} {
+		e := engine.New(x.log)
 		t.Cleanup(func() { e.Shutdown(context.Background()) })
-		if x.profs == nil {
-			x.profs = map[string]engine.Profile{}
-		}
-		if *x.ten, err = e.AddTenant(engine.TenantConfig{ID: "t", Profiles: x.profs}); err != nil {
+		if *x.ten, err = e.AddTenant(engine.TenantConfig{ID: "t", Profiles: map[string]engine.Profile{
+			"live": {Driver: "echo", Config: json.RawMessage(modelConfig)},
+			"lang": {Driver: "peergw-params"},
+		}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	p.viewer = &Viewer{Target: "zh", OnTalk: func(tk *Talk) {
-		p.got <- tk
-	}}
-	p.srv = &nodegw.Server{Tenant: p.tenA, Identity: p.idA, Talk: p.viewer.Serve}
+	viewer := &Viewer{Target: "zh", OnTalk: func(tk *Talk) { p.got <- tk }}
+	p.srv = &nodegw.Server{Tenant: p.tenA, Identity: p.idA, Talk: viewer.Serve}
 	return p
 }
 
+// viewerCalledNoModel 确认 A 没有调过模型：只有转发字幕的会话，没有上游、没有用量。
+func (p *pair) viewerCalledNoModel(t *testing.T) {
+	t.Helper()
+	ended, usage := p.logA.snapshot()
+	for _, i := range ended {
+		if i.Driver != "peer-relay" || i.Upstream != "" {
+			t.Errorf("终点开了调模型的会话：%+v", i)
+		}
+	}
+	if usage != (contract.Usage{}) {
+		t.Errorf("终点记了用量：%+v", usage)
+	}
+	if st := p.tenA.UpstreamLatency("p/live"); st.Samples != 0 {
+		t.Errorf("终点连过上游：%+v", st)
+	}
+}
+
+func testCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // speak 用 stream.Pipe 连上 A 的节点入口（nodegw.Server.Serve → Viewer.Serve）。
-func (p *pair) speak(t *testing.T, o SpeakOptions) (*Speaker, error, <-chan error) {
+func (p *pair) speak(t *testing.T, o SpeakOptions) (*Speaker, *Talk, <-chan error) {
 	t.Helper()
 	a, b := stream.Pipe()
 	served := make(chan error, 1)
 	go func() { served <- p.srv.Serve(context.Background(), a) }()
-	o.Identity, o.Token, o.Tenant = p.idB, p.token, p.tenB
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	t.Cleanup(cancel)
-	s, err := Speak(ctx, b, o)
-	return s, err, served
+	o.Identity, o.Token = p.idB, p.token
+	if !o.Relay {
+		o.Tenant = p.tenB
+	}
+	s, err := Speak(testCtx(t), b, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, recv(t, p.got), served
+}
+
+func recv[T any](t *testing.T, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("等不到")
+		panic("unreachable")
+	}
 }
 
 // waitText 从订阅里等到一条文字 want（跳过别的帧）。
@@ -105,41 +164,37 @@ func waitText(t *testing.T, c <-chan contract.Frame, want string) {
 	}
 }
 
-func drain(t *testing.T, s *Speaker) {
+func drain(t *testing.T, c <-chan contract.Frame) {
 	t.Helper()
 	timeout := time.After(5 * time.Second)
 	for {
 		select {
-		case _, ok := <-s.Frames():
+		case _, ok := <-c:
 			if !ok {
 				return
 			}
 		case <-timeout:
-			t.Fatal("speaker frames not closed")
+			t.Fatal("frames not closed")
 		}
 	}
 }
 
-func echoProfile(cfg string) engine.Profile {
-	return engine.Profile{Driver: "echo", Config: json.RawMessage(cfg)}
+func pcm(b byte) contract.Frame {
+	return contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{b, 0}}
 }
 
-// 终点没允许替起点调：只能起点调，字幕发过去，A 的订阅方收到。
-func TestSelfWhenPeerNotAllowed(t *testing.T) {
-	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
-	s, err, served := p.speak(t, SpeakOptions{Profile: "live", Source: "en"})
-	if err != nil {
-		t.Fatal(err)
+// 起点调自己的模型：A 的订阅方收到字幕，用量只记在 B。
+func TestSpeakerCallsOwnModel(t *testing.T) {
+	p := newPair(t)
+	s, tk, served := p.speak(t, SpeakOptions{Profile: "live", Source: "en"})
+	if s.Viewer != p.idA.ID() || s.AudioIn == nil || s.AudioIn.Rate != 16000 {
+		t.Fatalf("speaker %+v", s)
 	}
-	if s.Decision.Route != RouteSelf || !strings.Contains(s.Decision.Reason, "没允许") || s.Viewer != p.idA.ID() {
-		t.Fatalf("decision %+v viewer %s", s.Decision, s.Viewer)
-	}
-	tk := <-p.got
-	if tk.Caller != p.idB.ID() || tk.Decision != s.Decision || tk.Session.Info().Profile != "peer/"+p.idB.ID() {
+	if tk.Caller != p.idB.ID() || tk.Session.Info().Profile != "peer/"+p.idB.ID() {
 		t.Fatalf("talk %+v info %+v", tk, tk.Session.Info())
 	}
 	sub := tk.Session.Subscribe(queue.Reliable, 64)
-	ctx := context.Background()
+	ctx := testCtx(t)
 	for _, w := range []string{"hello", "world"} {
 		if err := s.Send(ctx, contract.Text(w)); err != nil {
 			t.Fatal(err)
@@ -151,397 +206,384 @@ func TestSelfWhenPeerNotAllowed(t *testing.T) {
 	if err := s.End(ctx); err != nil {
 		t.Fatal(err)
 	}
-	drain(t, s)
-	if _, err := s.Result(); err != nil {
-		t.Fatalf("result %v", err)
+	drain(t, s.Frames())
+	if u, err := s.Result(); err != nil || u == nil || u.InputTokens != 7 {
+		t.Fatalf("result %+v %v", u, err)
 	}
-	if err := <-served; err != nil {
+	if err := recv(t, served); err != nil {
 		t.Fatalf("viewer: %v", err)
 	}
-	<-tk.Session.Done()
 	if err := tk.Session.Err(); err != nil {
 		t.Fatalf("viewer session: %v", err)
 	}
+	if ended, u := p.logB.snapshot(); len(ended) != 1 || ended[0].Upstream != "p/live" || u.InputTokens != 7 {
+		t.Fatalf("speaker ledger %+v %+v", ended, u)
+	}
+	p.viewerCalledNoModel(t)
 }
 
-// Relay：本机已经在调模型，只把字幕转过去。对方允许用令牌也不测延迟、不另开会话，只转文字帧。
+// Relay：本机已经在调模型，只把字幕转过去，不另开会话，只转文字帧。
 func TestRelayOnlyForwardsText(t *testing.T) {
-	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":80}`)})
-	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
-	s, err, served := p.speak(t, SpeakOptions{Relay: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Decision.Route != RouteSelf || s.Decision.Self != 0 || s.Decision.RTT != 0 {
-		t.Fatalf("decision %s", s.Decision)
-	}
-	tk := <-p.got
+	p := newPair(t)
+	s, tk, served := p.speak(t, SpeakOptions{Relay: true})
 	sub := tk.Session.Subscribe(queue.Reliable, 64)
-	ctx := context.Background()
-	if err := s.Send(ctx, contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{0, 0}}); err != nil {
+	ctx := testCtx(t)
+	if err := s.Send(ctx, pcm(1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Send(ctx, contract.Text("relayed")); err != nil {
 		t.Fatal(err)
 	}
-	waitText(t, sub.C(), "relayed")
+	if f := recv(t, sub.C()); f.Kind != contract.KindText || string(f.Data) != "relayed" {
+		t.Fatalf("first frame %+v", f)
+	}
 	if err := s.End(ctx); err != nil {
 		t.Fatal(err)
 	}
-	drain(t, s)
-	if _, err := s.Result(); err != nil {
-		t.Fatalf("result %v", err)
+	drain(t, s.Frames())
+	if u, err := s.Result(); err != nil || u != nil {
+		t.Fatalf("result %+v %v", u, err)
 	}
-	if err := <-served; err != nil {
+	if err := recv(t, served); err != nil {
 		t.Fatalf("viewer: %v", err)
 	}
-	if st := p.tenB.UpstreamLatency("p/live"); st.Samples != 0 {
-		t.Fatalf("relay should not open sessions: %+v", st)
+	if ended, _ := p.logB.snapshot(); len(ended) != 0 || p.logB.live.Load() != 0 {
+		t.Fatalf("relay should not open sessions: %+v", ended)
+	}
+	p.viewerCalledNoModel(t)
+}
+
+// 本机没有模型：在连对方之前就报错，不会去请对方代调。
+func TestSpeakerWithoutModelNeverAsksPeer(t *testing.T) {
+	p := newPair(t)
+	for _, c := range []struct {
+		o    SpeakOptions
+		want error
+	}{
+		{SpeakOptions{Tenant: p.tenB}, ErrNoModel},
+		{SpeakOptions{Tenant: p.tenB, Profile: "nope"}, engine.ErrUnknownProfile},
+	} {
+		c.o.Identity, c.o.Token = p.idB, p.token
+		a, b := stream.Pipe()
+		if _, err := Speak(testCtx(t), b, c.o); !errors.Is(err, c.want) {
+			t.Fatalf("want %v, got %v", c.want, err)
+		}
+		if m, err := a.Recv(testCtx(t)); err == nil {
+			t.Fatalf("对方收到了 %q", m)
+		}
 	}
 }
 
-// 起点到服务商慢、A 用起点的令牌更快：终点调；A 本机拿到结果，文字顺带发回起点。
-func TestPeerWithTokenWhenFaster(t *testing.T) {
-	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":80}`)})
-	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
-	s, err, served := p.speak(t, SpeakOptions{Profile: "live", Text: true})
-	if err != nil {
-		t.Fatal(err)
+// paramsModel 把调用参数原样报出来。
+type paramsDriver struct{}
+
+func init() { contract.Register("peergw-params", paramsDriver{}) }
+
+func (paramsDriver) Open(json.RawMessage) (contract.Model, error) { return paramsDriver{}, nil }
+func (paramsDriver) Run(ctx context.Context, c contract.Call) error {
+	if err := c.Out.Put(ctx, contract.Text(string(c.Params))); err != nil {
+		return err
 	}
-	d := s.Decision
-	if d.Route != RoutePeer || d.Key != KeyToken || d.Self < 80*time.Millisecond || d.Peer <= 0 || d.Peer >= d.Self || d.RTT <= 0 {
-		t.Fatalf("decision %s", d)
+	for range c.In {
 	}
-	tk := <-p.got
-	sub := tk.Session.Subscribe(queue.Reliable, 64)
-	ctx := context.Background()
-	if err := s.Send(ctx, contract.Text("hi")); err != nil {
-		t.Fatal(err)
-	}
-	waitText(t, sub.C(), "hi")
-	waitText(t, s.Frames(), "hi")
-	if err := s.End(ctx); err != nil {
-		t.Fatal(err)
-	}
-	drain(t, s)
-	if _, err := s.Result(); err != nil {
-		t.Fatalf("result %v", err)
-	}
-	if err := <-served; err != nil {
-		t.Fatalf("viewer: %v", err)
-	}
-	// 起点本机测过一次（探测），A 按同一个上游记了探测和真实调用。
-	if st := p.tenB.UpstreamLatency("p/live"); st.Samples != 1 {
-		t.Fatalf("speaker stats %+v", st)
-	}
-	if st := p.tenA.UpstreamLatency("p/live"); st.Samples != 2 {
-		t.Fatalf("viewer stats %+v", st)
-	}
-	// 再来一次：两边的数据都还新，不再探测。
-	s2, err, served2 := p.speak(t, SpeakOptions{Profile: "live"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-p.got
-	s2.End(ctx)
-	drain(t, s2)
-	<-served2
-	if st := p.tenB.UpstreamLatency("p/live"); st.Samples != 1 {
-		t.Fatalf("speaker re-probed: %+v", st)
-	}
-	if st := p.tenA.UpstreamLatency("p/live"); st.Samples != 3 {
-		t.Fatalf("viewer stats %+v", st)
-	}
+	return nil
 }
 
-// A 到服务商更慢（A 之前真实调过，数据还新）：起点调。
-func TestSelfWhenFaster(t *testing.T) {
-	p := newPair(t,
-		map[string]engine.Profile{"slow": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":120}`)},
-		map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true,"delay_ms":10}`)})
-	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
-	// A 本机真实调一次，顺手记下到 p/live 的延迟。
-	ss, err := p.tenA.Open(context.Background(), engine.OpenOptions{Profile: "slow", Mode: contract.Duplex})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sub := ss.Subscribe(queue.Reliable, 8)
-	ss.Start()
-	<-sub.C()
-	ss.Cancel()
-	<-ss.Done()
-
-	s, err, served := p.speak(t, SpeakOptions{Profile: "live"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := s.Decision
-	if d.Route != RouteSelf || d.Peer < 120*time.Millisecond || d.Self <= 0 || d.Self >= d.Peer {
-		t.Fatalf("decision %s", d)
-	}
-	<-p.got
-	s.End(context.Background())
-	drain(t, s)
-	<-served
-	if st := p.tenA.UpstreamLatency("p/live"); st.Samples != 1 {
-		t.Fatalf("viewer should not have probed: %+v", st)
-	}
-}
-
-// 起点没有模型：只有 A 允许用自己的模型（A 出钱）时才能终点调。
-func TestOwnKeyWhenSpeakerHasNoModel(t *testing.T) {
-	p := newPair(t, map[string]engine.Profile{"mine": echoProfile(`{"upstream":"p/own","ready":true}`)}, nil)
-	p.viewer.Policy = func(node.Caller) Policy { return Policy{Own: "mine"} }
-	s, err, served := p.speak(t, SpeakOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s.Decision.Route != RoutePeer || s.Decision.Key != KeyOwn {
-		t.Fatalf("decision %s", s.Decision)
-	}
-	tk := <-p.got
-	sub := tk.Session.Subscribe(queue.Reliable, 64)
-	s.Send(context.Background(), contract.Text("x"))
-	waitText(t, sub.C(), "x")
-	s.End(context.Background())
-	drain(t, s)
-	if err := <-served; err != nil {
-		t.Fatal(err)
-	}
-}
-
-// 两条都走不了：起点没有模型，A 也没允许替他调。
-func TestNoRoute(t *testing.T) {
-	p := newPair(t, nil, nil)
-	_, err, served := p.speak(t, SpeakOptions{})
-	if !errors.Is(err, ErrNoRoute) {
-		t.Fatalf("want ErrNoRoute, got %v", err)
-	}
-	if err := <-served; err == nil {
-		t.Fatal("viewer should fail too")
-	}
-}
-
-// 起点不能骗 A 走 A 没允许的路（自己构造 start）。
-func TestViewerRejectsDisallowedRoute(t *testing.T) {
-	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
-	_, err, served := p.speak(t, SpeakOptions{Profile: "live", Force: RoutePeer})
-	if !errors.Is(err, ErrNoRoute) {
-		t.Fatalf("speaker side: %v", err)
-	}
-	<-served
-
+// fakeViewer 用节点协议手工扮演终点，好看清起点在线上到底发了什么、怎么应付旧版终点。
+func (p *pair) fakeViewer(t *testing.T, offer string, o SpeakOptions) (*Speaker, error, *node.ServerConn) {
+	t.Helper()
 	a, b := stream.Pipe()
-	go p.srv.Serve(context.Background(), a)
-	ctx := context.Background()
-	call, err := node.Open(ctx, b, node.DialOptions{Identity: p.idB, Token: p.token}, node.Request{Op: node.OpTalk, Params: json.RawMessage(`{"model":true,"driver":"echo","token":true}`)})
+	ctx := testCtx(t)
+	conns := make(chan *node.ServerConn, 1)
+	go func() {
+		sc, err := node.Accept(ctx, a, node.AcceptOptions{Identity: p.idA})
+		if err == nil {
+			err = sc.Welcome(ctx, node.Welcome{Talk: json.RawMessage(offer)})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		conns <- sc
+	}()
+	o.Identity, o.Token, o.Tenant = p.idB, p.token, p.tenB
+	s, err := Speak(ctx, b, o)
+	return s, err, recv(t, conns)
+}
+
+// 线上只有 start、文字帧和 done：语音留在起点；旧版终点也认得这个 start。模型按对方要的语种译。
+func TestOnlyCaptionsLeaveSpeaker(t *testing.T) {
+	p := newPair(t)
+	ctx := testCtx(t)
+	s, err, sc := p.fakeViewer(t, `{"target_language":"zh"}`, SpeakOptions{Profile: "live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(sc.Request().Params); got != `{"model":true}` {
+		t.Fatalf("hello %s", got)
+	}
+	tc := sc.Talk()
+	m, err := tc.Recv(ctx)
+	if err != nil || string(m.JSON) != `{"t":"start","decision":{"route":"self","reason":"本机调用"}}` {
+		t.Fatalf("start %s %v", m.JSON, err)
+	}
+	go func() {
+		s.Send(ctx, pcm(1))
+		s.Send(ctx, contract.Text("words"))
+		s.End(ctx)
+	}()
+	var local int // 本机听得到自己的译音
+	for f := range s.Frames() {
+		if f.Kind == contract.KindAudio {
+			local++
+		}
+	}
+	if local != 1 {
+		t.Fatalf("本机译音 %d 帧", local)
+	}
+	if m, err = tc.Recv(ctx); err != nil || m.Frame == nil || string(m.Frame.Data) != "words" {
+		t.Fatalf("frame %+v %v", m, err)
+	}
+	if m, err = tc.Recv(ctx); err != nil || !m.Done || m.Err != nil || m.Usage == nil {
+		t.Fatalf("done %+v %v", m, err)
+	}
+
+	s, err, _ = p.fakeViewer(t, `{"target_language":"zh"}`, SpeakOptions{Profile: "lang", Source: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, s.Frames(), `{"source_language":"en","target_language":"zh"}`)
+	s.Close()
+	drain(t, s.Frames())
+}
+
+// 旧版终点想替起点调：提出代调、要令牌、要探测，一律拒绝，令牌不离开起点，本机的模型会话也停下。
+func TestSpeakerRefusesDelegation(t *testing.T) {
+	p := newPair(t)
+	ctx := testCtx(t)
+	for _, offer := range []string{`{"own":true}`, `{"target_language":"zh","token":true,"token_latency":5}`} {
+		_, err, sc := p.fakeViewer(t, offer, SpeakOptions{Profile: "live"})
+		if !errors.Is(err, ErrProtocol) {
+			t.Fatalf("offer %s: %v", offer, err)
+		}
+		if m, err := sc.Talk().Recv(ctx); err != nil || !m.Done || !errors.Is(m.Err, node.ErrBadRequest) {
+			t.Fatalf("offer %s: 对方收到 %+v %v", offer, m, err)
+		}
+	}
+	for _, relay := range []bool{false, true} {
+		s, err, sc := p.fakeViewer(t, `{}`, SpeakOptions{Profile: "live", Relay: relay})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc := sc.Talk()
+		if m, err := tc.Recv(ctx); err != nil || m.JSON == nil {
+			t.Fatalf("start %+v %v", m, err)
+		}
+		if err := tc.SendJSON(ctx, map[string]string{"t": "token_request"}); err != nil {
+			t.Fatal(err)
+		}
+		drain(t, s.Frames())
+		if _, err := s.Result(); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("relay=%v result %v", relay, err)
+		}
+		if m, err := tc.Recv(ctx); err != nil || !m.Done || !errors.Is(m.Err, node.ErrBadRequest) {
+			t.Fatalf("relay=%v 对方收到 %+v %v", relay, m, err)
+		}
+	}
+	if n := p.logB.live.Load(); n != 0 {
+		t.Fatalf("还有 %d 个模型会话没停", n)
+	}
+}
+
+// 旧版起点请终点代调、交令牌、要探测、发语音：终点一律拒绝，不碰自己的模型。
+func TestViewerRefusesDelegation(t *testing.T) {
+	const ok, startOK = `{"model":true}`, `{"t":"start","decision":{"route":"self","reason":"旧版只转字幕"}}`
+	audio := pcm(1)
+	for _, c := range []struct {
+		name, hello, msg string
+		frame            *contract.Frame
+		want             error
+	}{
+		{"没有模型", `{"model":false}`, "", nil, node.ErrDenied},
+		{"能签令牌", `{"model":true,"driver":"echo","token":true}`, "", nil, node.ErrBadRequest},
+		{"要文字回传", `{"model":true,"text":true}`, "", nil, node.ErrBadRequest},
+		{"测往返", ok, `{"t":"ping","n":1}`, nil, node.ErrDenied},
+		{"探测", ok, `{"t":"probe","key":"token","token":{"driver":"echo"}}`, nil, node.ErrDenied},
+		{"终点调用令牌", ok, `{"t":"start","decision":{"route":"peer","key":"token","reason":""}}`, nil, node.ErrDenied},
+		{"终点调用自己的额度", ok, `{"t":"start","decision":{"route":"peer","key":"own","reason":""}}`, nil, node.ErrDenied},
+		{"没带走法", ok, `{"t":"start"}`, nil, node.ErrDenied},
+		{"start 夹带", ok, `{"t":"start","decision":{"route":"self","key":"own","reason":""}}`, nil, node.ErrBadRequest},
+		{"没有 start 就发帧", ok, "", &audio, node.ErrBadRequest},
+		{"发语音", ok, startOK, &audio, node.ErrBadRequest},
+		{"开始后交令牌", ok, startOK + `{"t":"token","token":{"driver":"echo"}}`, nil, node.ErrBadRequest},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPair(t)
+			a, b := stream.Pipe()
+			served := make(chan error, 1)
+			go func() { served <- p.srv.Serve(context.Background(), a) }()
+			ctx := testCtx(t)
+			call, err := node.Open(ctx, b, node.DialOptions{Identity: p.idB, Token: p.token}, node.Request{Op: node.OpTalk, Params: json.RawMessage(c.hello)})
+			if err == nil {
+				if got := string(call.Welcome.Talk); got != `{"target_language":"zh"}` {
+					t.Fatalf("offer %s", got)
+				}
+				tc := call.Talk()
+				for dec := json.NewDecoder(strings.NewReader(c.msg)); dec.More(); {
+					var m json.RawMessage
+					if err := dec.Decode(&m); err != nil {
+						t.Fatal(err)
+					}
+					if err := tc.SendJSON(ctx, m); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if c.frame != nil {
+					if err := tc.SendFrame(ctx, *c.frame); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var m node.TalkMsg
+				if m, err = tc.Recv(ctx); err != nil || !m.Done {
+					t.Fatalf("want done, got %+v %v", m, err)
+				}
+				err = m.Err
+			}
+			if !errors.Is(err, c.want) {
+				t.Fatalf("want %v, got %v", c.want, err)
+			}
+			if recv(t, served) == nil {
+				t.Fatal("viewer should fail too")
+			}
+			p.viewerCalledNoModel(t)
+		})
+	}
+}
+
+// 旧版只转字幕的起点仍能用。
+func TestOldRelaySpeakerStillWorks(t *testing.T) {
+	p := newPair(t)
+	a, b := stream.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- p.srv.Serve(context.Background(), a) }()
+	ctx := testCtx(t)
+	call, err := node.Open(ctx, b, node.DialOptions{Identity: p.idB, Token: p.token}, node.Request{Op: node.OpTalk, Params: json.RawMessage(`{"model":true}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tc := call.Talk()
-	tc.SendJSON(ctx, msg{T: tStart, Decision: &Decision{Route: RoutePeer, Key: KeyToken}})
-	m, err := tc.Recv(ctx)
-	if err != nil || !m.Done || !errors.Is(m.Err, node.ErrDenied) {
-		t.Fatalf("want denied, got %+v %v", m, err)
-	}
-}
-
-func TestDecide(t *testing.T) {
-	ms := time.Millisecond
-	for _, c := range []struct {
-		name string
-		in   choice
-		want string // route / key，或 "err"
-	}{
-		{"peer faster", choice{selfOK: true, peerKey: KeyToken, self: 300 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
-		{"symmetric channel", choice{selfOK: true, peerKey: KeyToken, self: 250 * ms, peer: 100 * ms, rtt: 150 * ms}, "peer/token"},
-		{"tie keeps self", choice{selfOK: true, peerKey: KeyToken, self: 100 * ms, peer: 100 * ms, rtt: 1 * ms}, "self"},
-		{"unknown keeps self", choice{selfOK: true, peerKey: KeyOwn, self: 300 * ms, rtt: 1 * ms}, "self"},
-		{"no model", choice{selfWhy: "x", peerKey: KeyOwn}, "peer/own"},
-		{"peer unavailable", choice{selfOK: true, peerWhy: "x", self: 900 * ms}, "self"},
-		{"none", choice{selfWhy: "x", peerWhy: "y"}, "err"},
-		{"force peer", choice{selfOK: true, peerKey: KeyToken, self: 1 * ms, peer: 900 * ms, rtt: 1 * ms, force: RoutePeer}, "peer/token"},
-		{"force peer unavailable", choice{selfOK: true, peerWhy: "x", force: RoutePeer}, "err"},
-		{"force self no model", choice{selfWhy: "x", peerKey: KeyOwn, force: RouteSelf}, "err"},
-	} {
-		d, err := decide(c.in)
-		got := d.Route
-		if d.Key != "" {
-			got += "/" + d.Key
-		}
-		if err != nil {
-			got = "err"
-		}
-		if got != c.want {
-			t.Errorf("%s: got %s (%v), want %s", c.name, got, err, c.want)
-		}
-	}
-}
-
-// ---- 终点调时厂商断开：A 重新向起点要一张令牌再连 ----
-
-// flaky 是测试 driver：能签 / 凭令牌打开；收到文字 "boom" 时以上游错误结束，别的原样回送。
-type flakyDriver struct{}
-
-var flakyIssued atomic.Int32
-
-type flakyModel struct{}
-
-func init() { contract.Register("peergw-flaky", flakyDriver{}) }
-
-func (flakyDriver) Open(json.RawMessage) (contract.Model, error) { return flakyModel{}, nil }
-func (flakyDriver) OpenToken(raw json.RawMessage) (contract.Model, error) {
-	if string(raw) != `"flaky-token"` {
-		return nil, errors.New("bad token")
-	}
-	return flakyModel{}, nil
-}
-
-func (flakyModel) Spec() contract.Spec {
-	return contract.Spec{Modes: []contract.Mode{contract.Duplex}, Upstream: "p/flaky"}
-}
-
-func (flakyModel) IssueToken(context.Context, contract.TokenOptions) (contract.ShortToken, error) {
-	flakyIssued.Add(1)
-	return contract.ShortToken{Config: json.RawMessage(`"flaky-token"`), ExpiresAt: time.Now().Add(time.Minute)}, nil
-}
-
-func (flakyModel) Run(ctx context.Context, c contract.Call) error {
-	if err := c.Out.Put(ctx, contract.Control(contract.CtlReady, nil)); err != nil {
-		return err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case f, ok := <-c.In:
-			if !ok {
-				return nil
-			}
-			if string(f.Data) == "boom" {
-				return &contract.UpstreamError{Class: contract.UpstreamFailure, Message: "provider dropped the connection"}
-			}
-			if err := c.Out.Put(ctx, f); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func TestPeerReconnectAsksNewToken(t *testing.T) {
-	old := retryBackoff
-	retryBackoff = 10 * time.Millisecond
-	t.Cleanup(func() { retryBackoff = old })
-	p := newPair(t, nil, map[string]engine.Profile{"live": {Driver: "peergw-flaky"}})
-	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
-	s, err, served := p.speak(t, SpeakOptions{Profile: "live", Force: RoutePeer})
-	if err != nil {
+	if err := tc.SendJSON(ctx, json.RawMessage(`{"t":"start","decision":{"route":"self","reason":"本机已经在调模型，只转发字幕"}}`)); err != nil {
 		t.Fatal(err)
 	}
-	tk := <-p.got
-	sub := tk.Session.Subscribe(queue.Reliable, 256)
-	ctx := context.Background()
-	s.Send(ctx, contract.Text("one"))
-	waitText(t, sub.C(), "one")
-	before := flakyIssued.Load()
-	s.Send(ctx, contract.Text("boom"))
-	// 重连的空当里送的会丢：一直送到 A 那边收到为止。
-	stop := make(chan struct{})
-	go func() {
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				s.Send(ctx, contract.Text("two"))
-			}
-		}
-	}()
-	waitText(t, sub.C(), "two")
-	close(stop)
-	if n := flakyIssued.Load() - before; n != 1 {
-		t.Fatalf("tokens issued for the reconnect: %d, want 1", n)
+	sub := recv(t, p.got).Session.Subscribe(queue.Reliable, 8)
+	if err := tc.SendFrame(ctx, contract.Text("old")); err != nil {
+		t.Fatal(err)
 	}
-	s.End(ctx)
-	drain(t, s)
-	if err := <-served; err != nil {
-		t.Fatalf("viewer: %v", err)
+	waitText(t, sub.C(), "old")
+	if err := tc.SendDone(ctx, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-tk.Session.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("viewer session still running")
-	}
-	if err := tk.Session.Err(); err != nil {
-		t.Fatalf("viewer session survives the reconnect: %v", err)
+	if err := recv(t, served); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// 走真的 WebSocket（本机回环）：节点入口把 talk 交给 Viewer，撤销后进行中的 talk 被断开并带上原因。
+// 任何一边停下，另一边都跟着停，起点的模型会话不会留着继续计费。
+func TestEitherSideStops(t *testing.T) {
+	for _, relay := range []bool{false, true} {
+		for _, viewerStops := range []bool{false, true} {
+			p := newPair(t)
+			s, tk, served := p.speak(t, SpeakOptions{Profile: "live", Relay: relay})
+			if viewerStops {
+				tk.Session.Cancel()
+			} else {
+				s.Close()
+			}
+			drain(t, s.Frames())
+			if _, err := s.Result(); err == nil {
+				t.Fatalf("relay=%v viewer=%v: 中途停下应有原因", relay, viewerStops)
+			}
+			if recv(t, served) == nil {
+				t.Fatalf("relay=%v viewer=%v: 终点应知道是中途停的", relay, viewerStops)
+			}
+			recv(t, tk.Session.Done())
+			if a, b := p.logA.live.Load(), p.logB.live.Load(); a != 0 || b != 0 {
+				t.Fatalf("relay=%v viewer=%v: 还有会话没停 %d %d", relay, viewerStops, a, b)
+			}
+			p.viewerCalledNoModel(t)
+		}
+	}
+}
+
+// 走真的 WebSocket（本机回环）：节点入口把 talk 交给 Viewer，撤销后进行中的 talk 被断开并带上原因，
+// 起点自己的模型会话也停下。
 func TestOverWebSocketAndRevoke(t *testing.T) {
-	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
-	var revoked atomic.Bool
-	tok, _ := stream.ParseToken(p.token)
-	p.srv.Revoked = func(id stream.TokenID) bool { return revoked.Load() && id == tok.IDs()[0] }
-	hs := httptest.NewServer(nodegw.Handler(p.srv))
-	defer hs.Close()
-	ctx := context.Background()
-	conn, err := streamws.Dial(ctx, "ws"+strings.TrimPrefix(hs.URL, "http")+nodegw.Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := Speak(ctx, conn, SpeakOptions{Identity: p.idB, Token: p.token, Tenant: p.tenB, Profile: "live"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tk := <-p.got
-	sub := tk.Session.Subscribe(queue.Reliable, 64)
-	s.Send(ctx, contract.Text("a"))
-	waitText(t, sub.C(), "a")
-	revoked.Store(true)
-	if n := p.srv.Recheck(); n != 1 {
-		t.Fatalf("recheck cut %d", n)
-	}
-	drain(t, s)
-	if _, err := s.Result(); !errors.Is(err, stream.ErrRevoked) {
-		t.Fatalf("speaker result: %v", err)
-	}
-}
-
-func TestVoiceAndTextNeedNotTakeTheSameTime(t *testing.T) {
-	ms := time.Millisecond
-	c := choice{selfOK: true, peerKey: KeyOwn, self: 90 * ms, peer: 10 * ms, rtt: 30 * ms}
-	c.latency.Captions = routing.Delay{Duration: 10 * ms, Basis: routing.Measured}
-	c.latency.Voice = routing.Delay{Duration: 150 * ms, Basis: routing.Measured}
-	d, err := decide(c)
-	if err != nil || d.Route != RouteSelf || !strings.Contains(d.Reason, "估算100ms") {
-		t.Fatal(d, err)
-	}
-	c.latency.Voice.Duration = 2 * ms
-	d, err = decide(c)
-	if err != nil || d.Route != RoutePeer {
-		t.Fatal(d, err)
+	for _, relay := range []bool{false, true} {
+		p := newPair(t)
+		var revoked atomic.Bool
+		tok, _ := stream.ParseToken(p.token)
+		p.srv.Revoked = func(id stream.TokenID) bool { return revoked.Load() && id == tok.IDs()[0] }
+		hs := httptest.NewServer(nodegw.Handler(p.srv))
+		defer hs.Close()
+		ctx := testCtx(t)
+		conn, err := streamws.Dial(ctx, "ws"+strings.TrimPrefix(hs.URL, "http")+nodegw.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := Speak(ctx, conn, SpeakOptions{Identity: p.idB, Token: p.token, Tenant: p.tenB, Profile: "live", Relay: relay})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tk := recv(t, p.got)
+		sub := tk.Session.Subscribe(queue.Reliable, 64)
+		s.Send(ctx, contract.Text("a"))
+		waitText(t, sub.C(), "a")
+		revoked.Store(true)
+		if n := p.srv.Recheck(); n != 1 {
+			t.Fatalf("recheck cut %d", n)
+		}
+		drain(t, s.Frames())
+		if _, err := s.Result(); !errors.Is(err, stream.ErrRevoked) {
+			t.Fatalf("relay=%v speaker result: %v", relay, err)
+		}
+		recv(t, tk.Session.Done())
+		if err := tk.Session.Err(); !errors.Is(err, stream.ErrRevoked) {
+			t.Fatalf("relay=%v viewer session: %v", relay, err)
+		}
+		if n := p.logB.live.Load(); n != 0 {
+			t.Fatalf("relay=%v: 还有 %d 个模型会话没停", relay, n)
+		}
 	}
 }
 
-func TestEndToEndSamplesSkipProbes(t *testing.T) {
-	p := newPair(t, nil, map[string]engine.Profile{"live": echoProfile(`{"upstream":"p/live","ready":true}`)})
-	p.viewer.Policy = func(node.Caller) Policy { return Policy{Token: true} }
-	lat := Latency{Self: routing.Timing{First: routing.Delay{Duration: 5 * time.Millisecond, Basis: routing.Measured}}, Peer: routing.Timing{First: routing.Delay{Duration: 8 * time.Millisecond, Basis: routing.Measured}}}
-	s, err, served := p.speak(t, SpeakOptions{Profile: "live", Latency: lat})
+type failingLink struct {
+	stream.Conn
+	fail atomic.Bool
+}
+
+func (l *failingLink) Send(ctx context.Context, msg []byte) error {
+	if l.fail.Load() {
+		return stream.ErrTooLarge
+	}
+	return l.Conn.Send(ctx, msg)
+}
+func TestCaptionSendFailureReachesCaller(t *testing.T) {
+	p := newPair(t)
+	ctx := testCtx(t)
+	a, b := stream.Pipe()
+	go p.srv.Serve(ctx, a)
+	link := &failingLink{Conn: b}
+	sp, err := Speak(ctx, link, SpeakOptions{Identity: p.idB, Token: p.token, Tenant: p.tenB, Profile: "live"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Decision.Route != RouteSelf || !strings.Contains(s.Decision.Reason, "实测5ms") {
-		t.Fatal(s.Decision)
+	defer sp.Close()
+	recv(t, p.got)
+	link.fail.Store(true)
+	if err := sp.Send(ctx, contract.Text("late")); err != nil {
+		t.Fatal(err)
 	}
-	<-p.got
-	s.End(context.Background())
-	drain(t, s)
-	<-served
-	if p.tenA.UpstreamLatency("p/live").Samples != 0 || p.tenB.UpstreamLatency("p/live").Samples != 1 {
-		t.Fatal("unexpected probe")
+	drain(t, sp.Frames())
+	if _, err := sp.Result(); !errors.Is(err, stream.ErrTooLarge) {
+		t.Fatal(err)
 	}
 }

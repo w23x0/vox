@@ -1,8 +1,8 @@
 // Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后按操作分流：
 //
 //   - talk：两个互相允许的节点之间「起点说话、终点看字」（见 talk.go，上层在 gateway/peergw）；
-//   - session / flow：会话内按需求协商，以及收发获准的信息流（gateway/flowgw）；
-//   - caption / translate / plan：指定两端传译文、委托翻译或只协商，权限分别签发（gateway/captiongw）；
+//   - session / plan：通用会话协商，分别用成员凭证或定向字幕凭证接入（gateway/flowgw）；
+//   - flow / caption / translate：按独立数据凭证传送信息、传送译文或委托服务翻译；
 //   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
 //
 // 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket 直连，
@@ -17,8 +17,8 @@
 //	调用方 → 服务端  hello      op、凭证、机器公钥 + 对挑战的签名、params
 //	服务端 → 调用方  welcome    凭证到期时间 + 服务端的身份证明；或 error 后断开
 //
-// op 为 "talk" 时，凭证要的权限是 RightTalk（终点允许起点把话推过来），hello 的 params、
-// welcome 的 talk 由上层（gateway/peergw）定义，之后双方都能发控制消息（JSON）和帧。
+// op 为 "talk" 时，凭证要的权限是 RightTalk（终点允许起点发来文字），hello 的 params、
+// welcome 的 talk 由上层（gateway/peergw）定义，之后只允许起点发 start 和文字帧，双方均可结束。
 // op 为 "register"（被连的节点挂上常开节点等人连）或 "connect"（要连某个节点）时，
 // 凭证要的权限是 RightSignal，由常开节点的主人签。
 //

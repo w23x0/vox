@@ -28,12 +28,22 @@ import (
 // 配对的节点之间「起点说话、终点看字」（gateway/peergw），两台机器上各跑一边：
 //
 //	终点 A：      vox token issue -rights talk -holder <B 的 ID>      签一张凭证交给 B
-//	             vox -addr 0.0.0.0:8787 -node -peer-lang zh [-peer-token] [-peer-own <profile>]
-//	                                                                  字幕打在日志里
+//	             vox -addr 0.0.0.0:8787 -node -peer-lang zh          字幕打在日志里
 //	起点 B：      vox speak -url ws://A:8787/v1/node -token-file a.token -profile livetranslate -in voice.pcm
-//	                                                                  按实测延迟选起点调 / 终点调，-force 可指定
 //
-// 不给 -in 时从标准输入逐行读文字当文本帧送，配 echo 模型试协议（echo 不声明上游，测不了延迟，默认起点调）。
+// 模型由 B 自己调，只把文字发给 A，A 收不到 B 的语音和密钥。A 不代调（授权代调只属于服务器，见 vox translate）。
+// 不给 -in 时从标准输入逐行读文字当文本帧送，配 echo 模型试协议。
+
+// removedFlag 让节点之间代调用过的旧参数报出原因，不当成没见过的参数，也不悄悄忽略。
+func removedFlag(fs *flag.FlagSet, name string, isBool bool) {
+	add := fs.Func
+	if isBool {
+		add = fs.BoolFunc
+	}
+	add(name, "已移除，给了就报错：节点之间不代调模型", func(string) error {
+		return errors.New("这个参数已移除：节点之间不代调模型，说话的一方用自己的模型；授权代调只属于服务器，见 vox translate")
+	})
+}
 
 func cmdSpeak(args []string) error {
 	fs := flag.NewFlagSet("vox speak", flag.ContinueOnError)
@@ -44,10 +54,10 @@ func cmdSpeak(args []string) error {
 	tokFile := fs.String("token-file", "", "对方签给本机的 talk 凭证文件（对方 vox token issue -rights talk 打印的）")
 	cfgPath := fs.String("config", "", "租户配置 JSON（同 vox -config）；不给用内置的 local")
 	tenant := fs.String("tenant", "local", "用哪个租户的模型")
-	profile := fs.String("profile", "", "本机的模型；空 = 本机没有模型（只能对方用他自己的额度替你调）")
+	profile := fs.String("profile", "", "本机自己调的模型（必填）")
 	source := fs.String("source", "", "你说的语种；空 = 自动识别")
-	text := fs.Bool("text", false, "终点调时要一份文字回来")
-	force := fs.String("force", "", "指定走法 self / peer（试两条路用）；空 = 按实测延迟选")
+	removedFlag(fs, "text", true)
+	removedFlag(fs, "force", false)
 	in := fs.String("in", "", "要送的音频：原始 PCM16（格式按日志里的 audio_in），- 为标准输入；不给 = 从标准输入逐行读文字")
 	var ice []string
 	fs.Func("ice-server", "点对点用的 STUN 服务器 URL（可重复）", func(v string) error {
@@ -59,6 +69,9 @@ func cmdSpeak(args []string) error {
 	}
 	if (*url == "") == (*rdv == "") {
 		return errors.New("-url 和 -rendezvous 必须且只能给一个")
+	}
+	if *profile == "" {
+		return errors.New("-profile 必填：节点之间不代调，用本机自己的模型")
 	}
 	tb, err := os.ReadFile(*tokFile)
 	if err != nil {
@@ -110,12 +123,12 @@ func cmdSpeak(args []string) error {
 		return err
 	}
 	s, err := peergw.Speak(ctx, conn, peergw.SpeakOptions{
-		Identity: id, Token: token, Tenant: ten, Profile: *profile, Source: *source, Text: *text, Force: *force,
+		Identity: id, Token: token, Tenant: ten, Profile: *profile, Source: *source,
 	})
 	if err != nil {
 		return err
 	}
-	log.Info("peer talk", "viewer", s.Viewer, "decision", s.Decision.String(), "audio_in", audioJSON(s.AudioIn))
+	log.Info("peer talk", "viewer", s.Viewer, "audio_in", audioJSON(s.AudioIn))
 
 	go func() {
 		var err error
