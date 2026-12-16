@@ -20,11 +20,37 @@ Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程�
 | `configurePlugin` | `id` 和 `settings`，按清单提供完整的字符串设置 |
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
-| `bindOutput` | `id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`。`stream` 填获准的本次流编号，填 0 撤销 |
+| `bindOutput` | `id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`。`stream` 填获准的本次输入流编号，填 0 撤销。允许加工时另传 `profiles` 或 `processors` |
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
 | `viewData` | 传入本次的 `id`、`instance`、`view`，读取该视图的快照 |
 | `viewSource` | 在这三个字段外传 `stream` 和 `enabled`，授权或撤销本机读取 |
 | `viewEvent` | 在这三个字段外传 `value`，只把事件交给视图所属的进程 |
+
+### 按订阅授权处理
+
+插件用现有的 `subscribe` 提出需求。输出端口决定结果类型和去向范围。插件可以把需求限定在自己本次打开的一路输入上。下面的进程先声明一路声音，再请求英文字幕。清单需要预先声明输入端口 `sound` 和字幕输出端口 `reader`。
+
+```json
+{"op":"open","id":"sound","stream":71,"rate":16000}
+{"op":"subscribe","id":"reader","stream":71,"language":"en","target":"本机阅读"}
+```
+
+此处的 71 只在该进程内有效。插件也可以省略订阅中的 `stream`，由宿主根据用户的操作选择输入。它无法点名另一个插件、选择模型或替用户授权。
+
+Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有指定输入时，从 `streams` 选择用户批准的那一路。假设宿主给上述输入分配的编号是 12，当前订阅版本是 18，下面是宿主传给 `Core.Call("bindOutput", …)` 的参数。
+
+```json
+{"id":"example.reader","port":"reader","revision":18,"stream":12,"profiles":["live"]}
+```
+
+- 省略 `profiles` 和 `processors` 时只准交付已有结果。没有匹配的内容就拒绝绑定。
+- `profiles` 只授权其中列出的本机直连实时翻译模型，使用个人额度。输入采样率和目标语种必须受支持。只交付目标字幕，模型参数和凭证不交给插件。
+- `processors` 指定 Go 宿主在 [`desktop.Options.Processors`](../../app/desktop/plugin_demand.go) 注册的处理能力。每项声明输入、输出、涉及声音时的采样率和 `Run`。宿主根据声明组合步骤。回调应响应上下文取消，交付后不再修改帧内容。注册能力本身不会启动处理。
+- 订阅返回的 `input` 是宿主输入编号，`stream` 是实际交付的结果编号，`reason` 说明选路依据。只向获准的去向交付结果，中间步骤不随之公开。处理意外结束时检查 `problem`。插件收到的 `deliver` 不带模型、配置或来源插件身份。
+
+同一输入正在处理的结果只有本次授权仍然覆盖对应步骤时才能复用。首次输入到首个有效输出、同一句译文定稿的分段耗时可参与后续选择。样本仅在当前来源实例和配置下复用，在内存保留 10 分钟，至多 128 条。无法确定输入此前的耗时时，端到端时间仍为未知。
+
+重新发送同一 `id` 的 `subscribe` 会撤回旧绑定。用 `unsubscribe` 取消需求，或由宿主用当前版本与 `stream: 0` 撤权。绑定本进程输入的订阅随该输入关闭而撤回，重新打开同名输入需重新订阅。最后一份处理需求结束会释放模型。读取已有结果的订阅不会延长计费。完整示例见[真实插件进程测试](../../app/desktop/plugin_demand_integration_test.go)和[处理器组合测试](../../app/desktop/plugin_demand_test.go)。
 
 ### 本机来源与处理
 
@@ -81,7 +107,7 @@ Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程�
 | `open` | 使用已声明的输入 `id` 和本进程单调递增的正整数 `stream` 打开来源。可填写 `session`、`track`、`source`、`speaker`、`language`。声音还要填写采样率 `rate` |
 | `data` | 按 `id`、`stream` 提交 `value`。同一输入重新打开后，旧编号的数据会丢弃 |
 | `close` | 结束该 `id` 和 `stream`，同时撤回依赖它的去向与本机处理 |
-| `subscribe` | 声明需要的输出 `id`、可选 `language` 和实际可知的接收者 `target`。用户在 Vox 中选择符合条件的来源。再次声明会撤销旧授权 |
+| `subscribe` | 声明输出 `id`、可选 `language` 和实际可知的接收者 `target`。可用 `stream` 限定本进程已打开的输入。声音输出可用 `rate` 指定采样率。再次声明撤销旧授权 |
 | `unsubscribe` | 撤回该输出 `id` 的请求 |
 | `status` | 用 `status` 提供简短运行状态 |
 | `view` | 用 `id` 指定本插件声明的视图，`value` 是自定义的完整 JSON 状态 |
