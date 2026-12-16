@@ -506,7 +506,7 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 	id, err := stream.LoadOrCreateIdentity(filepath.Join(dir, "identity"))
 	mustPlugin(t, err)
 	a, b, late := linkUser{c.plugins, id, dir}, newLinkUser(t), newLinkUser(t)
-	topic := flowgw.Topic{Source: routing.Source{Session: "room", Origin: id.ID(), Track: "mic"}, Info: routing.Info{Kind: routing.Captions, Language: "zh"}}
+	topic := flowgw.Topic{Source: routing.Source{Session: "room", Origin: id.ID(), Track: "mic", Utterance: "sentence-1"}, Info: routing.Info{Kind: routing.Captions, Language: "zh"}}
 	peers := []string{b.id.ID(), late.id.ID()}
 	a.connect(t, pkg, url, sid, strings.Join(peers, ","), flowgw.Permit{Topic: topic, Channel: "up", Audience: peers})
 	b.connect(t, pkg, url, sid, id.ID(), flowgw.Permit{Topic: topic, Channel: "down"})
@@ -536,7 +536,15 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 	bound := awaitLinkBinding(t, a.h)
 	bw := awaitWorkspace(t, b.h, func(w Workspace) bool { return len(w.Streams) == 1 })
 	display := selectDisplay(t, b.h, bw.Streams[0].ID)
-	checkLinkTiming(t, b.h)
+	timing := checkLinkTiming(t, b.h)
+	// 接收端将上游的计时交给下一次本机选择。已有字幕再次交付不再加一遍网络。
+	notebook := installExample(t, b.h, "notebook")
+	enabledPlugin(t, b.h, notebook, true)
+	awaitWorkspace(t, b.h, func(w Workspace) bool { return len(getPlugin(w, notebook).Requests) > 0 })
+	reader := bindPlugin(t, b.h, notebook, bw.Streams[0].ID)
+	if reader.Path == nil || len(reader.Path.Steps) != 0 || reader.Path.Timing != timing || bw.Streams[0].Utterance != "sentence-1" {
+		t.Fatal("接收端丢失发言编号、已有耗时或重复计入上游处理", reader, bw.Streams[0])
+	}
 	// 另一个本机需求恰好在使用落选模型。加入新成员不能让原获选模型
 	// 被关闭，更不能因为只剩另一个可复用，就改用它或导致无法重新授权。
 	_, err = c.requestListening(ListenOptions{Profile: "private-slow", Stream: source, Language: "zh"})
@@ -586,7 +594,7 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 }
 
 // 在真实进程的接收端检查协商结果和各段计时，不能仅凭宿主选到的本机模型断言。
-func checkLinkTiming(t *testing.T, h *pluginHost) {
+func checkLinkTiming(t *testing.T, h *pluginHost) routing.Timing {
 	t.Helper()
 	ref := testView(t, h, "vox.link")
 	var panel struct {
@@ -614,4 +622,5 @@ func checkLinkTiming(t *testing.T, h *pluginHost) {
 		r.Total.Final != (routing.Delay{Duration: net + 70*time.Millisecond, Basis: routing.Estimated}) {
 		t.Fatal("端到端耗时没有按实际步骤合计", r)
 	}
+	return r.Total
 }

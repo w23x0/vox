@@ -319,7 +319,7 @@ func (x *connection) handle(e flowgw.Event) error {
 		} else {
 			t = &transfer{ep: r.ep, p: chosen.Permit, link: chosen.Link, binding: binding{active: true}}
 			x.links[r.ep] = t
-			x.open(t)
+			x.open(t, r.route.Total)
 		}
 	case flowgw.Ended:
 		delete(x.requests, e.ID)
