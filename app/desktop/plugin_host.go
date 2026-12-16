@@ -30,6 +30,7 @@ type pluginHost struct {
 	notify                func(string, any)
 	workers               sync.WaitGroup
 	timings               localTimings
+	processors            []ProcessorInfo
 }
 
 type installed struct {

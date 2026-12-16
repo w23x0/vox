@@ -20,13 +20,8 @@ type Processor struct {
 
 func (p Processor) valid() bool {
 	valid := func(i routing.Info, rate int) bool {
-		if streamKind(i.Kind) == "" || !plugin.Language(i.Language) {
-			return false
-		}
-		if i.Kind == routing.Voice {
-			return rate >= 8000 && rate <= 192000
-		}
-		return rate == 0
+		kind := plugin.KindName(i.Kind)
+		return kind != "" && plugin.Language(i.Language) && plugin.ValidRate(kind, rate)
 	}
 	return p.Run != nil && p.Input != p.Output && valid(p.Input, p.InputRate) && valid(p.Output, p.OutputRate)
 }
@@ -60,6 +55,7 @@ func (s *subscription) info() RequestInfo {
 	if s.result != nil {
 		i.Input = s.result.input.ID
 		i.Reason = s.result.reason
+		i.Path = s.result.currentPath()
 	}
 	return i
 }
@@ -88,55 +84,81 @@ func (h *pluginHost) lookupBinding(b outputBinding) (*process, *subscription, *l
 }
 
 func (c *Core) bindOutput(b outputBinding) error {
-	h := c.plugins
+	candidates, err := c.outputTransforms(b)
+	if err != nil {
+		return err
+	}
+	if len(candidates.allowed) == 0 && len(candidates.unavailable) > 0 {
+		return errors.New(candidates.unavailable[0].Problem)
+	}
+	return c.plugins.bind(b.ID, b.Port, b.Revision, b.Stream, candidates.allowed...)
+}
+
+type outputTransforms struct {
+	allowed     []localTransform
+	unavailable []UnavailableProfile
+}
+
+// 预检和绑定只解析宿主显式指定的能力。不可用的模型保留原因以供宿主检查。
+func (c *Core) outputTransforms(b outputBinding) (outputTransforms, error) {
+	var result outputTransforms
 	if len(b.Processors)+len(b.Profiles) == 0 {
-		return h.bind(b.ID, b.Port, b.Revision, b.Stream)
+		return result, nil
 	}
 	if b.Stream == 0 {
-		return errors.New("撤销订阅时不能指定处理能力")
+		return result, errors.New("撤销订阅时不能指定处理能力")
 	}
+	h := c.plugins
 	h.mu.Lock()
 	_, sub, input, err := h.lookupBinding(b)
 	if err != nil {
 		h.mu.Unlock()
-		return err
+		return result, err
 	}
 	lang := sub.language
 	h.mu.Unlock()
 
 	// 读取配置、检查模型均在宿主锁外，开会话前另行复核配置快照。
-	var allowed []localTransform
 	seen := make(map[string]bool)
 	for _, id := range b.Processors {
 		proc, ok := c.opts.Processors[id]
 		if !ok || seen[id] {
-			return errors.New("处理器未注册或重复")
+			return result, errors.New("处理器未注册或重复")
 		}
 		seen[id] = true
-		allowed = append(allowed, proc.transform(id))
+		result.allowed = append(result.allowed, proc.transform(id))
 	}
 	clear(seen)
 	for _, profile := range b.Profiles {
 		if profile == "" || seen[profile] {
-			return errors.New("模型名称为空或重复")
+			return result, errors.New("模型名称为空或重复")
 		}
 		seen[profile] = true
 		if lang == "" {
-			return errors.New("使用翻译模型需要明确目标语种")
+			return result, errors.New("使用翻译模型需要明确目标语种")
 		}
 		t, _, err := c.translation(ListenOptions{Profile: profile, Language: lang})
 		if err != nil {
+			result.unavailable = append(result.unavailable, UnavailableProfile{Profile: profile, Problem: err.Error()})
 			continue
 		}
 		if input.Kind == "voice" {
 			t.model.Input.Language = input.Language
 		}
-		allowed = append(allowed, t)
+		result.allowed = append(result.allowed, t)
 	}
-	if len(allowed) == 0 {
-		return errors.New("指定的模型不可用或不支持所需的语种")
+	return result, nil
+}
+
+func (h *pluginHost) prepareOutput(sub *subscription, input *liveStream, allowed ...localTransform) (*localPlan, error) {
+	if sub.negotiation != "" && (sub.pending != nil || sub.result != nil) {
+		return nil, errors.New("这次协商已选择来源，请先撤销原绑定")
 	}
-	return h.bind(b.ID, b.Port, b.Revision, b.Stream, allowed...)
+	want := routing.Info{Kind: plugin.Kind(sub.port.Kind), Language: sub.language}
+	if want.Language == "" && want.Kind == input.info().Kind {
+		want.Language = input.Language
+	}
+	return h.prepare(input, want, sub.rate, allowed...)
 }
 
 func (h *pluginHost) unbind(r *process, sub *subscription) []*localProcess {
@@ -177,16 +199,9 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 		waitProcesses(wait)
 		return nil
 	}
-	want := routing.Info{Kind: plugin.Kind(sub.port.Kind), Language: sub.language}
-	if want.Language == "" && want.Kind == s.info().Kind {
-		want.Language = s.Language
-	}
-	plan, err := h.prepare(s, want, sub.rate, allowed...)
+	plan, err := h.prepareOutput(sub, s, allowed...)
 	if err != nil {
 		h.mu.Unlock()
-		if len(allowed) == 0 {
-			return errors.New("内容类型或语种与接收方的需求不符")
-		}
 		return err
 	}
 	if sub.negotiation != "" {

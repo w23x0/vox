@@ -39,9 +39,6 @@ func (r *process) alias(scope string, p routing.Path, byModel map[routing.Model]
 }
 
 func (h *pluginHost) proposeOutput(r *process, sub *subscription, plan *localPlan) error {
-	if sub.pending != nil || sub.result != nil {
-		return errors.New("这次协商已选择来源，请先撤销原绑定")
-	}
 	p := &pendingOutput{plan: plan, choices: make(map[string]int)}
 	in := plan.decision.Paths[plan.decision.Index].Input
 	offer := plugin.Candidates{

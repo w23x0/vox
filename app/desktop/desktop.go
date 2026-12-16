@@ -144,6 +144,12 @@ func New(o Options) (*Core, error) {
 		c.notify = c.notifier.send
 	}
 	c.plugins = newPluginHost(ctx, o.ConfigDir, c.emit)
+	for _, id := range sortedKeys(o.Processors) {
+		p := o.Processors[id]
+		c.plugins.processors = append(c.plugins.processors, ProcessorInfo{
+			ID: id, Input: formatInfo(p.Input, p.InputRate), Output: formatInfo(p.Output, p.OutputRate),
+		})
+	}
 	c.dict.jobs = make(chan *job, maxQueued)
 	c.chMu.Lock()
 	c.rebuild(false)
@@ -382,7 +388,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.listeningCall(method, params)
 	case "viewData", "viewEvent", "viewSource":
 		return c.plugins.viewCall(method, params)
-	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "bindOutput", "pauseSending", "collaborationMic":
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "planOutput", "bindOutput", "pauseSending", "collaborationMic":
 		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil

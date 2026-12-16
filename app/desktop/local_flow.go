@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 
@@ -34,6 +35,7 @@ type localPlan struct {
 	input    *liveStream
 	byModel  map[routing.Model]localTransform
 	decision routing.Decision
+	reuse    bool
 }
 
 // 处理表属于这一次打开的流。即使两个插件声称相同的来源、轨道、会话也不合并。
@@ -76,20 +78,6 @@ func (s *liveStream) info() routing.Info {
 	return routing.Info{Kind: plugin.Kind(s.Kind), Language: s.Language}
 }
 
-func streamKind(k routing.Content) string {
-	switch k {
-	case routing.Text:
-		return "text"
-	case routing.Captions:
-		return "captions"
-	case routing.Image:
-		return "image"
-	case routing.Voice:
-		return "voice"
-	}
-	return ""
-}
-
 // resolve 在 h.mu 内选路并预留处理。实际接收点是本机，向哪个端口或视图
 // 交付是另外的逐项授权。这里既不搜索其他插件的流，也不推断任何传输通道。
 func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...localTransform) (*localResult, error) {
@@ -112,7 +100,7 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 		t.model.Elapsed = h.timings.estimate(t)
 		m := t.model
 		if m.At != localNode || m.Via != "" || m.Payment != routing.Own || t.open == nil ||
-			streamKind(m.Output.Kind) == "" || !plugin.Language(m.Output.Language) ||
+			plugin.KindName(m.Output.Kind) == "" || !plugin.Language(m.Output.Language) ||
 			(m.Output.Kind == routing.Voice && (t.rate < 8000 || t.rate > 192000)) || (m.Output.Kind != routing.Voice && t.rate != 0) {
 			return nil, errors.New("本机转换的地点、额度、输出格式或实现无效")
 		}
@@ -127,13 +115,14 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 	// 先复用已经在处理、且本次仍获准的完整路径。不能因为另一个
 	// 模型的旧样本更快，就让相同的订阅重复发起调用。
 	var reusable, available []routing.Path
+	var excluded []routing.Assessment
 	for _, path := range paths {
 		src, rate := input, input.Rate
-		ok := true
+		problem := ""
 		for _, step := range path.Steps {
 			t := byModel[step.(routing.Model)]
 			if t.inputRate != 0 && t.inputRate != rate {
-				ok = false
+				problem = fmt.Sprintf("处理需要 %d Hz，实际输入为 %d Hz", t.inputRate, rate)
 				break
 			}
 			rate = t.rate
@@ -145,23 +134,36 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 				}
 			}
 		}
-		if ok && (wantRate == 0 || wantRate == rate) {
-			available = append(available, path)
-			if src != nil {
-				reusable = append(reusable, path)
-			}
+		if problem == "" && wantRate != 0 && wantRate != rate {
+			problem = fmt.Sprintf("接收方需要 %d Hz，实际输出为 %d Hz", wantRate, rate)
+		}
+		if problem != "" {
+			excluded = append(excluded, routing.Assessment{Path: path, Excluded: problem})
+			continue
+		}
+		available = append(available, path)
+		if src != nil && len(path.Steps) != 0 {
+			reusable = append(reusable, path)
 		}
 	}
 	decision, err := routing.Choose(d, reusable, nil)
-	if err != nil {
-		decision, err = routing.Choose(d, available, nil)
-		if err != nil {
-			return nil, err
-		}
-	} else if len(decision.Paths[decision.Index].Steps) != 0 {
+	reuse := err == nil
+	if reuse {
 		decision.Reason = "复用已获准的处理，" + decision.Reason
+	} else {
+		decision, err = routing.Choose(d, available, nil)
 	}
-	return &localPlan{input: input, byModel: byModel, decision: decision}, nil
+	if err != nil {
+		switch {
+		case len(available) == 0 && len(excluded) > 0:
+			decision.Reason = excluded[0].Excluded
+		case len(paths) == 0:
+			decision.Reason = "所选输入和处理能力无法提供接收方要求的内容类型或语种"
+		}
+		err = fmt.Errorf("%w，%s", routing.ErrNoRoute, decision.Reason)
+	}
+	decision.Paths = append(decision.Paths, excluded...)
+	return &localPlan{input: input, byModel: byModel, decision: decision, reuse: reuse}, err
 }
 
 func (h *pluginHost) activate(plan *localPlan, index int, reason string) *localResult {
@@ -175,7 +177,7 @@ func (h *pluginHost) activate(plan *localPlan, index int, reason string) *localR
 		p := s.processing[key]
 		if p == nil {
 			ctx, stop := context.WithCancelCause(h.ctx)
-			out := h.newStream(StreamInfo{Name: s.Name + " · " + t.name, Kind: streamKind(key.want.Kind),
+			out := h.newStream(StreamInfo{Name: s.Name + " · " + t.name, Kind: plugin.KindName(key.want.Kind),
 				Language: key.want.Language, Rate: key.rate, Session: s.Session, Source: s.Source, Received: s.Received}, s.source)
 			p = &localProcess{key: key, input: s, output: out, ctx: ctx, stop: stop,
 				frames: make(chan contract.Frame, 100), ready: make(chan struct{}), done: make(chan struct{})}
@@ -317,7 +319,13 @@ func (h *pluginHost) runProcess(p, upstream *localProcess, t localTransform) {
 			if p.ctx.Err() != nil {
 				return context.Cause(p.ctx)
 			}
-			h.timings.observe(t, &p.timing, f)
+			if p.timing.sample == nil || p.timing.sentence != "" {
+				before := p.timing.sample.current()
+				h.timings.observe(t, &p.timing, f)
+				if p.timing.sample.current() != before {
+					h.signal()
+				}
+			}
 			h.publish(p.output, f)
 			return nil
 		})

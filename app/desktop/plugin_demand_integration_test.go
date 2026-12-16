@@ -26,7 +26,7 @@ func startDemandPlugin(t *testing.T) demandFixture {
 	t.Helper()
 	const manifest = `{
 		"version":1, "id":"test.demand", "name":"字幕需求", "entry":"demand.py",
-		"inputs":[{"id":"audio","name":"原声","kind":"voice"}],
+		"inputs":[{"id":"audio","name":"原声","kind":"voice","rate":16000,"received":true}],
 		"outputs":[
 			{"id":"read","name":"中文译文","kind":"captions","language":"zh","scope":"private"},
 			{"id":"other","name":"其他译文","kind":"captions","scope":"private"}
@@ -46,7 +46,8 @@ for raw in sys.stdin:
     if msg["op"] == "start":
         send("ready")
         for track, serial in tracks.items():
-            send("open", port="audio", id=track, track=track, stream=serial, rate=16000)
+            timing = {"elapsed":{"First":{"Duration":35000000, "Basis":"estimated"}}} if track == "left" else {}
+            send("open", port="audio", id=track, track=track, stream=serial, **timing)
         send("subscribe", id="read", stream=tracks["left"])
     elif msg["op"] == "event":
         event = msg["value"]
@@ -56,6 +57,10 @@ for raw in sys.stdin:
             send("unsubscribe", id="read")
         elif event == "authorize":
             send("subscribe", id="read", language="zh", stream=tracks["left"], profiles=["live"])
+        elif event == "rate":
+            send("open", port="audio", id="bad", stream=903, rate=48000)
+        elif event == "timing":
+            send("open", port="audio", id="bad", stream=903, elapsed={"First":{"Duration":-1,"Basis":"measured"}})
         elif event == "unopened":
             send("subscribe", id="read", language="zh", stream=903)
         else:
@@ -106,7 +111,7 @@ func (d demandFixture) wait(t *testing.T, check func(PluginState) bool) PluginSt
 }
 
 func TestPluginDemandRejectsInvalidSubscribe(t *testing.T) {
-	for _, event := range []string{"authorize", "unopened"} {
+	for _, event := range []string{"authorize", "unopened", "rate", "timing"} {
 		t.Run(event, func(t *testing.T) {
 			before := listenTestCalls.Load()
 			d := startDemandPlugin(t)
@@ -210,6 +215,18 @@ func TestPluginDemandIntegration(t *testing.T) {
 		}
 	}
 
+	b := outputBinding{ID: id, Port: req.Port.ID, Revision: req.Revision, Stream: left, Profiles: []string{"unconfigured", "live"}}
+	preview := previewBinding(t, c, b)
+	if preview.Index != 0 || len(preview.Unavailable) != 1 || preview.Unavailable[0].Profile != "unconfigured" || preview.Unavailable[0].Problem == "" ||
+		len(preview.Paths) != 1 || len(preview.Paths[0].Steps) != 1 ||
+		preview.Paths[0].Steps[0].Profile != "live" || preview.Paths[0].Steps[0].Payment != "own" || preview.Paths[0].Steps[0].Input.Rate != 16000 ||
+		preview.Elapsed.First.Duration != 35*time.Millisecond || preview.Elapsed.First.Basis != "estimated" || preview.Paths[0].Timing.First.Known() {
+		t.Fatalf("预检丢失了模型、端口格式或前段耗时 %+v", preview)
+	}
+	b.Stream = right
+	if _, err := c.planOutput(b); err == nil {
+		t.Fatal("预检绕过了本次订阅的输入限定")
+	}
 	if _, err := bind(req, left); err == nil {
 		t.Fatal("选择原声就取得了模型权限")
 	}
@@ -220,6 +237,9 @@ func TestPluginDemandIntegration(t *testing.T) {
 		t.Fatal("未获准就调用了模型")
 	}
 	first, session := approve(req, left)
+	if first.Reason != preview.Reason {
+		t.Fatalf("预检与实际处理不符 %s %s", first.Reason, preview.Reason)
+	}
 	// 模拟模型每帧复用字幕 ID。用本机视图确认暂停期间确实产生了定稿，
 	// 再恢复外发并检查进程的收件记录。下一份需求使用新的字幕流。
 	display := selectDisplay(t, h, first.Stream)
@@ -245,6 +265,10 @@ func TestPluginDemandIntegration(t *testing.T) {
 	}
 
 	// 新订阅省略 stream，由宿主选择另一路原声。恢复后同一绑定应能交付新内容。
+	b.Revision = next.Revision
+	if p := previewBinding(t, c, b); p.Elapsed.First.Known() {
+		t.Fatal("左右两路输入共用了时间", p)
+	}
 	second, session := approve(next, right)
 	pause(true)
 	pause(false)

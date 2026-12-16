@@ -44,6 +44,7 @@ type Port struct {
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
 	Language string `json:"language,omitempty"`
+	Rate     int    `json:"rate,omitempty"` // 仅声音端口可固定采样率，省略时由具体实例指定
 	Received bool   `json:"received,omitempty"`
 	Scope    string `json:"scope,omitempty"`
 }
@@ -66,7 +67,9 @@ type Message struct {
 	Source      string            `json:"source,omitempty"`
 	Speaker     string            `json:"speaker,omitempty"`
 	Track       string            `json:"track,omitempty"`
+	Utterance   string            `json:"utterance,omitempty"`
 	Rate        int               `json:"rate,omitempty"`
+	Elapsed     *routing.Timing   `json:"elapsed,omitempty"` // 仅 open 可报告到达本机前的耗时
 	Target      string            `json:"target,omitempty"`
 	Value       json.RawMessage   `json:"value,omitempty"`
 	Settings    map[string]string `json:"settings,omitempty"`
@@ -132,6 +135,29 @@ func Kind(s string) routing.Content {
 	return 0
 }
 
+// KindName 返回插件端口使用的信息类型。没有对应端口的类型返回空串。
+func KindName(k routing.Content) string {
+	switch k {
+	case routing.Text:
+		return "text"
+	case routing.Captions:
+		return "captions"
+	case routing.Image:
+		return "image"
+	case routing.Voice:
+		return "voice"
+	}
+	return ""
+}
+
+// ValidRate 校验完整输入格式。未限定声音采样率的声明要在确定输入后再检查。
+func ValidRate(kind string, rate int) bool {
+	if kind == "voice" {
+		return rate >= 8000 && rate <= 192000
+	}
+	return rate == 0 && Kind(kind) != 0
+}
+
 func (m Manifest) Validate() error {
 	if m.Version != Version || !ID(m.ID) || m.Entry != "" && (!ID(m.Entry) || strings.EqualFold(m.Entry, "plugin.json")) || strings.TrimSpace(m.Name) == "" || !Label(m.Name, 120) || !Label(m.Description, 800) {
 		return errors.New("请检查插件版本、标识、名称和入口文件名")
@@ -147,6 +173,9 @@ func (m Manifest) Validate() error {
 		for _, p := range ports {
 			if !ID(p.ID) || seen[p.ID] || !Label(p.Name, 160) || strings.TrimSpace(p.Name) == "" || Kind(p.Kind) == 0 || !Language(p.Language) {
 				return fmt.Errorf("输入或输出声明无效，检查名称、类型和语种")
+			}
+			if p.Rate != 0 && !ValidRate(p.Kind, p.Rate) {
+				return errors.New("只有声音端口可声明 8000 到 192000 Hz 的采样率")
 			}
 			if i == 0 && p.Scope != "" || i == 1 && (p.Received || p.Scope != Local && p.Scope != Private && p.Scope != Public) {
 				return errors.New("输入只标来源，输出必须标明 local、private 或 public")

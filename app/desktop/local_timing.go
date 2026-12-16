@@ -61,6 +61,13 @@ type localTimings struct {
 	samples map[localTimingKey]*localTimingSample
 }
 
+func (s *localTimingSample) current() routing.Timing {
+	if s != nil && time.Since(s.at) < localTimingAge {
+		return s.elapsed
+	}
+	return routing.Timing{}
+}
+
 func (ts *localTimings) estimate(t localTransform) routing.Timing {
 	// 保留显式分段（包括实测的零），不把两次调用的首条和定稿拼起来。
 	if t.model.Elapsed != (routing.Timing{}) || t.origin == nil || t.origin.closed {
@@ -114,7 +121,7 @@ func (ts *localTimings) observe(t localTransform, clock *localTiming, f contract
 		}
 	} else {
 		// PCM、图片和文字帧都没有语句定稿标记，文字还可能只是增量。
-		if clock.sample != nil || !matchesStream(streamKind(kind), f) ||
+		if clock.sample != nil || !matchesStream(plugin.KindName(kind), f) ||
 			kind == routing.Text && (!utf8.Valid(f.Data) || len(bytes.TrimSpace(f.Data)) == 0) {
 			return
 		}
@@ -143,15 +150,14 @@ func (ts *localTimings) store(key localTimingKey, sample *localTimingSample) {
 	ts.samples[key] = sample
 }
 
-// 只有宿主自己采集的麦克风有明确的原声起点。外部输入到达宿主前的耗时
-// 未知。本机已生成的结果沿实际处理链取样，不会把它再当成一个原始来源。
+// 只有宿主采集的麦克风自动使用原声起点。外部输入未报告的时间保持未知，
+// 本机已生成的结果沿实际处理链取样。
 func (s *liveStream) elapsed() routing.Timing {
 	if p := s.producer; p != nil {
-		if sample := p.timing.sample; sample != nil && time.Since(sample.at) < localTimingAge {
-			return p.input.elapsed().Add(sample.elapsed)
-		}
-	} else if s.Microphone {
+		return p.input.elapsed().Add(p.timing.sample.current())
+	}
+	if s.Microphone {
 		return routing.Original(s.source, s.info()).Elapsed
 	}
-	return routing.Timing{}
+	return s.prior.current()
 }

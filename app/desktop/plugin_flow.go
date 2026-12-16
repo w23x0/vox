@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/contract"
@@ -25,7 +26,8 @@ type liveStream struct {
 	cause      error
 	exposures  int // 请求将处理结果提供给本机的使用者数量
 	processing map[processKey]*localProcess
-	producer   *localProcess // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
+	prior      *localTimingSample // 只属于这一条 open 的输入，不按来源文字跨实例复用
+	producer   *localProcess      // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
 }
 type captionKey struct{ role, id string }
 type captionLine struct {
@@ -56,6 +58,7 @@ type StreamInfo struct {
 	Session    string `json:"session,omitempty"`
 	Source     string `json:"source,omitempty"`
 	Track      string `json:"track,omitempty"`
+	Utterance  string `json:"utterance,omitempty"`
 	Speaker    string `json:"speaker,omitempty"`
 	Rate       int    `json:"rate,omitempty"`
 	Microphone bool   `json:"microphone,omitempty"`
@@ -70,6 +73,7 @@ type RequestInfo struct {
 	Rate     int         `json:"rate,omitempty"`
 	Pending  bool        `json:"pending,omitempty"`
 	Reason   string      `json:"reason,omitempty"`
+	Path     *OutputPath `json:"path,omitempty"`
 	Problem  string      `json:"problem,omitempty"`
 }
 
@@ -90,6 +94,16 @@ func portByID(ports []plugin.Port, m plugin.Message) (plugin.Port, bool) {
 	}
 	return plugin.Port{}, false
 }
+func portRate(p plugin.Port, rate int, opening bool) (int, error) {
+	if rate == 0 {
+		rate = p.Rate
+	}
+	if p.Rate != 0 && p.Rate != rate || (opening || rate != 0) && !plugin.ValidRate(p.Kind, rate) {
+		return 0, errors.New("声音采样率无效或与端口声明不符")
+	}
+	return rate, nil
+}
+
 func portLanguage(p plugin.Port, v string) (string, error) {
 	if v == "" {
 		v = p.Language
@@ -102,6 +116,9 @@ func portLanguage(p plugin.Port, v string) (string, error) {
 
 func (h *pluginHost) receive(r *process, m plugin.Message) error {
 	manifest := r.p.manifest
+	if m.Elapsed != nil && (m.Op != "open" || !m.Elapsed.Valid()) {
+		return errors.New("只能在打开来源时提供有效的输入耗时")
+	}
 	if m.Op == "ready" && !r.ready {
 		r.ready = true
 		h.signal()
@@ -146,13 +163,14 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if !plugin.Label(target, 2048) {
 				return errors.New("接收目标无效")
 			}
-			if m.Rate != 0 && (p.Kind != "voice" || m.Rate < 8000 || m.Rate > 192000) {
-				return errors.New("订阅的声音采样率无效")
+			rate, err := portRate(p, m.Rate, false)
+			if err != nil {
+				return err
 			}
 			if m.Negotiation != "" && !plugin.ID(m.Negotiation) {
 				return errors.New("无效的协商标识")
 			}
-			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: m.Rate, negotiation: m.Negotiation}
+			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation}
 			if m.Stream != 0 {
 				for _, src := range r.inputs {
 					if src.serial == m.Stream {
@@ -168,11 +186,12 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		}
 	case "open":
 		p, ok := portByID(manifest.Inputs, m)
-		if !ok || len(r.inputs) >= 128 && r.inputs[m.ID] == nil || m.Stream <= r.lastStream || !plugin.Label(m.Session, 160) || !plugin.Label(m.Source, 160) || !plugin.Label(m.Track, 160) || !plugin.Label(m.Speaker, 160) {
+		if !ok || len(r.inputs) >= 128 && r.inputs[m.ID] == nil || m.Stream <= r.lastStream || !plugin.Label(m.Session, 160) || !plugin.Label(m.Source, 160) || !plugin.Label(m.Track, 160) || !plugin.Label(m.Speaker, 160) || !plugin.Label(m.Utterance, 160) {
 			return errors.New("插件输入未声明或流编号已用过")
 		}
-		if p.Kind == "voice" && (m.Rate < 8000 || m.Rate > 192000) || p.Kind != "voice" && m.Rate != 0 {
-			return errors.New("无效的音频采样率")
+		rate, err := portRate(p, m.Rate, true)
+		if err != nil {
+			return err
 		}
 		lang, err := portLanguage(p, m.Language)
 		if err != nil {
@@ -182,8 +201,11 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			h.closeStream(old)
 		}
 		r.lastStream = m.Stream
-		meta := StreamInfo{Provider: manifest.ID, Name: manifest.Name + " · " + p.Name, Kind: p.Kind, Language: lang, Received: p.Received, Session: m.Session, Source: m.Source, Rate: m.Rate}
-		s := h.openStream(meta, routing.Source{Session: m.Session, Origin: m.Source, Track: m.Track, Speaker: m.Speaker})
+		meta := StreamInfo{Provider: manifest.ID, Name: manifest.Name + " · " + p.Name, Kind: p.Kind, Language: lang, Received: p.Received, Session: m.Session, Source: m.Source, Rate: rate}
+		s := h.openStream(meta, routing.Source{Session: m.Session, Origin: m.Source, Track: m.Track, Speaker: m.Speaker, Utterance: m.Utterance})
+		if m.Elapsed != nil {
+			s.prior = &localTimingSample{at: time.Now(), elapsed: *m.Elapsed}
+		}
 		s.owner, s.input, s.serial = r, p.ID, m.Stream
 		r.inputs[p.ID] = s
 	case "data", "close":
@@ -218,7 +240,7 @@ func (h *pluginHost) openStream(info StreamInfo, source routing.Source) *liveStr
 // 程序抓音和中间结果也有独立来源编号，只有显式开放的流可以被选作去向的输入。
 func (h *pluginHost) newStream(info StreamInfo, source routing.Source) *liveStream {
 	info.ID = h.number()
-	info.Track, info.Speaker = source.Track, source.Speaker
+	info.Track, info.Speaker, info.Utterance = source.Track, source.Speaker, source.Utterance
 	if source.Session == "" {
 		source.Session = fmt.Sprint("vox-", info.ID)
 	}

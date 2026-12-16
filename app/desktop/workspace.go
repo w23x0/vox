@@ -10,11 +10,12 @@ import (
 )
 
 type Workspace struct {
-	Revision uint64        `json:"revision"`
-	Paused   bool          `json:"paused"`
-	Problem  string        `json:"problem,omitempty"`
-	Plugins  []PluginState `json:"plugins"`
-	Streams  []StreamInfo  `json:"streams"`
+	Revision   uint64          `json:"revision"`
+	Paused     bool            `json:"paused"`
+	Problem    string          `json:"problem,omitempty"`
+	Plugins    []PluginState   `json:"plugins"`
+	Streams    []StreamInfo    `json:"streams"`
+	Processors []ProcessorInfo `json:"processors,omitempty"`
 }
 type PluginState struct {
 	Manifest plugin.Manifest   `json:"manifest"`
@@ -43,7 +44,7 @@ func manifestSnapshot(m plugin.Manifest) plugin.Manifest {
 func (h *pluginHost) snapshot() Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}}
+	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}, Processors: slices.Clone(h.processors)}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
 		st := PluginState{Manifest: manifestSnapshot(p.manifest), Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
@@ -105,9 +106,12 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 		if err = decode(params, &p); err == nil {
 			err = h.configure(p.ID, nil, nil, true)
 		}
-	case "bindOutput":
+	case "planOutput", "bindOutput":
 		var b outputBinding
 		if err = decode(params, &b); err == nil {
+			if method == "planOutput" {
+				return c.planOutput(b)
+			}
 			err = c.bindOutput(b)
 		}
 	case "pauseSending":
