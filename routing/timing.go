@@ -80,7 +80,7 @@ func earlier(a, b Timing) bool {
 // 时钟计时。只有接收时刻、没有产生时刻时，应保留未知或合并已知的分段估计。
 // 每个会话、来源、语句 ID 各用一份 Timing；切换显示位置不会重新开始计时。
 func (t *Timing) Observe(c contract.Caption, elapsed time.Duration) {
-	if elapsed < 0 || c.ID == "" || c.Role != contract.CaptionTarget || strings.TrimSpace(c.Text) == "" || t.Final.Known() {
+	if elapsed < 0 || strings.TrimSpace(c.ID) == "" || c.Role != contract.CaptionTarget || strings.TrimSpace(c.Text) == "" || t.Final.Known() {
 		return
 	}
 	at := Delay{Duration: elapsed, Basis: Measured}
@@ -91,6 +91,33 @@ func (t *Timing) Observe(c contract.Caption, elapsed time.Duration) {
 		t.Final = at
 	}
 }
+
+// CaptionTiming 跟踪一次调用里第一句可读译文。零值可用，预览和定稿用同一起点。
+// 语句编号只留在本次调用内，对外只取 Timing。
+type CaptionTiming struct {
+	id      string
+	elapsed Timing
+}
+
+// Observe 只在取得首条可读译文或同一句的定稿时返回 true。
+func (t *CaptionTiming) Observe(c contract.Caption, elapsed time.Duration) bool {
+	if t.elapsed.Final.Known() || t.id != "" && (c.ID != t.id || !c.Final) {
+		return false
+	}
+	before := t.elapsed
+	t.elapsed.Observe(c, elapsed)
+	if t.elapsed == before {
+		return false
+	}
+	if t.elapsed.Final.Known() {
+		t.id = ""
+	} else {
+		t.id = c.ID
+	}
+	return true
+}
+
+func (t CaptionTiming) Timing() Timing { return t.elapsed }
 
 // withSample 分别采用接收方的首条和定稿时间。只有一项时保留另一项的
 // 分段估算，若两者时序矛盾则只使用样本。
