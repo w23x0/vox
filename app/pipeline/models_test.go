@@ -92,6 +92,12 @@ func TestSameModelTwoChannels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := Models(ten, entries[:1]); len(got) != 1 || got[0].Name != entries[0].Profile {
+		t.Fatalf("不应扩展指定的模型范围：%+v", got)
+	}
+	if got := Models(ten, entries[:0]); len(got) != 0 {
+		t.Fatalf("空列表不应自动放开所有模型：%+v", got)
+	}
 	ms := Models(ten, entries)
 	if len(ms) != 2 || ms[0].Label() != "账号 A / qwen3.8-livetranslate-flash-realtime" || ms[1].Name != "b/qwen3.8-livetranslate-flash-realtime" || ms[1].Channel != "反代 B" {
 		t.Fatalf("两个渠道应各列一条：%+v", ms)

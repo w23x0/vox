@@ -16,6 +16,7 @@ type Model struct {
 	Channel string `json:"channel"` // 渠道名；不是渠道来的 profile 写 driver 名，本机路线写「路线」
 	// Translate 是模型声明的语种能力。
 	Translate *contract.LiveTranslate `json:"translate"`
+	InputRate int                     `json:"inputRate,omitempty"` // 单声道 PCM16 输入采样率
 	// AudioOut：模型出 PCM16 译音。不出的模型只能用在关掉声音输出（只开字幕）的流水线上。
 	AudioOut bool `json:"audioOut"`
 	// Unavailable 说明为什么这个模型现在用不了（输入音频格式不适配……）；空 = 可用。
@@ -31,7 +32,7 @@ func (m Model) Label() string {
 }
 
 // Models 列出租户里能做实时翻译的模型（以 driver 打开后声明的 Spec 为准）。
-// 顺序 = entries 的顺序（渠道顺序、渠道内模型顺序，自动选择时靠前的优先），之后是租户里不是渠道来的 profile。
+// 传入 entries 时只列其中可用的 profile，保持给定顺序。nil 表示列出租户的全部可见 profile。
 // 打不开的（没填密钥……）不在租户里，不列：不知道它能做什么。t 可以为 nil。
 func Models(t *engine.Tenant, entries []channel.Entry) []Model {
 	var profiles []engine.ProfileInfo
@@ -48,12 +49,13 @@ func Models(t *engine.Tenant, entries []channel.Entry) []Model {
 		switch {
 		case spec == nil || spec.LiveTranslate == nil:
 			return // 不是实时翻译模型
-		case !pcm(spec.AudioIn):
+		case checkPCM(*spec, false) != nil:
 			m.Translate = spec.LiveTranslate
-			m.Unavailable = "音频格式不适配（需要 PCM16 输入）"
+			m.Unavailable = "需要双向实时会话及单声道 PCM16 输入"
 		default:
 			m.Translate = spec.LiveTranslate
-			m.AudioOut = pcm(spec.AudioOut)
+			m.InputRate = spec.AudioIn.Rate
+			m.AudioOut = MonoPCM16(spec.AudioOut)
 		}
 		if m.Title == "" {
 			m.Title = m.Name
@@ -62,16 +64,14 @@ func Models(t *engine.Tenant, entries []channel.Entry) []Model {
 	}
 	for _, e := range entries {
 		spec, ok := specs[e.Profile]
-		if !ok || seen[e.Profile] {
+		if !ok || seen[e.Profile] || e.Unavailable != "" {
 			continue
 		}
 		seen[e.Profile] = true
 		add(Model{Name: e.Profile, Title: e.Title, Channel: e.ChannelName}, spec)
 	}
-	// 租户里不是渠道来的 profile（比如测试用的回环 driver、本机路线）也算，只要声明了实时翻译。
-	// 路线没有 driver 名，渠道就写「路线」。
-	for _, pi := range profiles {
-		if !seen[pi.Name] {
+	if entries == nil {
+		for _, pi := range profiles {
 			ch := pi.Driver
 			if ch == "" && pi.Route != nil {
 				ch = "路线"
@@ -82,7 +82,12 @@ func Models(t *engine.Tenant, entries []channel.Entry) []Model {
 	return out
 }
 
-func pcm(a *contract.AudioFormat) bool { return a != nil && a.Codec == contract.CodecPCM16 }
+// MonoPCM16 报告音频格式是否适合本机单声道采集或播放。
+func MonoPCM16(a *contract.AudioFormat) bool {
+	return a != nil && a.Codec == contract.CodecPCM16 && a.Channels == 1 && validRate(a.Rate)
+}
+
+func validRate(rate int) bool { return rate >= 8000 && rate <= 192000 }
 
 // TextOnly 报告这条流水线能不能让模型只出文字：只开字幕（audio = false），且模型声明了能只出文字。
 // 能的话会话参数带 modality=text，模型不生成译音；不能的话模型照样生成译音，流水线丢掉（可能照样按语音计费）。

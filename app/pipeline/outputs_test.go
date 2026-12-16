@@ -101,7 +101,7 @@ func TestTextOnly(t *testing.T) {
 
 	params := func(m Model, audio bool) map[string]string {
 		var p map[string]string
-		if err := json.Unmarshal(sessionParams(Config{Target: "el", Audio: audio, Captions: true}, m), &p); err != nil {
+		if err := json.Unmarshal(TranslationParams("", "el", audio, m.Translate), &p); err != nil {
 			t.Fatal(err)
 		}
 		return p
