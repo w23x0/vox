@@ -57,21 +57,38 @@ type Setting struct {
 // Message 的方向由 Op 约定。Open/Data/Close 由进程提交，Stream 是进程内
 // 单调递增的流编号。Vox 向进程交付时另编流号，永不传来源插件的标识。
 type Message struct {
-	Port     string            `json:"port,omitempty"` // 可用同一声明开多路，ID 标识实例
-	Op       string            `json:"op"`
-	ID       string            `json:"id,omitempty"`
-	Stream   uint64            `json:"stream,omitempty"`
-	Language string            `json:"language,omitempty"`
-	Session  string            `json:"session,omitempty"`
-	Source   string            `json:"source,omitempty"`
-	Speaker  string            `json:"speaker,omitempty"`
-	Track    string            `json:"track,omitempty"`
-	Rate     int               `json:"rate,omitempty"`
-	Target   string            `json:"target,omitempty"`
-	Value    json.RawMessage   `json:"value,omitempty"`
-	Settings map[string]string `json:"settings,omitempty"`
-	Paused   bool              `json:"paused,omitempty"`
-	Status   string            `json:"status,omitempty"`
+	Port        string            `json:"port,omitempty"` // 可用同一声明开多路，ID 标识实例
+	Op          string            `json:"op"`
+	ID          string            `json:"id,omitempty"`
+	Stream      uint64            `json:"stream,omitempty"`
+	Language    string            `json:"language,omitempty"`
+	Session     string            `json:"session,omitempty"`
+	Source      string            `json:"source,omitempty"`
+	Speaker     string            `json:"speaker,omitempty"`
+	Track       string            `json:"track,omitempty"`
+	Rate        int               `json:"rate,omitempty"`
+	Target      string            `json:"target,omitempty"`
+	Value       json.RawMessage   `json:"value,omitempty"`
+	Settings    map[string]string `json:"settings,omitempty"`
+	Paused      bool              `json:"paused,omitempty"`
+	Status      string            `json:"status,omitempty"`
+	Negotiation string            `json:"negotiation,omitempty"`
+	Revision    uint64            `json:"revision,omitempty"`
+	Choice      string            `json:"choice,omitempty"`
+}
+
+// Candidates 是宿主对一次协商订阅给出的匿名候选。没有处理选项时只允许
+// 原样交付，用 Input 作为 Choice。其他情况只能选择列出的完整处理之一。
+type Candidates struct {
+	Input   string         `json:"input"`
+	Info    routing.Info   `json:"info"`
+	Elapsed routing.Timing `json:"elapsed"`
+	Options []Option       `json:"options,omitempty"`
+}
+
+type Option struct {
+	ID      string         `json:"id"`
+	Elapsed routing.Timing `json:"elapsed"`
 }
 
 // View 声明一个本机数据视图。Accepts 限制可授权的流类型，视图本身不授予收发权限。

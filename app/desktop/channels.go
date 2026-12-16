@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -64,6 +65,7 @@ func (m TranscribeModel) canLanguage(lang string) bool {
 
 // built 是一次重建的结果。
 type built struct {
+	generation   string // 重建后，本机同名模型不能接续旧的协商
 	stamp        string // 重建时两个配置文件的修改时间和大小：变了（别处改过）就重建
 	state        ChannelsState
 	chs          []channel.Channel
@@ -106,7 +108,7 @@ func newTenant() (*engine.Engine, *engine.Tenant, error) {
 // rebuild 重读渠道和密钥，换掉租户里的模型，算出能做语音输入的模型。调用方持有 c.chMu。
 // notify：推 changed 事件（界面里改的要推；读状态时发现文件变了顺手重建的不推，免得界面刷新又触发刷新）。
 func (c *Core) rebuild(notify bool) {
-	b := &built{stamp: c.fileStamp(), state: ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}, models: []TranscribeModel{}}
+	b := &built{generation: rand.Text(), stamp: c.fileStamp(), state: ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}, models: []TranscribeModel{}}
 	defer func() {
 		c.built.Store(b)
 		if notify {

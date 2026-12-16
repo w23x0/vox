@@ -53,6 +53,10 @@ func (s *subscription) info() RequestInfo {
 	if s.required != nil {
 		i.Input = s.required.ID
 	}
+	if s.pending != nil {
+		i.Input = s.pending.plan.input.ID
+		i.Pending = true
+	}
 	if s.result != nil {
 		i.Input = s.result.input.ID
 		i.Reason = s.result.reason
@@ -136,12 +140,12 @@ func (c *Core) bindOutput(b outputBinding) error {
 }
 
 func (h *pluginHost) unbind(r *process, sub *subscription) []*localProcess {
-	if sub.stream == 0 {
+	if sub.stream == 0 && sub.pending == nil {
 		return nil
 	}
 	result, old := sub.result, sub.stream
 	// 先清除引用。释放最后一份使用权可能递归撤回依赖该结果的其他订阅。
-	sub.result, sub.stream = nil, 0
+	sub.pending, sub.result, sub.stream = nil, nil, 0
 	sub.revision = h.number()
 	h.queue(r, delivery{msg: plugin.Message{Op: "end", ID: sub.port.ID, Stream: old}})
 	if result != nil {
@@ -159,8 +163,12 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 	}
 	if stream == 0 {
 		// 同时作废尚在核对模型、还未登记的授权。
-		if sub.stream == 0 {
+		if sub.stream == 0 && sub.pending == nil {
 			sub.revision = h.number()
+			if sub.negotiation != "" {
+				// 还没选择来源时也能明确拒绝，不必等对方的协商超时。
+				h.queue(r, delivery{msg: plugin.Message{Op: "end", ID: sub.port.ID}})
+			}
 		}
 		sub.problem = ""
 		wait := h.unbind(r, sub)
@@ -173,7 +181,7 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 	if want.Language == "" && want.Kind == s.info().Kind {
 		want.Language = s.Language
 	}
-	result, err := h.resolveAtRate(s, want, sub.rate, allowed...)
+	plan, err := h.prepare(s, want, sub.rate, allowed...)
 	if err != nil {
 		h.mu.Unlock()
 		if len(allowed) == 0 {
@@ -181,6 +189,11 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 		}
 		return err
 	}
+	if sub.negotiation != "" {
+		defer h.mu.Unlock()
+		return h.proposeOutput(r, sub, plan)
+	}
+	result := h.activate(plan, plan.decision.Index, plan.decision.Reason)
 	if sub.result != nil && sub.result.input == s && sub.result.stream == result.stream {
 		// 保留原来的绑定和队列，归还刚才预留的重复引用。
 		result.detachLocked()
@@ -197,6 +210,14 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 		waitProcesses(wait)
 		return errors.New("插件或所选来源已停止")
 	}
+	h.attachOutput(r, sub, result)
+	h.mu.Unlock()
+	waitProcesses(wait)
+	return h.confirmBinding(r, sub, result)
+}
+
+func (h *pluginHost) attachOutput(r *process, sub *subscription, result *localResult) {
+	sub.pending = nil
 	sub.result, sub.stream, sub.revision, sub.problem = result, result.stream.ID, h.number(), ""
 	if sub.port.Scope == plugin.Local {
 		for _, line := range result.stream.lines {
@@ -204,9 +225,6 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 		}
 	}
 	h.signal()
-	h.mu.Unlock()
-	waitProcesses(wait)
-	return h.confirmBinding(r, sub, result)
 }
 
 func (h *pluginHost) confirmBinding(r *process, sub *subscription, result *localResult) error {

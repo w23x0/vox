@@ -142,3 +142,16 @@ func (ts *localTimings) store(key localTimingKey, sample *localTimingSample) {
 	}
 	ts.samples[key] = sample
 }
+
+// 只有宿主自己采集的麦克风有明确的原声起点。外部输入到达宿主前的耗时
+// 未知。本机已生成的结果沿实际处理链取样，不会把它再当成一个原始来源。
+func (s *liveStream) elapsed() routing.Timing {
+	if p := s.producer; p != nil {
+		if sample := p.timing.sample; sample != nil && time.Since(sample.at) < localTimingAge {
+			return p.input.elapsed().Add(sample.elapsed)
+		}
+	} else if s.Microphone {
+		return routing.Original(s.source, s.info()).Elapsed
+	}
+	return routing.Timing{}
+}

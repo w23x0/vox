@@ -28,6 +28,14 @@ type localTransform struct {
 
 type localRun func() error
 
+// localPlan 在本次授权的输入和能力内列出可用处理。准备过程不持有流、不打开模型。
+// 若协商跨越多次宿主调用，执行前还要复查原订阅、输入和授权版本。
+type localPlan struct {
+	input    *liveStream
+	byModel  map[routing.Model]localTransform
+	decision routing.Decision
+}
+
 // 处理表属于这一次打开的流。即使两个插件声称相同的来源、轨道、会话也不合并。
 type processKey struct {
 	model   string
@@ -85,14 +93,18 @@ func streamKind(k routing.Content) string {
 // resolve 在 h.mu 内选路并预留处理。实际接收点是本机，向哪个端口或视图
 // 交付是另外的逐项授权。这里既不搜索其他插件的流，也不推断任何传输通道。
 func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...localTransform) (*localResult, error) {
-	return h.resolveAtRate(input, want, 0, allowed...)
+	plan, err := h.prepare(input, want, 0, allowed...)
+	if err != nil {
+		return nil, err
+	}
+	return h.activate(plan, plan.decision.Index, plan.decision.Reason), nil
 }
 
-func (h *pluginHost) resolveAtRate(input *liveStream, want routing.Info, wantRate int, allowed ...localTransform) (*localResult, error) {
+func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int, allowed ...localTransform) (*localPlan, error) {
 	if h.closed || input == nil || input.closed {
 		return nil, errors.New("这一路内容已结束")
 	}
-	in := routing.Input{ID: strconv.FormatUint(input.ID, 10), At: localNode, Source: input.source, Info: input.info()}
+	in := routing.Input{ID: strconv.FormatUint(input.ID, 10), At: localNode, Source: input.source, Info: input.info(), Elapsed: input.elapsed()}
 	net := routing.Network{Inputs: []routing.Input{in}}
 	byModel := make(map[routing.Model]localTransform, len(allowed))
 	for _, t := range allowed {
@@ -149,11 +161,15 @@ func (h *pluginHost) resolveAtRate(input *liveStream, want routing.Info, wantRat
 	} else if len(decision.Paths[decision.Index].Steps) != 0 {
 		decision.Reason = "复用已获准的处理，" + decision.Reason
 	}
-	result := &localResult{id: h.number(), host: h, stream: input, input: input, reason: decision.Reason}
+	return &localPlan{input: input, byModel: byModel, decision: decision}, nil
+}
+
+func (h *pluginHost) activate(plan *localPlan, index int, reason string) *localResult {
+	result := &localResult{id: h.number(), host: h, stream: plan.input, input: plan.input, reason: reason}
 	var previous *localProcess
-	for _, step := range decision.Paths[decision.Index].Steps {
+	for _, step := range plan.decision.Paths[index].Steps {
 		// Network 没有通道，所有步骤均来自上面的明确声明。
-		t := byModel[step.(routing.Model)]
+		t := plan.byModel[step.(routing.Model)]
 		s := result.stream
 		key := t.key()
 		p := s.processing[key]
@@ -163,6 +179,7 @@ func (h *pluginHost) resolveAtRate(input *liveStream, want routing.Info, wantRat
 				Language: key.want.Language, Rate: key.rate, Session: s.Session, Source: s.Source, Received: s.Received}, s.source)
 			p = &localProcess{key: key, input: s, output: out, ctx: ctx, stop: stop,
 				frames: make(chan contract.Frame, 100), ready: make(chan struct{}), done: make(chan struct{})}
+			out.producer = p
 			s.processing[key] = p
 			upstream := previous
 			h.workers.Go(func() { h.runProcess(p, upstream, t) })
@@ -172,7 +189,7 @@ func (h *pluginHost) resolveAtRate(input *liveStream, want routing.Info, wantRat
 		result.stream = p.output
 		previous = p
 	}
-	return result, nil
+	return result
 }
 
 func (t localTransform) key() processKey {

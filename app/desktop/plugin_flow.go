@@ -25,6 +25,7 @@ type liveStream struct {
 	cause      error
 	exposures  int // 请求将处理结果提供给本机的使用者数量
 	processing map[processKey]*localProcess
+	producer   *localProcess // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
 }
 type captionKey struct{ role, id string }
 type captionLine struct {
@@ -40,6 +41,8 @@ type subscription struct {
 	required         *liveStream // 进程只可引用自己 open 的输入
 	result           *localResult
 	problem          string
+	negotiation      string
+	pending          *pendingOutput
 }
 
 // 只有本机宿主能看到来源插件和最后一次准许的去向。
@@ -65,6 +68,7 @@ type RequestInfo struct {
 	Stream   uint64      `json:"stream"`
 	Input    uint64      `json:"input,omitempty"`
 	Rate     int         `json:"rate,omitempty"`
+	Pending  bool        `json:"pending,omitempty"`
 	Reason   string      `json:"reason,omitempty"`
 	Problem  string      `json:"problem,omitempty"`
 }
@@ -119,6 +123,8 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		}
 		v.value = m.Value
 		v.revision++
+	case "activate":
+		return h.activateOutput(r, m)
 	case "subscribe", "unsubscribe":
 		p, ok := portByID(manifest.Outputs, m)
 		if !ok || len(r.requests) >= 128 && r.requests[m.ID] == nil {
@@ -143,7 +149,10 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if m.Rate != 0 && (p.Kind != "voice" || m.Rate < 8000 || m.Rate > 192000) {
 				return errors.New("订阅的声音采样率无效")
 			}
-			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: m.Rate}
+			if m.Negotiation != "" && !plugin.ID(m.Negotiation) {
+				return errors.New("无效的协商标识")
+			}
+			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: m.Rate, negotiation: m.Negotiation}
 			if m.Stream != 0 {
 				for _, src := range r.inputs {
 					if src.serial == m.Stream {
@@ -266,7 +275,7 @@ func (h *pluginHost) conceal(s *liveStream) {
 				if sub.required == s {
 					h.unbind(r, sub)
 					delete(r.requests, key)
-				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s {
+				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s || sub.pending != nil && sub.pending.plan.input == s {
 					if s.cause != nil && sub.result != nil && len(sub.result.steps) != 0 {
 						sub.problem = "来源或处理已结束，请重新选择"
 					}

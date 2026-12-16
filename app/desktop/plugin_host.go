@@ -51,6 +51,7 @@ type process struct {
 	inputs     map[string]*liveStream
 	requests   map[string]*subscription
 	lastStream uint64
+	aliasKey   []byte
 }
 type delivery struct {
 	msg plugin.Message
@@ -264,7 +265,10 @@ func (h *pluginHost) write(r *process, w io.WriteCloser) {
 			r.queued -= len(d.msg.Value)
 			allowed := r.p.run == r && r.ctx.Err() == nil
 			if s := d.sub; s != nil {
-				allowed = allowed && r.requests[s.port.ID] == s && s.revision == d.revision && s.stream == d.stream && (s.port.Scope == plugin.Local || !h.paused && h.epoch == d.epoch)
+				allowed = allowed && r.requests[s.port.ID] == s && s.revision == d.revision && s.stream == d.stream
+				if d.msg.Op == "deliver" {
+					allowed = allowed && (s.port.Scope == plugin.Local || !h.paused && h.epoch == d.epoch)
+				}
 			}
 			h.mu.Unlock()
 			if allowed && enc.Encode(d.msg) != nil {
