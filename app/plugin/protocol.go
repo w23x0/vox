@@ -82,17 +82,8 @@ type Message struct {
 
 // Candidates 是宿主对一次协商订阅给出的匿名候选。没有处理选项时只允许
 // 原样交付，用 Input 作为 Choice。其他情况只能选择列出的完整处理之一。
-type Candidates struct {
-	Input   string         `json:"input"`
-	Info    routing.Info   `json:"info"`
-	Elapsed routing.Timing `json:"elapsed"`
-	Options []Option       `json:"options,omitempty"`
-}
-
-type Option struct {
-	ID      string         `json:"id"`
-	Elapsed routing.Timing `json:"elapsed"`
-}
+type Candidates = routing.LocalCandidates
+type Option = routing.LocalOption
 
 // View 声明一个本机数据视图。Accepts 限制可授权的流类型，视图本身不授予收发权限。
 type View struct {

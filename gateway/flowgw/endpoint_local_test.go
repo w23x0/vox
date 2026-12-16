@@ -46,8 +46,8 @@ func (f *setup) requestEndpoint(topic flowgw.Topic) (*flowgw.Exchange, flowgw.Ev
 
 func (f *setup) rejectExchange(x *flowgw.Exchange, e flowgw.Event) {
 	f.t.Helper()
-	if id := x.Channel(e); id != "" {
-		f.t.Fatalf("篡改的 %s 仍选中了 %s", e.Kind, id)
+	if id, choice := x.Match(e); id != "" || choice != "" {
+		f.t.Fatalf("篡改的 %s 仍选中了 %s %s", e.Kind, id, choice)
 	}
 	var err error
 	if e.Kind == flowgw.Proposed {
@@ -58,6 +58,86 @@ func (f *setup) rejectExchange(x *flowgw.Exchange, e flowgw.Event) {
 	if !errors.Is(err, node.ErrDenied) {
 		f.t.Fatalf("未拒绝篡改的 %s，得到 %v", e.Kind, err)
 	}
+}
+
+func TestEndpointCandidates(t *testing.T) {
+	text := routing.Info{Kind: routing.Text, Language: "en"}
+	for _, tc := range []struct {
+		name, shared, want string
+		count              int
+	}{
+		{"choose", "", "fast", 2},
+		{"shared", "slow", "slow", 1},
+		{"existing", "", "source", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetup(t)
+			topic := f.topic(text)
+			eps, err := f.member(f.a).Endpoints(opts(f.a, f.publisher(topic, f.b)))
+			f.must(err)
+			down, event := f.requestEndpoint(topic)
+			c := routing.LocalCandidates{Input: "source", Info: text, Elapsed: endpointTiming(3, 6)}
+			if tc.count > 0 {
+				c.Info = routing.Info{Kind: routing.Image}
+				c.Options = []routing.LocalOption{{ID: "slow", Elapsed: endpointTiming(42, 80)}, {ID: "fast", Elapsed: endpointTiming(8, 20)}}
+			}
+			up, err := eps[0].OfferCandidates(f.ctx, event, c, tc.shared)
+			f.must(err)
+			defer up.Close()
+			left, right := f.next(f.a, flowgw.Proposed), f.next(f.b, flowgw.Proposed)
+			if len(left.Proposal.Send.Models) != tc.count || left.Path.Input.Elapsed != c.Elapsed {
+				t.Fatal("上行提交了多余的处理或丢失了输入耗时", left.Proposal.Send)
+			}
+			for _, m := range left.Proposal.Send.Models {
+				if m.Payment != routing.Own || m.Input != c.Info || m.Output != text || !c.Allows(m.Name) {
+					t.Fatal("处理范围与宿主批准的候选不符", m)
+				}
+			}
+			if channel, id := up.Match(left); channel != "up" || id != tc.want {
+				t.Fatal("发布方候选", channel, id)
+			}
+			if channel, id := down.Match(right); channel != "down" || id != "" {
+				t.Fatal("接收方不应得到启动本机处理的选择", channel, id)
+			}
+			f.must(up.Accept(f.ctx, left))
+			f.must(down.Accept(f.ctx, right))
+			ready := f.next(f.a, flowgw.Ready)
+			altered := ready
+			altered.Path.Input.ID = "other"
+			f.rejectExchange(up, altered)
+			if ch, id := up.Match(ready); ch != "up" || id != tc.want {
+				t.Fatal("确认后更换了候选", ch, id)
+			}
+			_, err = up.Ready(ready)
+			f.must(err)
+			sub, err := down.Ready(f.next(f.b, flowgw.Ready))
+			f.must(err)
+			sub.Link.Close()
+		})
+	}
+}
+
+func TestEndpointRejectsUnapprovedCandidates(t *testing.T) {
+	f := newSetup(t)
+	topic := f.topic(routing.Info{Kind: routing.Text, Language: "en"})
+	eps, err := f.member(f.a).Endpoints(opts(f.a, f.publisher(topic, f.b)))
+	f.must(err)
+	_, event := f.requestEndpoint(topic)
+	c := routing.LocalCandidates{Input: "image", Info: routing.Info{Kind: routing.Image}}
+	reject := func(shared string, want error) {
+		t.Helper()
+		if _, err := eps[0].OfferCandidates(f.ctx, event, c, shared); !errors.Is(err, want) {
+			t.Fatalf("候选 %+v，沿用 %q 得到 %v", c, shared, err)
+		}
+	}
+	reject("", node.ErrDenied) // 只允许交付文字，不能原样发图。
+	c.Options = []routing.LocalOption{{ID: "read"}}
+	reject("image", node.ErrDenied)
+	reject("other", node.ErrDenied)
+	c.Options = append(c.Options, c.Options[0])
+	reject("read", node.ErrBadRequest)
+	c.Options[1].ID = c.Input
+	reject("", node.ErrBadRequest)
 }
 
 func TestEndpointOfferLocalAcrossNodes(t *testing.T) {

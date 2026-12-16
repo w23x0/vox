@@ -289,14 +289,13 @@ func (x *connection) handle(e flowgw.Event) error {
 	t := x.links[r.ep]
 	switch e.Kind {
 	case flowgw.Proposed:
-		channel := r.exchange.Channel(e)
+		channel, choice := r.exchange.Match(e)
 		if channel == "" {
 			return x.reject(e.ID, r, "提案与本次通道授权不符，已拒绝。")
 		}
 		if r.ep.Sending() {
 			// 一次上行只能执行一条相同的本机路径。不能用另一个订阅的
 			// 许可改掉正在共享的来源、模型或通道。
-			choice := localChoice(e.Path)
 			if t == nil || choice == "" || t.choice != "" && (t.choice != choice || t.p.Channel != channel) {
 				return x.reject(e.ID, r, "新需求与共享中的处理或通道不符，请重新发起。")
 			}

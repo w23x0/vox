@@ -37,7 +37,9 @@ Go 接入用 [flowgw](../../gateway/flowgw)。`Join` 建立控制连接。接收
 
 使用服务端数据通道时，`Session.Endpoints` 接受本次明确选定的凭证。每个插件实例、服务和会话分别调用。接收方调用 `Endpoint.Request` 登记候选下行并提交一项需求。发布方用 `Endpoints.Match` 匹配 `Requested`，调用 `Endpoint.Offer` 提交相同范围内的上行。不同受众、模型或付款方同时匹配时，返回 `ErrAmbiguousPermit`。同一范围的通道 ID 也不能重复指向不同凭证。
 
-若来源还要在本机加工，发布方用 `Endpoint.OfferLocal(ctx, event, inputs, models)` 同时提交授权的输入和本机模型。输入使用需求中的 `Source`，输入和模型的 `At` 填来源节点。模型使用本机的 `routing.Own` 额度和本次协商内的别名。凭证限定上行允许传出的信息。例如允许本机原声转字幕、只向服务传字幕时，上行仍然只能发送字幕。不要在声明里写配置名称、密钥或本地路径。
+持有宿主批准的[匿名候选](../../routing/local.go)时，发布方调用 `Endpoint.OfferCandidates(ctx, event, candidates, shared)`。首次提交时 `shared` 传空串。`Exchange.Match(event)` 核对提案并返回通道和选中别名。新增接收者时仍需取得新的授权，用 `OnChannel` 限定原通道，`shared` 填原别名。每个候选代表完整的本机处理，分段耗时不包含输入已有的耗时。只有确认 `Ready` 后才能让宿主执行。
+
+直接管理本机输入和模型的程序可用 `Endpoint.OfferLocal(ctx, event, inputs, models)` 逐项声明。输入使用需求中的 `Source`，输入和模型的 `At` 填来源节点。模型使用本机的 `routing.Own` 额度和本次协商内的别名。凭证限定上行允许传出的信息。例如允许本机原声转字幕、只向服务传字幕时，上行仍然只能发送字幕。不要在声明里写配置名称、密钥或本地路径。
 
 `Proposed` 事件的 `Path` 记录选中的输入和有序步骤，`SelectionReason` 和 `Timing` 是本端复算的理由与合计。`Exchange.Channel` 在发布方核对本机处理后的首段上行，在接收方核对末段下行。双方核对提案后调用 `Exchange.Accept`，收到 `Ready` 再用 `Exchange.Ready` 取得选中的发布凭证或接收连接。加入已有共享上行时可用 `Endpoint.OnChannel(id)` 限定已获选的同一通道，仍需为新接收者独立协商。用完关闭交付的连接和 `Exchange`。
 

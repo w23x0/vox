@@ -124,6 +124,7 @@ type Exchange struct {
 	request  *localRequest
 	links    map[string]*Link
 	selected string
+	aliases  bool // 本次只提交了不可拆分的本机路径
 }
 
 // 绑定本次需求。即使 Recv 已读到 Ended 并从会话表删除了它，调用方仍可
@@ -188,9 +189,45 @@ func (ep *Endpoint) Request(ctx context.Context, dial func(context.Context) (str
 // Offer 将同一输入和全部等价上行交给 Session 校验。输入此前的耗时未知时
 // 传零值，不能把已加工的结果记作零耗时的原始输入。
 func (ep *Endpoint) Offer(ctx context.Context, e Event, elapsed routing.Timing) (*Exchange, error) {
-	src := ep.scope.Topic.Source
-	in := routing.Input{ID: src.Track, At: src.Origin, Source: src, Info: ep.scope.Input(), Elapsed: elapsed}
-	return ep.OfferLocal(ctx, e, []routing.Input{in}, nil)
+	return ep.OfferCandidates(ctx, e, routing.LocalCandidates{
+		Input: ep.scope.Topic.Source.Track, Info: ep.scope.Input(), Elapsed: elapsed,
+	}, "")
+}
+
+// OfferCandidates 把宿主批准的每条完整路径作为一次不可拆分的本机转换。
+// 上行格式由凭证决定。共享时传入已选的别名，只能继续使用同一个结果。
+func (ep *Endpoint) OfferCandidates(ctx context.Context, e Event, c routing.LocalCandidates, shared string) (*Exchange, error) {
+	if shared != "" && !c.Allows(shared) {
+		return nil, node.ErrDenied
+	}
+	src, want := ep.scope.Topic.Source, ep.scope.Input()
+	in := routing.Input{ID: c.Input, At: src.Origin, Source: src, Info: c.Info, Elapsed: c.Elapsed}
+	if len(c.Options) == 0 {
+		if c.Info.Kind != want.Kind || want.Language != "" && c.Info.Language != want.Language {
+			return nil, node.ErrDenied
+		}
+		// 凭证未限定语种时只声明允许传送的格式。
+		in.Info = want
+	}
+	var models []routing.Model
+	seen := map[string]bool{c.Input: true}
+	for _, o := range c.Options {
+		if seen[o.ID] || !name.MatchString(o.ID) || !o.Elapsed.Valid() {
+			return nil, node.ErrBadRequest
+		}
+		seen[o.ID] = true
+		if shared != "" && o.ID != shared {
+			continue
+		}
+		models = append(models, routing.Model{At: src.Origin, Name: o.ID, Input: c.Info, Output: want,
+			Payment: routing.Own, Authorized: true, Available: true, Elapsed: o.Elapsed})
+	}
+	x, err := ep.OfferLocal(ctx, e, []routing.Input{in}, models)
+	if err != nil {
+		return nil, err
+	}
+	x.aliases = true
+	return x, nil
 }
 
 // OfferLocal 提交至少一份输入和可选的本机模型。调用方填全输入的 At、Source，
@@ -255,9 +292,16 @@ func (x *Exchange) steps(e Event) []routing.Step {
 // Channel 返回 Session 复算出的本机通道，不匹配时返回空串。不能凭同名通道
 // 误认对方的一段，也不能执行接收端本机已有的输入或其他传输方式。
 func (x *Exchange) Channel(e Event) string {
+	id, _ := x.Match(e)
+	return id
+}
+
+// Match 复核 Proposed 或 Ready，返回本机通道。OfferCandidates 的发布方
+// 同时取得本机路径别名。提案中的别名只用于核对，收到 Ready 后才能执行。
+func (x *Exchange) Match(e Event) (channel, choice string) {
 	steps := x.steps(e)
 	if len(steps) == 0 {
-		return ""
+		return "", ""
 	}
 	s := x.ep.session
 	i, from, to := len(steps)-1, s.server, s.identity.ID()
@@ -268,17 +312,28 @@ func (x *Exchange) Channel(e Event) string {
 			return ok
 		})
 		if i < 0 {
-			return ""
+			return "", ""
 		}
 	}
 	h, ok := steps[i].(routing.Hop)
 	if !ok || h.From != from || h.To != to || h.Only != x.ep.scope.Input() {
-		return ""
+		return "", ""
 	}
 	if _, ok := x.ep.data[h.ID]; !ok || x.links != nil && x.links[h.ID] == nil {
-		return ""
+		return "", ""
 	}
-	return h.ID
+	if x.aliases {
+		// 本机多步处理已由宿主合为一个别名，不能用服务端步骤代替。
+		switch i {
+		case 0:
+			choice = e.Path.Input.ID
+		case 1:
+			choice = steps[0].(routing.Model).Name
+		default:
+			return "", ""
+		}
+	}
+	return h.ID, choice
 }
 
 // Accept 只确认本次声明过的通道，释放落选的下行。确认后仍需等待 Ready。

@@ -179,7 +179,7 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 
 1. 先由宿主用 `bindOutput` 选择来源及允许的能力。这时 `workspace` 中该订阅的 `pending` 为真，`input` 已选定，`stream` 仍为 0。这份需求暂不启动模型，也不接收正文。
 2. 插件收到 `candidates`，用 [plugin.Candidates](../../app/plugin/protocol.go) 解析 `value`。其中 `input` 是匿名别名，`info` 和 `elapsed` 分别是输入格式和已有耗时。每个 `options` 项提供一条已批准的完整本机转换的 `id` 和分段 `elapsed`。有选项时只能交付转换结果。没有选项时按原样交付。
-3. 向会话提交本次输入、转换和通道，按原会话的 [协商流程](collaboration.md#多人信息流) 确认路径。收到 `Ready` 后才能发 `activate`。回传 `candidates` 中的订阅 `id` 和 `revision`，`choice` 填获选转换的别名。原样交付时填输入别名。举例假设本次版本是 42，获选别名是 `c861fe57`。
+3. 使用 Vox 节点服务时，把解码后的候选原样传给 `Endpoint.OfferCandidates`。`Exchange.Match` 返回通道和本次选中的别名。按[协商流程](collaboration.md#多人信息流)确认路径，收到并核实 `Ready` 后才能发 `activate`。回传 `candidates` 中的订阅 `id` 和 `revision`，`choice` 填获选别名。原样交付时返回的是输入别名。举例假设本次版本是 42，获选别名是 `c861fe57`。
 
 ```json
 {"op":"activate","id":"out-1","revision":42,"choice":"c861fe57"}

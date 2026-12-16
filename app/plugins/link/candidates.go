@@ -1,45 +1,23 @@
 package main
 
 import (
-	"slices"
-
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/routing"
 )
 
-// 一次获准的本机处理可有多步。宿主只公开其输入、总耗时和不可拆分的别名。
-// 输出以已签发的上行范围为准。不能用本机模型替换服务端加工，反之亦然。
+// 把宿主批准的候选原样交给本次端点。增加接收者时仍须沿用共享中的结果和通道。
 func (x *connection) candidates(t *transfer, m plugin.Message) {
 	var c plugin.Candidates
 	if m.Revision == 0 || plugin.Decode(m.Value, &c) != nil || !plugin.ID(c.Input) {
 		x.stop(t, "无法读取本机授权的候选。")
 		return
 	}
-	if t.choice != "" && !containsChoice(c, t.choice) {
+	if t.choice != "" && !c.Allows(t.choice) {
 		x.reselect(t, "请为新增接收者选择与共享中相同的来源和处理，或停止后重新发起。")
 		return
 	}
 	t.revision, t.approval = m.Revision, c
-	src := t.p.Topic.Source
-	input := routing.Input{ID: c.Input, At: src.Origin, Source: src, Info: c.Info, Elapsed: c.Elapsed}
-	var models []routing.Model
-	if len(c.Options) == 0 {
-		// 未限定语种的原样传送仍按凭证声明，不能更换信息类型。
-		want := t.p.Input()
-		if input.Info.Kind != want.Kind || want.Language != "" && input.Info.Language != want.Language {
-			x.stop(t, "来源与上行授权不符。")
-			return
-		}
-		input.Info = want
-	}
-	for _, o := range c.Options {
-		if t.choice != "" && o.ID != t.choice {
-			continue
-		}
-		models = append(models, routing.Model{At: src.Origin, Name: o.ID, Input: c.Info, Output: t.p.Input(),
-			Payment: routing.Own, Authorized: true, Available: true, Elapsed: o.Elapsed})
-	}
 	ep := t.ep
 	if t.p.Channel != "" {
 		selected, err := ep.OnChannel(t.p.Channel)
@@ -53,7 +31,7 @@ func (x *connection) candidates(t *transfer, m plugin.Message) {
 		if r.ep != t.ep || r.exchange != nil || r.stopping {
 			continue
 		}
-		ex, err := ep.OfferLocal(x.ctx, r.requested, []routing.Input{input}, models)
+		ex, err := ep.OfferCandidates(x.ctx, r.requested, c, t.choice)
 		if err != nil {
 			_ = x.reject(id, r, "无法提交本机能力和候选通道，请检查授权。")
 			continue
@@ -70,30 +48,6 @@ func (x *connection) reselect(t *transfer, reason string) {
 		}
 	}
 	x.bind(t)
-}
-
-func containsChoice(c plugin.Candidates, id string) bool {
-	if len(c.Options) == 0 {
-		return id == c.Input
-	}
-	return slices.ContainsFunc(c.Options, func(o plugin.Option) bool { return id == o.ID })
-}
-
-func localChoice(path routing.Path) string {
-	if len(path.Steps) == 0 {
-		return ""
-	}
-	switch first := path.Steps[0].(type) {
-	case routing.Hop:
-		return path.Input.ID
-	case routing.Model:
-		if len(path.Steps) > 1 {
-			if _, ok := path.Steps[1].(routing.Hop); ok {
-				return first.Name
-			}
-		}
-	}
-	return ""
 }
 
 // 同一上行的第一帧也须等全部当前接收者确认。旧订阅、旧确认以及正在
@@ -114,7 +68,7 @@ func (x *connection) activate(t *transfer) {
 	if !ready {
 		return
 	}
-	if !containsChoice(t.approval, t.choice) {
+	if !t.approval.Allows(t.choice) {
 		x.reselect(t, "当前候选与已确认的处理不符，请重新选择。")
 		return
 	}
