@@ -4,44 +4,39 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
-	"github.com/w23x0/Vox/contract"
-	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/flowgw"
-	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
-// 一条协商连接可以同时提出多个接收需求、回应多个发布需求。数据连接按凭证独立开关。
-type transfer struct {
-	*grant
-	link   *flowgw.Link
-	model  *captiongw.TranslationLink
-	serial uint64
-	rate   int
-	active bool
+// 只有本次连接、同一端点、同一获选上行的接收者能共用一次发送。
+type pathKey struct {
+	ep      *flowgw.Endpoint
+	channel string
 }
-type incoming struct {
-	t     *transfer
-	frame contract.Frame
-	err   error
+type request struct {
+	pathKey
+	exchange *flowgw.Exchange
+	receiver string
+	ready    bool
+	stopping bool
+	vote     *flowgw.Event
 }
 type connection struct {
 	config
-	ctx      context.Context
-	session  *flowgw.Session
-	emit     emit
-	serial   *uint64
-	links    map[*grant]*transfer
-	requests map[string]*grant
-	events   chan incoming
-	status   string
+	ctx       context.Context
+	session   *flowgw.Session
+	emit      emit
+	serial    *uint64
+	endpoints flowgw.Endpoints
+	links     map[pathKey]*transfer
+	requests  map[string]*request
+	events    chan incoming
+	status    string
 }
 
 func dial(ctx context.Context, address string) (stream.Conn, error) {
@@ -62,8 +57,23 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 		return "加入会话失败，请检查设备身份、授权和过期时间。"
 	}
 	defer s.Close()
-	x := &connection{config: c, ctx: ctx, session: s, emit: send, serial: serial, links: map[*grant]*transfer{}, requests: map[string]*grant{}, events: make(chan incoming, 32)}
+	s.EstimateTransport()
+	endpoints, err := s.Endpoints(c.grants...)
+	if errors.Is(err, flowgw.ErrAmbiguousPermit) {
+		return "同一通道存在多张不同的凭证，请明确保留一张。"
+	}
+	if err != nil {
+		return "收发凭证与会话不符，请检查来源、设备和签发节点。"
+	}
+	x := &connection{
+		config: c, ctx: ctx, session: s, emit: send, serial: serial,
+		endpoints: endpoints, links: make(map[pathKey]*transfer), requests: make(map[string]*request),
+		events: make(chan incoming, 32),
+	}
 	defer func() {
+		for _, r := range x.requests {
+			r.exchange.Close()
+		}
 		for _, t := range x.links {
 			x.drop(t)
 		}
@@ -102,17 +112,24 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 					x.status = ""
 					x.subscribe()
 					x.update()
+				default:
+					x.stopEvent(m)
 				}
 			case "end", "deliver":
 				for _, t := range x.links {
-					if !t.sender() || m.ID != t.port {
+					if !t.ep.Sending() || m.ID != t.port || t.serial != 0 && t.serial != m.Stream {
 						continue
 					}
-					if m.Op == "end" || x.send(t, m) != nil {
+					if m.Op == "end" {
 						x.stop(t)
 						x.status = "这一路发送已结束，其他连接保持不变。"
 						x.update()
+					} else if x.send(t, m) != nil {
+						x.stop(t)
+						x.status = "这一路发送已结束，请检查来源、授权、模型和额度。"
+						x.update()
 					}
+					break
 				}
 			}
 		case e, ok := <-ctrl:
@@ -125,7 +142,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 			x.update()
 		case item := <-x.events:
 			t := item.t
-			if x.links[t.grant] != t {
+			if x.links[t.pathKey] != t {
 				continue
 			}
 			if item.err != nil {
@@ -148,251 +165,129 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 	}
 }
 
-func kind(i routing.Info) string {
-	switch i.Kind {
-	case routing.Captions:
-		return "captions"
-	case routing.Text:
-		return "text"
-	case routing.Image:
-		return "image"
-	case routing.Voice:
-		return "voice"
-	}
-	return ""
-}
-
-func (x *connection) update() {
-	panel := panelState{Phase: "connected", Server: x.address, Message: x.status}
-	for _, g := range x.grants {
-		p := g.p
-		row := flowState{Track: p.Topic.Source.Track, Kind: kind(p.Topic.Info), Language: p.Topic.Info.Language, Peer: p.Topic.Source.Origin, Sending: g.sender()}
-		if g.sender() {
-			row.Peer = strings.Join(p.Audience, "、")
-		}
-		if t := x.links[g]; t != nil {
-			row.Active = t.active
-		}
-		panel.Transfers = append(panel.Transfers, row)
-	}
-	x.emit.panel(panel)
-}
-
-func (x *connection) drop(t *transfer) {
-	delete(x.links, t.grant)
-	if t.active {
-		if t.sender() {
-			x.emit(plugin.Message{Op: "unsubscribe", ID: t.port, Port: kind(t.p.Input())})
-		} else {
-			x.emit(plugin.Message{Op: "close", ID: t.port, Stream: t.serial})
-		}
-	}
-	if t.link != nil {
-		_ = t.link.Close()
-	}
-	if t.model != nil {
-		_ = t.model.Close()
-	}
-}
-func (x *connection) stop(t *transfer) {
-	x.drop(t)
-	for id, g := range x.requests {
-		if g == t.grant {
-			_ = x.session.Cancel(x.ctx, id)
-			delete(x.requests, id)
-		}
-	}
-}
-
 func (x *connection) subscribe() {
-	for _, g := range x.grants {
-		if g.sender() || x.links[g] != nil {
+	for _, ep := range x.endpoints {
+		if ep.Sending() || x.receiving(ep) {
 			continue
 		}
-		c, err := dial(x.ctx, x.address)
+		ex, err := ep.Request(x.ctx, func(ctx context.Context) (stream.Conn, error) {
+			return dial(ctx, x.address)
+		})
 		if err != nil {
-			x.status = "有接收端口未连接。"
+			x.status = "没有可用的接收通道，请检查网络和授权。"
 			continue
 		}
-		link, err := flowgw.Open(x.ctx, c, g.data)
-		if err != nil {
-			x.status = "服务未批准接收，请检查凭证。"
-			continue
-		}
-		p := g.p
-		ch := flowgw.Channel{ID: p.Channel, Peer: x.server, Info: p.Topic.Info}
-		req := flowgw.Request{Demand: routing.Demand{Source: p.Topic.Source, Receiver: g.data.Identity.ID(), Want: p.Topic.Info}, Receive: flowgw.Resources{Channels: []flowgw.Channel{ch}}}
-		id, err := x.session.Request(x.ctx, req)
-		if err != nil {
-			link.Close()
-			x.status = "无法提交接收需求，请检查会话范围。"
-			continue
-		}
-		x.links[g] = &transfer{grant: g, link: link}
-		x.requests[id] = g
+		x.requests[ex.ID()] = &request{pathKey: pathKey{ep: ep}, exchange: ex}
 	}
+}
+
+func (x *connection) receiving(ep *flowgw.Endpoint) bool {
+	for _, r := range x.requests {
+		if r.ep == ep {
+			return true
+		}
+	}
+	// 控制面已正常结束时，数据连接可能仍有最后一帧。
+	for k := range x.links {
+		if k.ep == ep {
+			return true
+		}
+	}
+	return false
 }
 
 func (x *connection) offer(e flowgw.Event) error {
-	for _, g := range x.grants {
-		p := g.p
-		d := e.Demand
-		if !g.sender() || d.Source != p.Topic.Source || d.Want != p.Topic.Info || !slices.Contains(p.Audience, d.Receiver) {
-			continue
+	ep, err := x.endpoints.Match(e.Demand)
+	if err != nil {
+		if errors.Is(err, flowgw.ErrAmbiguousPermit) {
+			x.status = "同一需求匹配不同的受众或加工授权，已拒绝。请明确选择一组凭证后重新连接。"
 		}
-		// 来源可能是已处理的结果，不能把此前的耗时计作零。
-		in := routing.Input{ID: p.Topic.Source.Track, At: p.Topic.Source.Origin, Source: p.Topic.Source, Info: p.Input()}
-		ch := flowgw.Channel{ID: p.Channel, Peer: x.server, Info: p.Input()}
-		offer := flowgw.Supply{Send: flowgw.Resources{Inputs: []routing.Input{in}, Channels: []flowgw.Channel{ch}}, Tokens: map[string]string{p.Channel: g.data.Token}}
-		if err := x.session.Offer(x.ctx, e.ID, offer); err != nil {
-			break
-		}
-		x.requests[e.ID] = g
-		return nil
+		return x.session.Cancel(x.ctx, e.ID)
 	}
-	return x.session.Cancel(x.ctx, e.ID)
+	// 用户可能选的是已经加工过的来源，此前耗时未知。
+	ex, err := ep.Offer(x.ctx, e, routing.Timing{})
+	if err != nil {
+		x.status = "无法提交这一路的候选通道，请检查授权。"
+		return x.session.Cancel(x.ctx, e.ID)
+	}
+	x.requests[e.ID] = &request{pathKey: pathKey{ep: ep}, exchange: ex, receiver: e.Demand.Receiver}
+	return nil
 }
 
 func (x *connection) handle(e flowgw.Event) error {
 	if e.Kind == flowgw.Requested {
 		return x.offer(e)
 	}
-	g := x.requests[e.ID]
-	if g == nil {
+	r := x.requests[e.ID]
+	if r == nil {
 		return nil
 	}
-	p := g.p
 	switch e.Kind {
 	case flowgw.Proposed:
-		for _, step := range e.Path.Steps {
-			h, ok := step.(routing.Hop)
-			if !ok || h.ID != p.Channel {
-				continue
-			}
-			id := g.data.Identity.ID()
-			if g.sender() && h.From == id && h.To == x.server && h.Only == p.Input() || !g.sender() && h.From == x.server && h.To == id && h.Only == p.Topic.Info {
-				return x.session.Accept(x.ctx, e.ID)
-			}
+		r.channel = r.exchange.Channel(e)
+		if r.channel == "" {
+			return x.session.Cancel(x.ctx, e.ID)
 		}
-		return x.session.Cancel(x.ctx, e.ID)
-	case flowgw.Ready:
-		if g.sender() {
-			if x.links[g] != nil {
+		if t := x.links[r.pathKey]; t != nil && r.ep.Sending() {
+			// 新成员不能沿用之前的绑定。已有数据在途时，等用户为新名单
+			// 选择来源之后再投票，避免服务先把正在处理的结果交给新成员。
+			x.bind(t)
+			if t.link != nil || t.model != nil {
+				r.vote = &e
 				return nil
 			}
-			if err := x.upload(g); err != nil {
-				x.status = "无法建立发送通道，请检查授权、模型和可用额度。"
-				return x.session.Cancel(x.ctx, e.ID)
-			}
+		}
+		if err := r.exchange.Accept(x.ctx, e); err != nil {
+			return x.session.Cancel(x.ctx, e.ID)
+		}
+	case flowgw.Ready:
+		chosen, err := r.exchange.Ready(e)
+		if err != nil {
+			return x.session.Cancel(x.ctx, e.ID)
+		}
+		r.ready = true
+		if x.links[r.pathKey] != nil {
+			return nil
+		}
+		t := &transfer{pathKey: r.pathKey, p: chosen.Permit, data: chosen.Data, link: chosen.Link}
+		x.links[r.pathKey] = t
+		if r.ep.Sending() {
+			x.bind(t)
 		} else {
-			t := x.links[g]
-			if t == nil {
-				return x.session.Cancel(x.ctx, e.ID)
-			}
-			*x.serial++
-			t.serial = *x.serial
-			src := p.Topic.Source
-			open := plugin.Message{Op: "open", ID: g.port, Port: kind(p.Topic.Info), Stream: t.serial, Language: p.Topic.Info.Language, Session: src.Session, Track: src.Track, Source: src.Origin, Speaker: src.Speaker}
-			if p.Topic.Info.Kind == routing.Voice {
-				open.Rate = x.rate
-			}
-			t.active = true
-			x.emit(open)
-			go x.read(t)
+			x.open(t)
 		}
 	case flowgw.Ended:
 		delete(x.requests, e.ID)
-		t := x.links[g]
-		if t == nil {
-			return nil
-		}
-		// 正常结束时数据连接可能还在交付最后一帧，以数据连接 EOF 为准。
-		if !g.sender() && t.active && e.Reason == "finished" {
-			return nil
-		}
-		for _, other := range x.requests {
-			if other == g {
+		r.exchange.Close()
+		t := x.links[r.pathKey]
+		if !r.ep.Sending() {
+			if e.Reason != "finished" {
+				x.status = "有来源未上线或未授权，可在对方上线后重试接收。"
+			} else if t != nil {
+				// 正常结束时以数据连接 EOF 为准。
 				return nil
 			}
 		}
-		x.drop(t)
-		if !g.sender() && e.Reason != "finished" {
-			x.status = "有来源未上线或未授权，可在对方上线后重试接收。"
-		}
-	}
-	return nil
-}
-
-func (x *connection) upload(g *grant) error {
-	c, err := dial(x.ctx, x.address)
-	if err != nil {
-		return err
-	}
-	t := &transfer{grant: g, active: true}
-	p := g.p
-	target := strings.Join(p.Audience, "、")
-	if p.Process != nil {
-		t.model, err = captiongw.OpenFlowTranslation(x.ctx, c, g.data, captiongw.FlowOptions{Expected: p, AllowVoice: true})
-		if err != nil {
-			return err
-		}
-		t.rate = t.model.AudioIn().Rate
-		target = "原声交给 " + p.Process.Model + " 代译（服务方额度），译文给 " + target
-	} else {
-		t.link, err = flowgw.Open(x.ctx, c, g.data)
-		if err != nil {
-			return err
-		}
-		if p.Input().Kind == routing.Voice {
-			t.rate = x.rate
-		}
-	}
-	x.links[g] = t
-	x.emit(plugin.Message{Op: "subscribe", ID: g.port, Port: kind(p.Input()), Language: p.Input().Language, Target: target})
-	go x.read(t)
-	return nil
-}
-
-func (x *connection) read(t *transfer) {
-	for {
-		item := incoming{t: t}
-		if t.model != nil {
-			_, item.err = t.model.Wait(x.ctx)
-			if item.err == nil {
-				item.err = io.EOF
+		if t != nil && len(x.receivers(t, true)) == 0 {
+			x.drop(t)
+			// 等待新绑定的提案不能继承已关闭的上行。重新协商时会申请新的订阅。
+			for id, other := range x.requests {
+				if other.pathKey == t.pathKey && other.vote != nil {
+					_ = x.session.Cancel(x.ctx, id)
+				}
 			}
-		} else {
-			item.frame, item.err = t.link.Recv(x.ctx)
-		}
-		select {
-		case x.events <- item:
-		case <-x.ctx.Done():
-			return
-		}
-		if item.err != nil {
-			return
 		}
 	}
+	return nil
 }
 
-func (x *connection) send(t *transfer, m plugin.Message) error {
-	if m.Rate != t.rate {
-		return node.ErrBadRequest
-	}
-	f, err := plugin.Frame(kind(t.p.Input()), m.Value)
-	if err != nil {
-		return err
-	}
-	if f.Codec == contract.CodecCaption {
-		var c contract.Caption
-		if plugin.Decode(f.Data, &c) != nil || c.Role != contract.CaptionTarget {
-			return nil
+func (x *connection) stop(t *transfer) {
+	x.drop(t)
+	for id, r := range x.requests {
+		if r.pathKey == t.pathKey {
+			r.exchange.Close()
+			_ = x.session.Cancel(x.ctx, id)
+			delete(x.requests, id)
 		}
 	}
-	w, cancel := context.WithTimeout(x.ctx, 2*time.Second)
-	defer cancel()
-	if t.model != nil {
-		return t.model.Send(w, f.Data)
-	}
-	return t.link.Send(w, f)
 }

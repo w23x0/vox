@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -143,7 +142,6 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 	if err != nil || !t.Addr().Equal(session.Addr()) {
 		return stream.ErrWrongStream
 	}
-	server := stream.EncodeID(t.Addr().Owner)
 	p := o.permit
 	sender := o.data.Identity.ID() == p.Topic.Source.Origin
 	if o.waitFor < 1 || sender && o.waitFor > len(p.Audience) || !sender && o.waitFor != 1 {
@@ -160,8 +158,19 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 		return err
 	}
 	defer client.Close()
+	client.EstimateTransport()
+	// 只使用 -token-file 明确选中的一张凭证，代译也沿用同一份授权。
+	endpoints, err := client.Endpoints(o.data)
+	if err != nil {
+		return err
+	}
+	ep := endpoints[0]
 	if !sender {
-		return o.receive(ctx, client, server)
+		return o.receive(ctx, client, ep)
+	}
+	var elapsed routing.Timing
+	if p.Input().Kind != routing.Captions {
+		elapsed = routing.Original(p.Topic.Source, p.Input()).Elapsed
 	}
 	fmt.Fprintln(os.Stderr, "已加入会话，等待接收需求")
 	events := make(chan flowgw.Event)
@@ -180,6 +189,7 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 			}
 		}
 	}()
+	pending := make(map[string]*flowgw.Exchange)
 	active := make(map[string]bool)
 	var finished chan error
 	for {
@@ -193,32 +203,30 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 		case e := <-events:
 			switch e.Kind {
 			case flowgw.Requested:
-				if e.Demand.Source != p.Topic.Source || e.Demand.Want != p.Topic.Info || !slices.Contains(p.Audience, e.Demand.Receiver) {
-					if err := client.Cancel(ctx, e.ID); err != nil {
+				x, err := ep.Offer(ctx, e, elapsed)
+				if errors.Is(err, node.ErrDenied) {
+					if err = client.Cancel(ctx, e.ID); err != nil {
 						return err
 					}
 					continue
 				}
-				in := routing.Original(p.Topic.Source, p.Input())
-				if in.Info.Kind == routing.Captions {
-					in.Elapsed = routing.Timing{}
-				}
-				ch := flowgw.Channel{ID: p.Channel, Peer: server, Info: p.Input()}
-				offer := flowgw.Supply{Send: flowgw.Resources{Inputs: []routing.Input{in}, Channels: []flowgw.Channel{ch}}, Tokens: map[string]string{p.Channel: o.data.Token}}
-				if err := client.Offer(ctx, e.ID, offer); err != nil {
+				if err != nil {
 					return err
 				}
+				pending[e.ID] = x
 			case flowgw.Proposed:
-				if !o.uses(e, server, true) {
-					if err := client.Cancel(ctx, e.ID); err != nil {
-						return err
-					}
-					continue
-				}
-				if err := client.Accept(ctx, e.ID); err != nil {
+				if err := pending[e.ID].Accept(ctx, e); err != nil {
 					return err
 				}
 			case flowgw.Ready:
+				selection, err := pending[e.ID].Ready(e)
+				if err != nil {
+					return err
+				}
+				if selection.Data != o.data {
+					return node.ErrDenied
+				}
+				delete(pending, e.ID)
 				active[e.ID] = true
 				if finished == nil && len(active) >= o.waitFor {
 					fmt.Fprintln(os.Stderr, "协商通过，开始发送")
@@ -232,6 +240,7 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 					}()
 				}
 			case flowgw.Ended:
+				delete(pending, e.ID)
 				delete(active, e.ID)
 				if e.Reason != "finished" {
 					fmt.Fprintln(os.Stderr, "需求结束", e.Reason)
@@ -241,39 +250,15 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 	}
 }
 
-func (o flowOptions) uses(e flowgw.Event, server string, sender bool) bool {
-	for _, step := range e.Path.Steps {
-		h, ok := step.(routing.Hop)
-		if !ok || h.ID != o.permit.Channel {
-			continue
-		}
-		if sender && h.From == o.data.Identity.ID() && h.To == server && h.Only == o.permit.Input() {
-			return true
-		}
-		if !sender && h.From == server && h.To == o.data.Identity.ID() && h.Only == o.permit.Topic.Info {
-			return true
-		}
-	}
-	return false
-}
-
-func (o flowOptions) receive(ctx context.Context, client *flowgw.Session, server string) error {
-	c, err := streamws.Dial(ctx, o.url)
+func (o flowOptions) receive(ctx context.Context, client *flowgw.Session, ep *flowgw.Endpoint) error {
+	x, err := ep.Request(ctx, func(ctx context.Context) (stream.Conn, error) {
+		return streamws.Dial(ctx, o.url)
+	})
 	if err != nil {
 		return err
 	}
-	link, err := flowgw.Open(ctx, c, o.data)
-	if err != nil {
-		return err
-	}
-	defer link.Close()
-	p := o.permit
-	ch := flowgw.Channel{ID: p.Channel, Peer: server, Info: p.Topic.Info}
-	req := flowgw.Request{Demand: routing.Demand{Source: p.Topic.Source, Receiver: o.data.Identity.ID(), Want: p.Topic.Info}, Receive: flowgw.Resources{Channels: []flowgw.Channel{ch}}}
-	id, err := client.Request(ctx, req)
-	if err != nil {
-		return err
-	}
+	defer x.Close()
+	var link *flowgw.Link
 	for {
 		e, err := client.Recv(ctx)
 		if err != nil {
@@ -285,24 +270,27 @@ func (o flowOptions) receive(ctx context.Context, client *flowgw.Session, server
 			}
 			continue
 		}
-		if e.ID != id {
+		if e.ID != x.ID() {
 			continue
 		}
 		if e.Kind == flowgw.Ended {
 			return fmt.Errorf("协商结束（%s）", e.Reason)
 		}
 		if e.Kind == flowgw.Proposed {
-			if !o.uses(e, server, false) {
-				return node.ErrDenied
-			}
-			if err := client.Accept(ctx, e.ID); err != nil {
+			if err := x.Accept(ctx, e); err != nil {
 				return err
 			}
 		}
 		if e.Kind == flowgw.Ready {
+			selection, err := x.Ready(e)
+			if err != nil {
+				return err
+			}
+			link = selection.Link
 			break
 		}
 	}
+	defer link.Close()
 	fmt.Fprintln(os.Stderr, "协商通过，开始接收")
 	enc := json.NewEncoder(os.Stdout)
 	for {

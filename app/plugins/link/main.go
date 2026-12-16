@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -34,12 +33,21 @@ type panelState struct {
 	Transfers []flowState `json:"transfers,omitempty"`
 }
 type flowState struct {
-	Sending  bool   `json:"sending"`
-	Active   bool   `json:"active"`
-	Track    string `json:"track"`
-	Kind     string `json:"kind"`
-	Language string `json:"language,omitempty"`
-	Peer     string `json:"peer"`
+	ID        string          `json:"id,omitempty"`
+	Channel   string          `json:"channel,omitempty"`
+	Session   string          `json:"session"`
+	Speaker   string          `json:"speaker,omitempty"`
+	Utterance string          `json:"utterance,omitempty"`
+	Audience  []string        `json:"audience,omitempty"`
+	Ready     []string        `json:"ready"`
+	Model     string          `json:"model,omitempty"`
+	Payment   routing.Payment `json:"payment,omitempty"`
+	Sending   bool            `json:"sending"`
+	Active    bool            `json:"active"`
+	Track     string          `json:"track"`
+	Kind      string          `json:"kind"`
+	Language  string          `json:"language,omitempty"`
+	Peer      string          `json:"peer"`
 }
 
 func (send emit) panel(state panelState) {
@@ -116,19 +124,11 @@ func run(input io.Reader, output io.Writer) error {
 	}
 }
 
-type grant struct {
-	port string
-	data node.DialOptions
-	p    flowgw.Permit
-}
-
-func (g *grant) sender() bool { return g.p.Topic.Source.Origin == g.data.Identity.ID() }
-
 type config struct {
-	address, server string
-	session         node.DialOptions
-	grants          []*grant
-	rate            int
+	address string
+	session node.DialOptions
+	grants  []node.DialOptions
+	rate    int
 }
 
 func token(path string, id *stream.Identity) (node.DialOptions, *stream.Token, error) {
@@ -164,7 +164,6 @@ func load(v map[string]string, id *stream.Identity) (config, error) {
 	if e != nil {
 		return c, e
 	}
-	c.server = stream.EncodeID(t.Addr().Owner)
 	entries, e := os.ReadDir(v["flows"])
 	if e != nil {
 		return c, errors.New("无法读取收发凭证目录")
@@ -187,7 +186,7 @@ func load(v map[string]string, id *stream.Identity) (config, error) {
 		if len(c.grants) >= 128 {
 			return c, errors.New("单次连接最多载入 128 份凭证")
 		}
-		c.grants = append(c.grants, &grant{port: fmt.Sprintf("flow-%d", len(c.grants)+1), data: o, p: p})
+		c.grants = append(c.grants, o)
 	}
 	if len(c.grants) == 0 {
 		return c, errors.New("目录中没有 .flow 凭证")

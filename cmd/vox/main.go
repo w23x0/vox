@@ -217,11 +217,17 @@ func run(log *slog.Logger, o options) error {
 		if o.relay {
 			nodeSrv.Caption = relay.Serve
 		}
-		if o.plan {
-			nodeSrv.Plan = captiongw.NewPlanner(relay, o.relay, translator, nodeSrv.Check).Serve
-		}
 		if o.plan || o.flow {
-			flows := &flowgw.Server{Relay: o.flow, Check: nodeSrv.Check}
+			var flows *flowgw.Server
+			if o.plan {
+				planner := captiongw.NewPlanner(relay, o.relay, translator, nodeSrv.Check)
+				nodeSrv.Plan = planner.Serve
+				flows = &planner.Sessions
+			} else {
+				flows = new(flowgw.Server)
+			}
+			flows.Relay = o.flow
+			flows.Check = nodeSrv.Check
 			nodeSrv.Session = flows.ServeSession
 			if translator != nil {
 				flows.Processor = translator

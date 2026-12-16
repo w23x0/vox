@@ -16,7 +16,8 @@ type Planner struct {
 	relay      bool
 	translator *Translator
 	check      func(node.Caller, node.Request) error
-	sessions   flowgw.Server
+	// Sessions 也可直接挂接同一节点的成员协商和信息流操作。
+	Sessions flowgw.Server
 }
 
 type permission struct {
@@ -41,7 +42,7 @@ func (p *Planner) Serve(ctx context.Context, sc *node.ServerConn) error {
 		sc.Reject(err)
 		return err
 	}
-	return p.sessions.ServeScoped(ctx, sc, flowgw.Scope(pair), p.resolve)
+	return p.Sessions.ServeScoped(ctx, sc, flowgw.Scope(pair), p.resolve)
 }
 
 func (p *Planner) resolve(c node.Caller, req flowgw.Request, offer flowgw.Supply) (flowgw.Service, flowgw.Reserve, error) {

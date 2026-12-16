@@ -1,0 +1,366 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/gateway/flowgw"
+	"github.com/w23x0/Vox/gateway/nodegw"
+	"github.com/w23x0/Vox/node"
+	"github.com/w23x0/Vox/routing"
+	"github.com/w23x0/Vox/stream"
+)
+
+// 只使用 run 的 JSON 行协议、临时生成的身份和回环服务。测试端只从视图取得公钥 ID。
+type room struct {
+	server    *stream.Identity
+	url       string
+	rev       *stream.Revocations
+	uploads   atomic.Int32
+	downloads atomic.Int32
+}
+
+func newRoom(t *testing.T) *room {
+	t.Helper()
+	sid, err := stream.NewIdentity()
+	must(t, err)
+	r := &room{server: sid, rev: stream.NewRevocations()}
+	n := &nodegw.Server{Identity: sid, Revoked: r.rev.Revoked}
+	g := &flowgw.Server{Relay: true, Check: n.Check}
+	n.Session = g.ServeSession
+	n.Flow = func(ctx context.Context, sc *node.ServerConn) error {
+		c := sc.Caller()
+		if c.Grant.AllowsScope("origin/" + c.ID) {
+			r.uploads.Add(1)
+		} else {
+			r.downloads.Add(1)
+		}
+		return g.ServeFlow(ctx, sc)
+	}
+	server := httptest.NewServer(nodegw.Handler(n))
+	t.Cleanup(server.Close)
+	r.url = "ws" + strings.TrimPrefix(server.URL, "http")
+	return r
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type client struct {
+	t       *testing.T
+	room    *room
+	id, dir string
+	in      *json.Encoder
+	out     chan plugin.Message
+}
+
+func (r *room) start(t *testing.T) *client {
+	t.Helper()
+	stdin, input := io.Pipe()
+	output, stdout := io.Pipe()
+	c := &client{t: t, room: r, dir: t.TempDir(), in: json.NewEncoder(input), out: make(chan plugin.Message, 64)}
+	done := make(chan error, 1)
+	go func() {
+		done <- run(stdin, stdout)
+		stdout.Close()
+	}()
+	go func() {
+		defer close(c.out)
+		d := json.NewDecoder(output)
+		for {
+			var m plugin.Message
+			if d.Decode(&m) != nil {
+				return
+			}
+			select {
+			case c.out <- m:
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		input.Close()
+		output.Close()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("插件未退出")
+		}
+	})
+	c.send(plugin.Message{Op: "start", Settings: map[string]string{
+		"url": r.url, "identity": filepath.Join(c.dir, "device"), "session": filepath.Join(c.dir, "room.session"),
+		"flows": c.dir, "rate": "16000",
+	}})
+	c.next("ready")
+	c.id = c.panel().Identity
+	return c
+}
+
+func (c *client) send(m plugin.Message) {
+	c.t.Helper()
+	must(c.t, c.in.Encode(m))
+}
+
+func (c *client) event(v any) {
+	c.t.Helper()
+	raw, err := json.Marshal(v)
+	must(c.t, err)
+	c.send(plugin.Message{Op: "event", ID: "connection", Value: raw})
+}
+
+func (c *client) deliver(id string, stream uint64, value string) {
+	c.t.Helper()
+	raw, err := json.Marshal(value)
+	must(c.t, err)
+	c.send(plugin.Message{Op: "deliver", ID: id, Stream: stream, Value: raw})
+}
+
+func (c *client) next(op string) plugin.Message {
+	c.t.Helper()
+	wait := time.After(4 * time.Second)
+	for {
+		select {
+		case m, ok := <-c.out:
+			if !ok {
+				c.t.Fatal("插件提前退出")
+			}
+			if m.Op == op {
+				return m
+			}
+			if m.Op != "view" {
+				c.t.Fatalf("等待 %s，收到 %s", op, m.Op)
+			}
+		case <-wait:
+			c.t.Fatalf("等待 %s 超时", op)
+		}
+	}
+}
+
+func (c *client) panel() panelState {
+	c.t.Helper()
+	var p panelState
+	must(c.t, json.Unmarshal(c.next("view").Value, &p))
+	return p
+}
+
+func (c *client) flow(file string, p flowgw.Permit) *stream.Token {
+	c.t.Helper()
+	tok, err := p.Issue(c.room.server, c.id, time.Now().Add(time.Hour))
+	must(c.t, err)
+	must(c.t, os.WriteFile(filepath.Join(c.dir, file+".flow"), []byte(tok.String()), 0600))
+	return tok
+}
+
+func (c *client) connect(peers ...string) panelState {
+	c.t.Helper()
+	m, err := (flowgw.Membership{Session: "meeting", Peers: peers}).Issue(c.room.server, c.id, time.Now().Add(time.Hour))
+	must(c.t, err)
+	must(c.t, os.WriteFile(filepath.Join(c.dir, "room.session"), []byte(m.String()), 0600))
+	c.event("connect")
+	for {
+		p := c.panel()
+		if p.Phase == "connected" {
+			return p
+		}
+		if p.Phase != "connecting" {
+			c.t.Fatalf("连接异常 %s", p.Message)
+		}
+	}
+}
+
+func textTopic(a *client, track string) flowgw.Topic {
+	return flowgw.Topic{Source: routing.Source{Origin: a.id, Session: "meeting", Track: track}, Info: routing.Info{Kind: routing.Text}}
+}
+
+func TestLinkEquivalentChannels(t *testing.T) {
+	for _, files := range [][]string{{"first", "last"}, {"last", "first"}} {
+		t.Run("revoked-"+files[0], func(t *testing.T) {
+			r := newRoom(t)
+			a, b := r.start(t), r.start(t)
+			topic := textTopic(a, "text")
+			bad := a.flow(files[0], flowgw.Permit{Topic: topic, Channel: "a", Audience: []string{b.id}})
+			r.rev.Revoke(bad.IDs()[0], bad.NotAfter())
+			a.flow(files[1], flowgw.Permit{Topic: topic, Channel: "b", Audience: []string{b.id}})
+			b.flow(files[0], flowgw.Permit{Topic: topic, Channel: "z"})
+			b.flow(files[1], flowgw.Permit{Topic: topic, Channel: "a"})
+			rev := b.flow("third", flowgw.Permit{Topic: topic, Channel: "closed"})
+			r.rev.Revoke(rev.IDs()[0], rev.NotAfter())
+			if len(a.connect(b.id).Transfers) != 1 || len(b.connect(a.id).Transfers) != 1 {
+				t.Fatal("同一需求有多个端口")
+			}
+			sub := a.next("subscribe")
+			open := b.next("open")
+			sender, receiver := a.panel().Transfers[0], b.panel().Transfers[0]
+			if sender.ID != sub.ID || receiver.ID != open.ID || sender.Channel != "b" || receiver.Channel != "a" || sub.Target != b.id {
+				t.Fatal("选择受文件名影响或目标不符")
+			}
+			if r.uploads.Load() != 0 || r.downloads.Load() != 2 {
+				t.Fatal("绑定前打开了上行，或没有登记所有可用下行")
+			}
+			b.event("retry")
+			if p := b.panel(); p.Message != "" || len(p.Transfers) != 1 || p.Transfers[0].ID != open.ID {
+				t.Fatal("重试导致重复订阅")
+			}
+			a.deliver(sub.ID, 1, "first")
+			m := b.next("data")
+			if m.ID != open.ID || m.Stream != open.Stream || string(m.Value) != `"first"` || r.uploads.Load() != 1 || r.downloads.Load() != 2 {
+				t.Fatal("未使用确认过的连接")
+			}
+			b.event(map[string]string{"stop": open.ID})
+			if b.next("close").ID != open.ID || a.next("unsubscribe").ID != sub.ID {
+				t.Fatal("单独结束接收未解除绑定")
+			}
+		})
+	}
+}
+
+func TestLinkRejectsAmbiguousDemandOnly(t *testing.T) {
+	r := newRoom(t)
+	a, b, c := r.start(t), r.start(t), r.start(t)
+	topic := textTopic(a, "source")
+	a.flow("narrow", flowgw.Permit{Topic: topic, Channel: "up-a", Audience: []string{b.id}})
+	a.flow("wide", flowgw.Permit{Topic: topic, Channel: "up-b", Audience: []string{b.id, c.id}})
+	down := flowgw.Permit{Topic: topic, Channel: "down"}
+	b.flow("recv", down)
+	c.flow("recv", down)
+	a.connect(b.id, c.id)
+	b.connect(a.id)
+	if p := a.panel(); !strings.Contains(p.Message, "已拒绝") {
+		t.Fatal("没有明确拒绝受众不同的歧义")
+	}
+	if p := b.panel(); p.Transfers[0].Active || p.Message == "" {
+		t.Fatal("歧义时接收未结束")
+	}
+	c.connect(a.id)
+	sub := a.next("subscribe")
+	if sub.Target != c.id {
+		t.Fatal("订阅包含未就绪或已拒绝的成员")
+	}
+	c.next("open")
+	a.deliver(sub.ID, 2, "ok")
+	if string(c.next("data").Value) != `"ok"` {
+		t.Fatal("无歧义的需求受影响")
+	}
+}
+
+func TestLinkNewReceiverRequiresBindingAndCanStopIndependently(t *testing.T) {
+	r := newRoom(t)
+	a, b, c := r.start(t), r.start(t), r.start(t)
+	topic := textTopic(a, "shared")
+	a.flow("send", flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id, c.id}})
+	down := flowgw.Permit{Topic: topic, Channel: "down"}
+	b.flow("recv", down)
+	c.flow("recv", down)
+	a.connect(b.id, c.id)
+	b.connect(a.id)
+	old := a.next("subscribe")
+	state := a.panel().Transfers[0]
+	if old.Target != b.id || len(state.Audience) != 2 || !slices.Equal(state.Ready, []string{b.id}) {
+		t.Fatal("凭证受众与实际 Ready 名单混淆")
+	}
+	b.next("open")
+	a.deliver(old.ID, 11, "before")
+	b.next("data")
+	c.connect(a.id)
+	if a.next("unsubscribe").ID != old.ID {
+		t.Fatal("旧目标未撤销")
+	}
+	sub := a.next("subscribe")
+	if sub.ID == old.ID || !strings.Contains(sub.Target, b.id) || !strings.Contains(sub.Target, c.id) {
+		t.Fatal("新名单未请求重新绑定")
+	}
+	if row := a.panel().Transfers[0]; row.ID != sub.ID || !slices.Equal(row.Ready, []string{b.id}) {
+		t.Fatal("等待确认的成员被计入 Ready")
+	}
+	a.deliver(old.ID, 11, "stale")
+	a.send(plugin.Message{Op: "end", ID: old.ID, Stream: 11})
+	a.deliver(sub.ID, 12, "approved")
+	if string(b.next("data").Value) != `"approved"` {
+		t.Fatal("发出了旧目标的数据")
+	}
+	c.next("open")
+	if row := a.panel().Transfers[0]; len(row.Ready) != 2 {
+		t.Fatal("未更新 Ready")
+	}
+	a.deliver(sub.ID, 12, "both")
+	if string(b.next("data").Value) != `"both"` {
+		t.Fatal("第一个成员意外退出")
+	}
+	got := string(c.next("data").Value)
+	if got == `"approved"` {
+		got = string(c.next("data").Value)
+	}
+	if got != `"both"` {
+		t.Fatal("新成员收到旧内容")
+	}
+	a.event(map[string]string{"stop": sub.ID, "receiver": c.id})
+	c.next("close")
+	if row := a.panel().Transfers[0]; row.ID != sub.ID || !slices.Equal(row.Ready, []string{b.id}) || len(row.Audience) != 2 {
+		t.Fatal("单人退出改变了其他成员或授权")
+	}
+	a.deliver(sub.ID, 12, "last")
+	if string(b.next("data").Value) != `"last"` || r.uploads.Load() != 1 {
+		t.Fatal("原有上行没有被复用")
+	}
+	a.event(map[string]string{"stop": sub.ID})
+	a.next("unsubscribe")
+	b.next("close")
+}
+
+func TestLinkTwoSourcesWithSameChannelNames(t *testing.T) {
+	r := newRoom(t)
+	a, b := r.start(t), r.start(t)
+	for _, track := range []string{"first", "second"} {
+		topic := textTopic(a, track)
+		a.flow(track, flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id}})
+		b.flow(track, flowgw.Permit{Topic: topic, Channel: "down"})
+	}
+	a.connect(b.id)
+	b.connect(a.id)
+	a.next("subscribe")
+	a.next("subscribe")
+	sending := a.panel().Transfers
+	b.next("open")
+	b.next("open")
+	receiving := b.panel().Transfers
+	if len(sending) != 2 || len(receiving) != 2 || sending[0].ID == sending[1].ID || receiving[0].ID == receiving[1].ID {
+		t.Fatal("两个来源没有独立的订阅")
+	}
+	for i, row := range sending {
+		if row.Track != receiving[i].Track {
+			t.Fatal("发送和接收来源不符")
+		}
+		a.deliver(row.ID, uint64(i+1), row.Track)
+		got := b.next("data")
+		if got.ID != receiving[i].ID || string(got.Value) != `"`+row.Track+`"` {
+			t.Fatal("内容跨来源")
+		}
+	}
+	a.event(map[string]string{"stop": sending[0].ID})
+	if a.next("unsubscribe").ID != sending[0].ID || b.next("close").ID != receiving[0].ID {
+		t.Fatal("撤销了错误的订阅")
+	}
+	a.deliver(sending[0].ID, 1, "stale")
+	a.deliver(sending[1].ID, 2, "still live")
+	if got := b.next("data"); got.ID != receiving[1].ID || string(got.Value) != `"still live"` {
+		t.Fatal("其他实例受影响")
+	}
+}
