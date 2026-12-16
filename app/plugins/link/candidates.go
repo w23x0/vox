@@ -13,13 +13,11 @@ import (
 func (x *connection) candidates(t *transfer, m plugin.Message) {
 	var c plugin.Candidates
 	if m.Revision == 0 || plugin.Decode(m.Value, &c) != nil || !plugin.ID(c.Input) {
-		x.stop(t)
-		x.status = "无法读取本机授权的候选。"
+		x.stop(t, "无法读取本机授权的候选。")
 		return
 	}
 	if t.choice != "" && !containsChoice(c, t.choice) {
-		x.status = "请为新增接收者选择与共享中相同的来源和处理，或停止后重新发起。"
-		x.bind(t)
+		x.reselect(t, "请为新增接收者选择与共享中相同的来源和处理，或停止后重新发起。")
 		return
 	}
 	t.revision, t.approval = m.Revision, c
@@ -30,8 +28,7 @@ func (x *connection) candidates(t *transfer, m plugin.Message) {
 		// 未限定语种的原样传送仍按凭证声明，不能更换信息类型。
 		want := t.p.Input()
 		if input.Info.Kind != want.Kind || want.Language != "" && input.Info.Language != want.Language {
-			x.stop(t)
-			x.status = "来源与上行授权不符。"
+			x.stop(t, "来源与上行授权不符。")
 			return
 		}
 		input.Info = want
@@ -47,8 +44,7 @@ func (x *connection) candidates(t *transfer, m plugin.Message) {
 	if t.p.Channel != "" {
 		selected, err := ep.OnChannel(t.p.Channel)
 		if err != nil {
-			x.stop(t)
-			x.status = "原上行已失效，请重新选择。"
+			x.stop(t, "原上行已失效，请重新选择。")
 			return
 		}
 		ep = selected
@@ -59,14 +55,21 @@ func (x *connection) candidates(t *transfer, m plugin.Message) {
 		}
 		ex, err := ep.OfferLocal(x.ctx, r.requested, []routing.Input{input}, models)
 		if err != nil {
-			x.status = "无法提交本机能力和候选通道，请检查授权。"
-			r.stopping = true
-			_ = x.session.Cancel(x.ctx, id)
+			_ = x.reject(id, r, "无法提交本机能力和候选通道，请检查授权。")
 			continue
 		}
 		r.exchange = ex
 	}
 	x.activate(t)
+}
+
+func (x *connection) reselect(t *transfer, reason string) {
+	for _, r := range x.requests {
+		if r.ep == t.ep && !r.attached && !r.stopping {
+			x.fail(r.ep, r.receiver, reason)
+		}
+	}
+	x.bind(t)
 }
 
 func containsChoice(c plugin.Candidates, id string) bool {
@@ -112,14 +115,15 @@ func (x *connection) activate(t *transfer) {
 		return
 	}
 	if !containsChoice(t.approval, t.choice) {
-		x.status = "当前候选与已确认的处理不符，请重新选择。"
-		x.bind(t)
+		x.reselect(t, "当前候选与已确认的处理不符，请重新选择。")
 		return
 	}
 	t.active = true
 	for _, r := range x.requests {
-		if r.ep == t.ep {
+		if r.ep == t.ep && !r.attached {
 			r.attached = true
+			// Ready 后仍可能因共享名单变化要求重新选择。
+			delete(x.failures[r.ep], r.receiver)
 		}
 	}
 	x.emit(plugin.Message{Op: "activate", ID: t.port, Revision: t.revision, Choice: t.choice})

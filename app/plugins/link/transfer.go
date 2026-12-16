@@ -252,7 +252,7 @@ func (x *connection) stopEvent(m plugin.Message) {
 			continue
 		}
 		if action.Receiver == "" {
-			x.stop(t)
+			x.stop(t, "")
 			x.update()
 			return
 		}
@@ -260,8 +260,8 @@ func (x *connection) stopEvent(m plugin.Message) {
 			if r.ep == t.ep && r.receiver == action.Receiver {
 				r.stopping = true
 				if err := x.session.Cancel(x.ctx, id); err != nil {
-					x.stop(t)
-					x.status = "未能确认成员退出，已停止这一路发送。"
+					x.fail(r.ep, r.receiver, "未能确认成员退出，已停止这一路发送。")
+					x.stop(t, "")
 					x.update()
 				}
 				return
@@ -271,7 +271,7 @@ func (x *connection) stopEvent(m plugin.Message) {
 }
 
 func (x *connection) update() {
-	panel := panelState{Phase: "connected", Server: x.address, Message: x.status}
+	panel := panelState{Phase: "connected", Server: x.address}
 	for _, ep := range x.endpoints {
 		p := ep.Scope()
 		src := p.Topic.Source
@@ -284,6 +284,14 @@ func (x *connection) update() {
 		}
 		if row.Sending {
 			row.Peer = ""
+		}
+		for receiver, reason := range x.failures[ep] {
+			row.Failures = append(row.Failures, failureState{Receiver: receiver, Reason: reason})
+		}
+		slices.SortFunc(row.Failures, func(a, b failureState) int { return strings.Compare(a.Receiver, b.Receiver) })
+		// 兼容只读取 message 的视图，始终从尚未解决的问题生成提示。
+		if panel.Message == "" && len(row.Failures) > 0 {
+			panel.Message = row.Failures[0].Reason
 		}
 		if t := x.links[ep]; t != nil {
 			row.ID, row.Channel, row.Active = t.port, t.p.Channel, t.active

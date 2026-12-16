@@ -41,6 +41,7 @@ type flowState struct {
 	Audience  []string        `json:"audience,omitempty"`
 	Ready     []string        `json:"ready"`
 	Routes    []routeState    `json:"routes,omitempty"`
+	Failures  []failureState  `json:"failures,omitempty"`
 	Model     string          `json:"model,omitempty"`
 	Payment   routing.Payment `json:"payment,omitempty"`
 	Sending   bool            `json:"sending"`
@@ -49,6 +50,11 @@ type flowState struct {
 	Kind      string          `json:"kind"`
 	Language  string          `json:"language,omitempty"`
 	Peer      string          `json:"peer"`
+}
+
+type failureState struct {
+	Receiver string `json:"receiver,omitempty"` // 发送时区分同一端点的接收成员
+	Reason   string `json:"reason"`
 }
 
 func (send emit) panel(state panelState) {

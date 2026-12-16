@@ -134,7 +134,7 @@ func (c *client) event(v any) {
 	c.send(plugin.Message{Op: "event", ID: "connection", Value: raw})
 }
 
-func (c *client) approveText(sub plugin.Message) {
+func (c *client) offerText(sub plugin.Message) {
 	c.t.Helper()
 	if sub.Negotiation == "" {
 		c.t.Fatal("缺少协商标识")
@@ -142,6 +142,11 @@ func (c *client) approveText(sub plugin.Message) {
 	raw, err := json.Marshal(plugin.Candidates{Input: sub.Negotiation, Info: routing.Info{Kind: routing.Text}})
 	must(c.t, err)
 	c.send(plugin.Message{Op: "candidates", ID: sub.ID, Revision: 7, Value: raw})
+}
+
+func (c *client) approveText(sub plugin.Message) {
+	c.t.Helper()
+	c.offerText(sub)
 	got := c.next("activate")
 	if got.ID != sub.ID || got.Revision != 7 || got.Choice != sub.Negotiation {
 		c.t.Fatal("未按本次授权激活", got)
@@ -269,8 +274,14 @@ func TestLinkRejectsAmbiguousDemandOnly(t *testing.T) {
 	c.flow("recv", down)
 	a.connect(b.id, c.id)
 	b.connect(a.id)
-	if p := a.panel(); !strings.Contains(p.Message, "已拒绝") {
+	p := a.panel()
+	if !strings.Contains(p.Message, "已拒绝") {
 		t.Fatal("没有明确拒绝受众不同的歧义")
+	}
+	for _, row := range p.Transfers {
+		if len(row.Failures) != 1 || row.Failures[0].Receiver != b.id {
+			t.Fatal("冲突的授权没有标明被拒绝的成员", row)
+		}
 	}
 	if p := b.panel(); p.Transfers[0].Active || p.Message == "" {
 		t.Fatal("歧义时接收未结束")
@@ -285,6 +296,129 @@ func TestLinkRejectsAmbiguousDemandOnly(t *testing.T) {
 	a.deliver(sub.ID, 2, "ok")
 	if string(c.next("data").Value) != `"ok"` {
 		t.Fatal("无歧义的需求受影响")
+	}
+}
+
+func TestLinkRetryKeepsOtherSourceFailure(t *testing.T) {
+	r := newRoom(t)
+	a, b, c := r.start(t), r.start(t), r.start(t)
+	// 两个来源同名同通道。a 尚未上线，c 不在本次会话的授权名单内。
+	topic := textTopic(a, "same")
+	a.flow("up", flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id}})
+	b.flow("first", flowgw.Permit{Topic: topic, Channel: "down"})
+	b.flow("second", flowgw.Permit{Topic: textTopic(c, "same"), Channel: "down"})
+	b.connect(a.id)
+	failed := b.panel().Transfers
+	if len(failed) != 2 || failed[0].Peer != a.id || failed[1].Peer != c.id ||
+		len(failed[0].Failures) != 1 || len(failed[1].Failures) != 1 ||
+		!strings.Contains(failed[0].Failures[0].Reason, "断开") || !strings.Contains(failed[1].Failures[0].Reason, "授权") {
+		t.Fatal("未按来源保留各自的失败", failed)
+	}
+
+	a.connect(b.id)
+	b.event("retry")
+	pending := b.panel()
+	for i, row := range pending.Transfers {
+		if !slices.Equal(row.Failures, failed[i].Failures) {
+			t.Fatal("仅发起重试就改掉了原来的失败", row)
+		}
+	}
+	a.approveText(a.next("subscribe"))
+	open := b.next("open")
+	p := b.panel()
+	if p.Transfers[0].ID != open.ID || len(p.Transfers[0].Failures) != 0 ||
+		!slices.Equal(p.Transfers[1].Failures, failed[1].Failures) || p.Message != failed[1].Failures[0].Reason {
+		t.Fatal("重试成功后应只留下另一来源的问题", p)
+	}
+	b.event("disconnect")
+	b.next("close")
+	if idle := b.panel(); idle.Phase != "idle" || len(idle.Transfers) != 0 || idle.Message == p.Message {
+		t.Fatal("断开后仍保留失败", idle)
+	}
+	a.next("unsubscribe")
+	fresh := b.connect(a.id, c.id)
+	if fresh.Message != "" || len(fresh.Transfers[1].Failures) != 0 {
+		t.Fatal("新连接沿用了旧连接的失败", fresh)
+	}
+}
+
+func TestLinkSharedFailureClearsOnlyForRecoveredMember(t *testing.T) {
+	var busy atomic.Bool
+	r := newRoomWithCheck(t, func(node.Caller, node.Request) error {
+		if busy.Load() {
+			return node.ErrLimit
+		}
+		return nil
+	})
+	a, b, c := r.start(t), r.start(t), r.start(t)
+	topic := textTopic(a, "shared")
+	a.flow("send", flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id, c.id}})
+	for _, receiver := range []*client{b, c} {
+		receiver.flow("recv", flowgw.Permit{Topic: topic, Channel: "down"})
+	}
+	a.connect(b.id, c.id)
+	busy.Store(true)
+	b.connect(a.id)
+	a.offerText(a.next("subscribe"))
+	a.next("unsubscribe")
+	failed := a.panel().Transfers[0].Failures
+	down := b.panel().Transfers[0].Failures
+	if len(failed) != 1 || failed[0].Receiver != b.id || failed[0].Reason == "" ||
+		len(down) != 1 || down[0].Reason != failed[0].Reason {
+		t.Fatal("未在收发两端标出失败的需求", failed, down)
+	}
+
+	c.connect(a.id)
+	a.offerText(a.next("subscribe"))
+	a.next("unsubscribe")
+	both := a.panel().Transfers[0]
+	if len(both.Failures) != 2 || both.Failures[0].Receiver != both.Audience[0] || both.Failures[1].Receiver != both.Audience[1] {
+		t.Fatal("同一端点的两个成员应分别保留失败", both)
+	}
+	if len(c.panel().Transfers[0].Failures) != 1 {
+		t.Fatal("第二个成员未收到失败提示")
+	}
+	busy.Store(false)
+	c.event("retry")
+	a.approveText(a.next("subscribe"))
+	c.next("open")
+	if row := a.panel().Transfers[0]; !slices.Equal(row.Ready, []string{c.id}) || !slices.Equal(row.Failures, failed) {
+		t.Fatal("另一成员成功后丢失原失败", row)
+	}
+	a.event("retry")
+	if p := a.panel(); p.Message == "" || !slices.Equal(p.Transfers[0].Failures, failed) {
+		t.Fatal("重试接收抹掉了发送问题", p)
+	}
+	b.event("retry")
+	if p := b.panel(); !slices.Equal(p.Transfers[0].Failures, down) {
+		t.Fatal("尚未确认就清除了接收失败", p)
+	}
+	a.next("unsubscribe")
+	a.approveText(a.next("subscribe"))
+	b.next("open")
+	sender, receiver := a.panel(), b.panel()
+	if len(sender.Transfers[0].Ready) != 2 || !receiver.Transfers[0].Active ||
+		len(sender.Transfers[0].Failures) != 0 || len(receiver.Transfers[0].Failures) != 0 ||
+		sender.Message != "" || receiver.Message != "" {
+		t.Fatal("同一成员恢复后仍显示失败", sender, receiver)
+	}
+}
+
+func TestLinkEndReasonUsesOnlyVerifiedNoRouteText(t *testing.T) {
+	e := flowgw.Event{Kind: flowgw.Ended, Reason: "no_route", SelectionReason: "候选路径均被排除"}
+	if got := endReason(e, false); got != e.SelectionReason {
+		t.Fatal("未采用本机复算的失败理由", got)
+	}
+	e.SelectionReason = ""
+	if got := endReason(e, false); got == "" || strings.Contains(got, "no_route") {
+		t.Fatal("缺少安全兜底", got)
+	}
+	e.SelectionReason = "unexpected-text"
+	for _, code := range []string{"denied", "offline", "untrusted-token"} {
+		e.Reason = code
+		if got := endReason(e, false); got == "" || strings.Contains(got, code) || strings.Contains(got, e.SelectionReason) {
+			t.Fatal("错误展示了未经核实的原因", got)
+		}
 	}
 }
 

@@ -39,7 +39,16 @@ type connection struct {
 	links     map[*flowgw.Endpoint]*transfer
 	requests  map[string]*request
 	events    chan incoming
-	status    string
+	failures  map[*flowgw.Endpoint]map[string]string
+}
+
+// 重试会更换需求 ID，共享时也会更换端口。只在本次连接的原授权端点内
+// 按接收成员记住失败；下行只有本机一项，receiver 留空。
+func (x *connection) fail(ep *flowgw.Endpoint, receiver, reason string) {
+	if x.failures[ep] == nil {
+		x.failures[ep] = make(map[string]string)
+	}
+	x.failures[ep][receiver] = reason
 }
 
 func dial(ctx context.Context, address string) (stream.Conn, error) {
@@ -71,7 +80,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 	x := &connection{
 		config: c, ctx: ctx, session: s, emit: send, serial: serial,
 		endpoints: endpoints, links: make(map[*flowgw.Endpoint]*transfer), requests: make(map[string]*request),
-		events: make(chan incoming, 32),
+		events: make(chan incoming, 32), failures: make(map[*flowgw.Endpoint]map[string]string),
 	}
 	defer func() {
 		for _, r := range x.requests {
@@ -112,7 +121,6 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 				case "disconnect":
 					return "已断开，收发权限已收回。"
 				case "retry":
-					x.status = ""
 					x.subscribe()
 					x.update()
 				default:
@@ -129,8 +137,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 			case "end", "deliver":
 				for _, t := range x.links {
 					if m.Op == "end" && t.retained != nil && m.ID == t.retained.port {
-						x.stop(t)
-						x.status = "共享的来源或处理已结束，请重新选择。"
+						x.stop(t, "共享的来源或处理已结束，请重新选择。")
 						x.update()
 						break
 					}
@@ -138,12 +145,10 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 						continue
 					}
 					if m.Op == "end" {
-						x.stop(t)
-						x.status = "这一路发送已结束，其他连接保持不变。"
+						x.stop(t, "这一路发送已结束，其他连接保持不变。")
 						x.update()
 					} else if t.active && x.send(t, m) != nil {
-						x.stop(t)
-						x.status = "这一路发送已结束，请检查来源、授权、模型和额度。"
+						x.stop(t, "这一路发送已结束，请检查来源、授权、模型和额度。")
 						x.update()
 					}
 					break
@@ -163,17 +168,17 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 				continue
 			}
 			if item.err != nil {
-				x.lost(t)
+				var reason string
 				if !errors.Is(item.err, io.EOF) {
-					x.status = "一路传输中断或授权已失效。"
+					reason = "一路传输中断或授权已失效。"
 				}
+				x.lost(t, reason)
 				x.update()
 				continue
 			}
 			data, err := plugin.Value(item.frame)
 			if err != nil {
-				x.stop(t)
-				x.status = "无法读取这一路的编码。"
+				x.stop(t, "无法读取这一路的编码。")
 				x.update()
 				continue
 			}
@@ -191,7 +196,7 @@ func (x *connection) subscribe() {
 			return dial(ctx, x.address)
 		})
 		if err != nil {
-			x.status = "没有可用的接收通道，请检查网络和授权。"
+			x.fail(ep, "", "没有可用的接收通道，请检查网络和授权。")
 			continue
 		}
 		x.requests[ex.ID()] = &request{ep: ep, exchange: ex}
@@ -212,7 +217,12 @@ func (x *connection) offer(e flowgw.Event) error {
 	ep, err := x.endpoints.Match(e.Demand)
 	if err != nil {
 		if errors.Is(err, flowgw.ErrAmbiguousPermit) {
-			x.status = "同一需求匹配不同的受众或加工授权，已拒绝。请明确选择一组凭证后重新连接。"
+			// 给每份冲突的授权标出同一成员，不替用户选其中一份。
+			for _, candidate := range x.endpoints {
+				if _, err := (flowgw.Endpoints{candidate}).Match(e.Demand); err == nil {
+					x.fail(candidate, e.Demand.Receiver, "同一需求匹配不同的受众或加工授权，已拒绝。请明确选择一组凭证后重新连接。")
+				}
+			}
 		}
 		return x.session.Cancel(x.ctx, e.ID)
 	}
@@ -232,16 +242,20 @@ func (x *connection) requestBinding(ep *flowgw.Endpoint) {
 
 // 数据连接先于控制回执结束时，只撤销依赖旧上行的需求。尚未提交候选的
 // 接收者从新的空白绑定开始，不能继承旧模型、通道和排队中的帧。
-func (x *connection) lost(t *transfer) {
-	x.endTransfer(t, true)
+func (x *connection) lost(t *transfer, reason string) {
+	x.endTransfer(t, true, reason)
 }
 
-func (x *connection) stop(t *transfer) {
-	x.endTransfer(t, false)
+func (x *connection) stop(t *transfer, reason string) {
+	x.endTransfer(t, false, reason)
 }
 
-func (x *connection) endTransfer(t *transfer, keepPending bool) {
+func (x *connection) endTransfer(t *transfer, keepPending bool, reason string) {
 	x.drop(t)
+	if reason != "" && !t.ep.Sending() {
+		// 正常结束通知可能已移除需求，最后一帧仍有可能出错。
+		x.fail(t.ep, "", reason)
+	}
 	pending := false
 	for id, r := range x.requests {
 		if r.ep != t.ep {
@@ -250,6 +264,9 @@ func (x *connection) endTransfer(t *transfer, keepPending bool) {
 		if keepPending && r.exchange == nil && !r.stopping {
 			pending = true
 			continue
+		}
+		if reason != "" && r.receiver != "" && !r.stopping {
+			x.fail(r.ep, r.receiver, reason)
 		}
 		r.close()
 		_ = x.session.Cancel(x.ctx, id)
@@ -265,36 +282,37 @@ func (x *connection) handle(e flowgw.Event) error {
 		return x.offer(e)
 	}
 	r := x.requests[e.ID]
-	if r == nil {
+	// 主动撤回时，已在路上的提案或确认不能再产生失败提示或清掉旧提示。
+	if r == nil || r.stopping && e.Kind != flowgw.Ended {
 		return nil
 	}
 	t := x.links[r.ep]
 	switch e.Kind {
 	case flowgw.Proposed:
 		channel := r.exchange.Channel(e)
-		if channel == "" || r.stopping {
-			return x.session.Cancel(x.ctx, e.ID)
+		if channel == "" {
+			return x.reject(e.ID, r, "提案与本次通道授权不符，已拒绝。")
 		}
 		if r.ep.Sending() {
 			// 一次上行只能执行一条相同的本机路径。不能用另一个订阅的
 			// 许可改掉正在共享的来源、模型或通道。
 			choice := localChoice(e.Path)
 			if t == nil || choice == "" || t.choice != "" && (t.choice != choice || t.p.Channel != channel) {
-				x.status = "新需求与共享中的处理或通道不符，请重新发起。"
-				return x.session.Cancel(x.ctx, e.ID)
+				return x.reject(e.ID, r, "新需求与共享中的处理或通道不符，请重新发起。")
 			}
 			t.choice, t.p.Channel = choice, channel
 		}
 		r.route = routeOf(e)
 		if err := r.exchange.Accept(x.ctx, e); err != nil {
-			return x.session.Cancel(x.ctx, e.ID)
+			return x.reject(e.ID, r, "未能确认本次提案，请检查授权后重试。")
 		}
 	case flowgw.Ready:
 		chosen, err := r.exchange.Ready(e)
 		if err != nil {
-			return x.session.Cancel(x.ctx, e.ID)
+			return x.reject(e.ID, r, "未能核实已确认的通道，请重新发起。")
 		}
 		r.ready = true
+		delete(x.failures[r.ep], r.receiver)
 		if r.ep.Sending() {
 			t.data = chosen.Data
 			x.activate(t)
@@ -318,7 +336,7 @@ func (x *connection) handle(e flowgw.Event) error {
 			if len(x.receivers(t, false)) == 0 {
 				x.drop(t)
 			} else if r.ready && len(x.receivers(t, true)) == 0 {
-				x.lost(t)
+				x.lost(t, "")
 			} else if t.revision == 0 {
 				// 等待选择期间名单缩小，旧提示和对旧提示的答复也应一起失效。
 				x.refreshBinding(t)
@@ -326,20 +344,45 @@ func (x *connection) handle(e flowgw.Event) error {
 				x.activate(t)
 			}
 		}
-		switch e.Reason {
-		case "timeout":
-			x.status = "等待选择或确认超时，可重新请求接收。"
-		case "no_route", "unavailable", "denied":
-			x.status = "当前来源、模型或通道不可用，请检查授权和额度后重试。"
-		case "offline":
-			x.status = "来源或通道已断开，可在恢复后重新请求接收。"
-		case "cancelled":
-			if !r.ep.Sending() {
-				x.status = "对方已拒绝或撤回发送，可在确认来源和授权后重试。"
-			}
-		case "busy", "duplicate":
-			x.status = "需求已存在或会话繁忙，请稍后重试。"
+		if reason := endReason(e, r.ep.Sending() || r.stopping); reason != "" {
+			x.fail(r.ep, r.receiver, reason)
 		}
 	}
 	return nil
+}
+
+func (x *connection) reject(id string, r *request, reason string) error {
+	x.fail(r.ep, r.receiver, reason)
+	r.stopping = true
+	return x.session.Cancel(x.ctx, id)
+}
+
+// Reason 是远端原因码。仅 no_route 的 SelectionReason 经本机复算，可直接显示。
+func endReason(e flowgw.Event, ignoreCancel bool) string {
+	switch e.Reason {
+	case "finished":
+		return ""
+	case "timeout":
+		return "等待选择或确认超时，可重新请求接收。"
+	case "no_route":
+		if e.SelectionReason != "" {
+			return e.SelectionReason
+		}
+		fallthrough
+	case "unavailable", "denied":
+		return "当前来源、模型或通道不可用，请检查授权和额度后重试。"
+	case "offline":
+		return "来源或通道已断开，可在恢复后重新请求接收。"
+	case "cancelled":
+		if ignoreCancel {
+			return ""
+		}
+		return "对方已拒绝或撤回发送，可在确认来源和授权后重试。"
+	case "busy", "duplicate":
+		return "需求已存在或会话繁忙，请稍后重试。"
+	case "too_large":
+		return "协商内容过大，请减少候选后重试。"
+	default:
+		return "这项需求已中断，请检查来源和授权后重试。"
+	}
 }
