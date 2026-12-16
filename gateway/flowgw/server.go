@@ -62,6 +62,7 @@ type match struct {
 	path                 routing.Path
 	timer                *time.Timer
 	up                   *stream.Grant
+	candidates           map[string]*reader
 	down                 *reader
 	prefix               string
 	group                *group
@@ -113,6 +114,7 @@ func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership,
 	}
 	s.mu.Unlock()
 	defer sc.Close()
+	var reply error
 	defer func() {
 		s.mu.Lock()
 		if s.members[m.key] == m {
@@ -122,6 +124,10 @@ func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership,
 			s.end(r, "offline")
 		}
 		s.mu.Unlock()
+		// 撤权时先停掉该成员的数据交付，再等控制连接写回原因。
+		if reply != nil {
+			_ = done(sc.Talk(), reply, nil)
+		}
 	}()
 	handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err := sc.Welcome(handshake, node.Welcome{})
@@ -169,11 +175,8 @@ func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership,
 	for {
 		select {
 		case <-ctx.Done():
-			err := context.Cause(ctx)
-			end, cancel := context.WithTimeout(context.Background(), time.Second)
-			_ = conn.SendDone(end, err, nil)
-			cancel()
-			return err
+			reply = context.Cause(ctx)
+			return reply
 		case msg := <-m.out:
 			wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := send(wait, conn, msg)
@@ -224,6 +227,16 @@ func (s *Server) handle(m *member, msg message) error {
 			}
 		}
 		r = &match{id: msg.ID, a: a, b: m, request: *msg.Need}
+		// 接收端先登记再请求。迟到的 offer 不能借用同名端口后来接入的连接。
+		if m.resolve == nil {
+			r.candidates = make(map[string]*reader)
+			for _, ch := range r.request.Receive.Channels {
+				if ch.Peer == server {
+					key := port{Topic{d.Source, ch.Info}, d.Receiver, ch.ID}
+					r.candidates[ch.ID] = s.readers[key]
+				}
+			}
+		}
 		m.requests[r.id] = r
 		a.requests[r.id] = r
 		r.timer = time.AfterFunc(30*time.Second, func() {
@@ -380,11 +393,9 @@ func (s *Server) resources(r *match, supply Supply, server string) (Service, map
 		rights[ch.ID] = g
 	}
 	for _, ch := range r.request.Receive.Channels {
-		if ch.Peer != server {
-			continue
-		}
-		key := port{Topic{d.Source, ch.Info}, d.Receiver, ch.ID}
-		if dst := s.readers[key]; dst != nil && dst.ctx.Err() == nil && dst.match == nil {
+		dst := r.candidates[ch.ID]
+		if dst != nil && s.readers[dst.key] == dst && dst.ctx.Err() == nil && dst.match == nil &&
+			s.authorized(dst.caller, dst.caller.Grant) {
 			svc.Subscriptions = append(svc.Subscriptions, ch.ID)
 		}
 	}
@@ -439,7 +450,6 @@ func (s *Server) propose(r *match, supply Supply, server string) {
 	path := decision.Paths[decision.Index].Path
 	r.path = path
 	if r.reserve == nil {
-		d := r.request.Demand
 		for i, step := range path.Steps {
 			h, ok := step.(routing.Hop)
 			if !ok {
@@ -449,14 +459,19 @@ func (s *Server) propose(r *match, supply Supply, server string) {
 				r.up = rights[h.ID]
 			}
 			if h.From == server {
-				r.down = s.readers[port{Topic{d.Source, h.Only}, d.Receiver, h.ID}]
+				r.down = r.candidates[h.ID]
 				// 相同起点、处理步骤和同一授权才能共享。接收端各自的下行和显示不参与。
 				r.prefix = routing.Path{Input: path.Input, Steps: path.Steps[:i]}.ID()
 			}
 		}
+		r.candidates = nil
 		if (r.up == nil) != (r.down == nil) {
 			s.end(r, "denied")
 			return
+		}
+		if r.down != nil {
+			// 等待双方确认时，获选的连接断开也要结束这项需求。
+			r.down.match = r
 		}
 	}
 	r.hash = digest(r.id, p, path)

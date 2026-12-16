@@ -27,7 +27,7 @@ type reader struct {
 	ctx    context.Context
 	stop   context.CancelCauseFunc
 	caller node.Caller
-	match  *match
+	match  *match // 获选时写一次，经 start 同步给交付端
 	start  chan *hub.Subscription
 }
 
@@ -41,18 +41,16 @@ type group struct {
 	stop             context.CancelCauseFunc
 	listeners        map[*match]*hub.Subscription
 	started, closing bool
+	delivered        bool // 至少一条下行已正常写完
 	timer            *time.Timer
 }
 
 func (s *Server) activate(r *match) (bool, bool) {
-	if r.a.ctx.Err() != nil || r.b.ctx.Err() != nil {
-		return false, false
-	}
 	if r.up == nil {
 		return false, true
 	}
 	dst := r.down
-	if dst == nil || dst.ctx.Err() != nil || dst.match != nil || s.readers[dst.key] != dst ||
+	if dst == nil || dst.ctx.Err() != nil || dst.match != r || s.readers[dst.key] != dst ||
 		!s.authorized(r.a.caller, r.up) || !s.authorized(dst.caller, dst.caller.Grant) {
 		return false, false
 	}
@@ -82,29 +80,47 @@ func (s *Server) activate(r *match) (bool, bool) {
 			s.groups = make(map[stream.TokenID]*group)
 		}
 		s.groups[id] = g
-		// 只有接收端已上线、发布端尚未接入时需要等待期限。
-		g.timer = time.AfterFunc(min(time.Until(r.up.NotAfter), 30*time.Second), func() {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if !g.started {
-				s.abort(g, "offline")
-			}
-		})
+		s.waitForUpload(g, r.a.caller, r.up)
 	}
 	sub := g.hub.Subscribe(queue.Reliable, 32)
 	g.listeners[r] = sub
-	dst.match = r
 	r.group = g
 	dst.start <- sub
 	return shared, true
 }
 
+// Ready 后、上行接入前，nodegw.Recheck 还看不到这张凭证。
+// 复用预留计时器复查，加入共享的需求不能延长原来的期限。
+func (s *Server) waitForUpload(g *group, caller node.Caller, grant *stream.Grant) {
+	wait := min(time.Until(grant.NotAfter), 30*time.Second)
+	deadline := time.Now().Add(wait)
+	if s.Check != nil {
+		wait = min(wait, 500*time.Millisecond)
+	}
+	g.timer = time.AfterFunc(wait, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.groups[g.id] != g || g.started {
+			return
+		}
+		if !time.Now().Before(deadline) || !s.authorized(caller, grant) {
+			s.abort(g, "offline")
+			return
+		}
+		g.timer.Reset(min(wait, time.Until(deadline)))
+	})
+}
+
 func (s *Server) detach(r *match) {
+	// 发出 Ended 前释放端口，不等旧连接写完结束消息。
+	if dst := r.down; dst != nil && dst.match == r {
+		delete(s.readers, dst.key)
+		dst.stop(node.ErrOffline)
+	}
 	g := r.group
 	if g == nil {
 		return
 	}
-	r.down.stop(node.ErrOffline)
 	g.listeners[r].Close()
 	delete(g.listeners, r)
 	if len(g.listeners) == 0 {
@@ -167,16 +183,8 @@ func (s *Server) listen(ctx context.Context, sc *node.ServerConn, p Permit) erro
 	}
 	s.readers[key] = dst
 	s.mu.Unlock()
-	reason := "offline"
-	defer func() {
-		s.mu.Lock()
-		delete(s.readers, key)
-		if dst.match != nil {
-			s.end(dst.match, reason)
-		}
-		s.mu.Unlock()
-	}()
 	if err := welcome(live, sc); err != nil {
+		s.unlisten(dst, err)
 		return err
 	}
 	tc := sc.Talk()
@@ -187,11 +195,31 @@ func (s *Server) listen(ctx context.Context, sc *node.ServerConn, p Permit) erro
 			stop(node.ErrBadRequest)
 		}
 	}()
-	err := dst.deliver(tc)
-	if err == nil {
-		reason = "finished"
+	if err := dst.deliver(tc); err != nil {
+		// 断线或撤权立即释放需求，错误回执可能还要等对端读取。
+		s.unlisten(dst, err)
+		return done(tc, err, nil)
 	}
-	return done(tc, err, nil)
+	err := done(tc, nil, nil)
+	s.unlisten(dst, err)
+	return err
+}
+
+func (s *Server) unlisten(dst *reader, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readers[dst.key] != dst {
+		return
+	}
+	switch {
+	case dst.match == nil:
+		delete(s.readers, dst.key)
+	case err != nil:
+		s.end(dst.match, "offline")
+	default:
+		dst.match.group.delivered = true
+		s.end(dst.match, "finished")
+	}
 }
 
 func (dst *reader) deliver(tc *node.TalkConn) error {
@@ -201,6 +229,7 @@ func (dst *reader) deliver(tc *node.TalkConn) error {
 		return context.Cause(dst.ctx)
 	case sub = <-dst.start:
 	}
+	r := dst.match
 	for {
 		select {
 		case <-dst.ctx.Done():
@@ -208,6 +237,10 @@ func (dst *reader) deliver(tc *node.TalkConn) error {
 		case f, ok := <-sub.C():
 			if err := context.Cause(dst.ctx); err != nil {
 				return err
+			}
+			// Recheck 已取消成员连接时，控制协程可能尚未执行 detach。
+			if r.a.ctx.Err() != nil || r.b.ctx.Err() != nil {
+				return node.ErrOffline
 			}
 			if !ok {
 				if sub.Err() != nil {
@@ -219,6 +252,9 @@ func (dst *reader) deliver(tc *node.TalkConn) error {
 			err := tc.SendFrame(write, f)
 			cancel()
 			if err != nil {
+				if cause := context.Cause(dst.ctx); cause != nil {
+					return cause
+				}
 				return node.ErrOffline
 			}
 		}
@@ -263,21 +299,28 @@ func (s *Server) publish(ctx context.Context, sc *node.ServerConn, p Permit) err
 	} else {
 		usage, err = s.Processor.ServeFlow(live, sc, p, put)
 	}
-	s.mu.Lock()
-	g.closing = true
-	if err != nil {
-		s.abort(g, "offline")
-	} else {
-		g.hub.Close()
-	}
-	s.mu.Unlock()
 	if err == nil {
-		// 收端读完末帧并回传结束后才向发布方确认完成。
+		err = context.Cause(live)
+	}
+	if err == nil {
+		s.mu.Lock()
+		g.closing = true
+		g.hub.Close()
+		s.mu.Unlock()
+		// 末帧还在下行队列里时，上行仍受撤权约束。
 		select {
 		case <-g.ctx.Done():
+			if !g.delivered {
+				err = node.ErrOffline
+			}
 		case <-ctx.Done():
 			err = context.Cause(ctx)
 		}
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.abort(g, "offline")
+		s.mu.Unlock()
 	}
 	return done(tc, err, usage)
 }
