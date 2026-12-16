@@ -61,7 +61,7 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 
 别的 Vox 节点连本机走节点入口 `/v1/node`，不用本机令牌（令牌只给本机程序），鉴权在节点协议里：对方出示本机签给它的凭证，并证明自己就是凭证绑定的那台机器。凭证过期、被撤销、绑定的不是它都会被拒；撤销对进行中的连接也生效（一秒内断开）。机器身份和凭证的格式见 `stream` 包，节点协议见 `node` 包。
 
-权限位的数值固定。2 是 `talk`（两端通话），8 是 `signal`（牵线），16 是 `caption`（指定收发方的译文字幕），32 是 `translate`（指定模型和额度的原声代译），64 是 `plan`（协商），128 是 `flow`（收发指定信息）。1 和 4 是保留位，带保留位的老凭证照常解析，不再授予相应权限。
+权限位的数值固定。2 是 `talk`（向个人节点发送文字），8 是 `signal`（牵线），16 是 `caption`（指定收发方的译文字幕），32 是 `translate`（指定模型和额度的原声代译），64 是 `plan`（协商），128 是 `flow`（收发指定信息）。1 和 4 是保留位，带保留位的老凭证照常解析，不再授予相应权限。
 
 - **内核命令行**：`vox -node` 开 `/v1/node`（和其余入口同一个端口）。签发 / 撤销：`vox token issue -rights talk -holder <对方 vox id> …`、`vox token revoke <凭证>`。
 
@@ -69,7 +69,7 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 
 `plan`、`caption`、`translate` 分开签发并绑定机器。服务端对这三类凭证以及牵线凭证按签发的到期时间停止使用。详见[多人协作与翻译服务](collaboration.md)。
 
-多人协议用 `session` 签发带会话与可协商成员名单的 `plan` 权限，和原双端协商的范围不同，不能混用。`flow` 凭证分别绑定发布者和每个接收者，指定来源、通道、信息类型和语言。代译时上行还需 `translate` 权限、模型和费用归属。每张凭证的范围最多 32 项，成员名单和受众均占用此限额。
+用 `session` 签发带会话与成员名单的 `plan` 权限。定向字幕凭证则指定单向的收发双方。两类凭证使用同一套会话协商消息，各自的授权范围不能互换。`flow` 凭证分别绑定发布者和每个接收者，指定来源、通道、信息类型和语言。代译时上行还需 `translate` 权限、模型和费用归属。每张凭证的范围最多 32 项，成员名单和受众均占用此限额。
 
 ## 译文字幕中继
 
@@ -107,11 +107,10 @@ Go 客户端用 `captiongw.Open` 连接。发送端可在本机模型启动前�
 
 ## 节点之间说话（talk）
 
-两个互相允许的节点，起点（B）说话、终点（A）看字。A 签给 B 一张 talk 凭证（`vox token issue -rights talk -holder <B 的 vox id>`），B 凭它连 A 的 `/v1/node`（或经常开节点牵线），走节点协议的 `talk`，实现在 `gateway/peergw`。会话开始时在两条路线中选一次。起点调时，B 调用模型并把字幕发给 A。终点调时，B 把语音交给 A，由 A 调用模型，结果留在 A。A 替 B 调时用 B 签的短期令牌（起点付费，A 每次连厂商前要一张新的）。B 给不了令牌时，只有 A 明确允许（`-peer-own <profile>`）才用 A 自己的模型。B 的长期密钥不离开 B。
+接收端 A 执行 `vox token issue -rights talk -holder <B 的机器 ID>`，将凭证私下交给发送端 B。A 用 `vox -node -peer-lang zh` 指定目标语种。B 用 `vox speak -url wss://A/v1/node -token-file a.token -profile <模型> [-source en] [-in voice.pcm]` 连接，也可以通过已授权的牵线服务连接。
 
-- A：`vox -node -peer-lang zh [-peer-token] [-peer-own <profile>]`。不给 `-peer-token` / `-peer-own` 时只收 B 调好的字幕（只允许起点调）。
-- B：`vox speak -url ws://A:8787/v1/node -token-file a.token -profile <模型> [-source en] [-in voice.pcm] [-force self|peer]`。决定中会列出估算依据和排除原因。
+B 用自己选定的模型处理输入。两台设备之间只发送文字帧和必要的会话消息。A 收不到原声或模型令牌，也不能替 B 调用模型。已有结果可用 Go 接口 `peergw.SpeakOptions{Relay: true}` 转发，语种沿用现有结果。需要委托服务器处理时，必须另行取得[受限代译权限](collaboration.md#使用用户临时授权)。
 
-`peergw.SpeakOptions.Latency` 可分别提供语音和字幕通道的单向耗时，也可提供起点调与终点调的完整首条译文和定稿样本。完整样本优先。缺少数据时按两机往返的一半估算传输，用模型就绪时间粗估首条，定稿时间保留未知。只有两条路线都可用且缺少足够样本时才需要额外探测。`talk` 的临时令牌机制用于原有双端协议。协作服务只开放[受限代译](collaboration.md#使用用户临时授权)中明确支持的授权方式。
+升级时请移除 `-peer-token`、`-peer-own`、`vox speak -text` 和 `-force`。这些参数现在会报错。`vox speak` 必须指定 `-profile`。旧版仅转发文字的起点可以继续连接，握手中携带代调或令牌字段的版本需要升级。Go 调用方请移除旧的 `Viewer.Policy`、`SpeakOptions.Text`、`Force` 和 `Latency` 设置，以及对 `Speaker.Decision` 的读取。缺少本机模型时返回 `peergw.ErrNoModel`。
 
-只用 echo 和本机回环验证过，没跨真机、没调真模型。
+本节仅用测试模型和本机回环验证过。没有跨真机，未调用真实厂商模型。

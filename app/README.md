@@ -18,3 +18,11 @@
 - [音频](audio)使用 PulseAudio 或提供 `pipewire-pulse` 的 PipeWire。全局热键使用 [GlobalShortcuts portal](shortcuts)。宿主只有在写入自启项或生成热键注册文件时才需要提供启动命令。
 - [语音输入](desktop/dictation.go)支持整段和实时识别。实时中断后可重发整段，可能重复计费。Wayland 剪贴板用 `wl-copy`，自动粘贴还需要 `ydotool` 或 `wtype`。X11 使用 `xclip` 或 `xsel` 和 `xdotool`。
 - 渠道、密钥、语音输入和插件设置默认在 `~/.config/vox/`。历史和可选的最近一段原始录音在 `~/.local/share/vox/`。插件设置只放普通选项或凭证路径，详见[本机插件接口](../docs/dev/plugins.md)。
+
+## 组合输入、处理和输出
+
+[`pipeline.StartPlan`](pipeline/pipeline.go) 接受一个 `Plan`。用 `Frames`、`Capture`、`Program` 或 `Microphone` 提供一路声音。用 `Translate` 指定处理模型，或通过 `Process.Open` 提供一份尚未启动的会话。传送原声需要显式选用 `Direct`。用 `To`、`Captions`、`Playback` 和 `VirtualMic` 分别配置去向。有限输入关闭后用 `Wait` 等待最后的输出，取消上下文或调用 `Stop` 会中断处理。旧 `Start`、`Listen` 和 `Speak` 设置仍可使用。
+
+`Models` 的第二个参数传 `nil` 会枚举租户的可见模型。传入列表时只使用其中列出的模型，空列表表示没有可用模型。`voxpipe` 的文件模式只有在指定 `-tts` 时才录制译音，文件和设备输入不能混用。
+
+`desktop.Core` 和 `voxpipe` 共用音频处理与交付。桌面宿主另行管理输入实例、配置快照、并发请求与逐项授权。程序原声只供选定的本机处理使用。外部程序通过[插件接口](../docs/dev/plugins.md)接入。现成的流可以直接交给被授权的去向。
