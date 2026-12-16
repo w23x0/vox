@@ -13,6 +13,7 @@ import (
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway/captiongw"
+	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
@@ -39,6 +40,7 @@ func (f *fixture) planning(relay bool, ten *engine.Tenant, p captiongw.Translati
 	}
 	planner := captiongw.NewPlanner(s, relay, translator, f.srv.Check)
 	f.srv.Plan = planner.Serve
+	f.srv.Session = planner.Sessions.ServeSession
 }
 func (f *fixture) planToken(id *stream.Identity) *stream.Token {
 	f.t.Helper()
@@ -545,5 +547,43 @@ func TestNoRouteKeepsVerifiedExclusions(t *testing.T) {
 	})
 	if !errors.Is(aerr, routing.ErrNoRoute) || !errors.Is(berr, routing.ErrNoRoute) || result.Index != -1 || len(result.Paths) == 0 || result.Paths[0].Excluded == "" {
 		t.Fatalf("missing verified no-route proposal %v %v %+v", aerr, berr, result)
+	}
+}
+
+// 即使服务、会话和机器都相同，两种凭证也不能互相占用席位或代收请求。
+func TestScopedAndMemberRequestsStayIsolated(t *testing.T) {
+	f := setup(t)
+	f.planning(false, nil, servicePolicy())
+	m := flowgw.Membership{Session: f.route.Session, Peers: []string{f.a.ID()}}
+	tok, err := m.Issue(f.srv.Identity, f.b.ID(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := flowgw.Join(f.ctx, f.dial(), node.DialOptions{Identity: f.b, Token: tok.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	supply := f.supply("mic")
+	need := f.need()
+	need.Inputs = []routing.Input{f.received(supply.Offer.Input.Source, 10)}
+	need.Models = []captiongw.Local{local(5)}
+	plan := f.agree(need, supply, "received", "local")
+	defer plan.close()
+	id, err := s.Request(f.ctx, flowgw.Request{Demand: plan.b.Proposal().Demand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.Recv(f.ctx)
+	if err != nil || e.ID != id || e.Kind != flowgw.Ended || e.Reason != "offline" {
+		t.Fatal(e, err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- plan.a.Finish() }()
+	if err := plan.b.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
 	}
 }
