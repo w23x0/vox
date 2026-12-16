@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"time"
@@ -57,23 +58,23 @@ func (s *Server) activate(r *match) (bool, bool) {
 	id := r.up.IDs[0]
 	g := s.groups[id]
 	shared := g != nil
-	if shared {
-		if g.prefix != r.prefix || g.closing || g.ctx.Err() != nil {
+	if shared && (g.prefix != r.prefix || g.closing || g.ctx.Err() != nil) {
+		return false, false
+	}
+	p, err := permit(r.up)
+	if err != nil {
+		return false, false
+	}
+	if p.Process != nil {
+		if s.Processor == nil {
 			return false, false
 		}
-	} else {
-		p, err := permit(r.up)
-		if err != nil {
+		// 共享已有调用不再申请额度，但从提案到确认期间模型授权仍可能失效。
+		if _, limit, err := s.Processor.Inspect(p, id); err != nil || limit && (!shared || !g.started) {
 			return false, false
 		}
-		if p.Process != nil {
-			if s.Processor == nil {
-				return false, false
-			}
-			if _, limit, err := s.Processor.Inspect(p, id); err != nil || limit {
-				return false, false
-			}
-		}
+	}
+	if !shared {
 		ctx, stop := context.WithCancelCause(context.Background())
 		g = &group{id: id, prefix: r.prefix, hub: hub.New(), ctx: ctx, stop: stop, listeners: make(map[*match]*hub.Subscription)}
 		if s.groups == nil {
@@ -196,14 +197,21 @@ func (s *Server) listen(ctx context.Context, sc *node.ServerConn, p Permit) erro
 			stop(node.ErrBadRequest)
 		}
 	}()
-	if err := dst.deliver(tc); err != nil {
-		// 断线或撤权立即释放需求，错误回执可能还要等对端读取。
-		s.unlisten(dst, err)
-		return done(tc, err, nil)
+	err := dst.deliver(tc)
+	if err == nil {
+		// 成功回执写完前仍可撤权。只有写入被取消时才改发断开原因。
+		write, cancel := context.WithTimeout(live, time.Second)
+		err = tc.SendDone(write, nil, nil)
+		cancel()
+		if err == nil || !errors.Is(err, live.Err()) {
+			s.unlisten(dst, err)
+			return err
+		}
+		err = context.Cause(live)
 	}
-	err := done(tc, nil, nil)
+	// 断线或撤权立即释放需求，错误回执可能还要等对端读取。
 	s.unlisten(dst, err)
-	return err
+	return done(tc, err, nil)
 }
 
 func (s *Server) unlisten(dst *reader, err error) {
@@ -293,15 +301,25 @@ func (s *Server) publish(ctx context.Context, sc *node.ServerConn, p Permit) err
 	tc := sc.Talk()
 	var err error
 	var usage *contract.Usage
+	abort := func() {
+		s.mu.Lock()
+		s.abort(g, "offline")
+		s.mu.Unlock()
+	}
 	if p.Process == nil {
 		if err = welcome(live, sc); err == nil {
 			err = relay(live, tc, put)
 		}
 	} else {
+		// 上行撤权时立即释放下行，处理器可能还在等待最终用量。
+		unwatch := context.AfterFunc(live, abort)
 		usage, err = s.Processor.ServeFlow(live, sc, p, put)
+		unwatch()
 	}
-	if err == nil {
-		err = context.Cause(live)
+	// Processor 可能只返回 ctx.Err()。还原撤权或最后一条下行离开的原因，
+	// 保留处理本身给出的限额和模型错误。
+	if cause := context.Cause(live); cause != nil && (err == nil || errors.Is(err, live.Err())) {
+		err = cause
 	}
 	if err == nil {
 		s.mu.Lock()
@@ -311,17 +329,14 @@ func (s *Server) publish(ctx context.Context, sc *node.ServerConn, p Permit) err
 		// 末帧还在下行队列里时，上行仍受撤权约束。
 		select {
 		case <-g.ctx.Done():
-			if !g.delivered {
-				err = node.ErrOffline
-			}
 		case <-ctx.Done():
-			err = context.Cause(ctx)
+		}
+		if err = context.Cause(ctx); err == nil && !g.delivered {
+			err = node.ErrOffline
 		}
 	}
 	if err != nil {
-		s.mu.Lock()
-		s.abort(g, "offline")
-		s.mu.Unlock()
+		abort()
 	}
 	return done(tc, err, usage)
 }
