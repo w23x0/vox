@@ -141,7 +141,7 @@ type Decision struct {
 var ErrNoRoute = errors.New("routing: 没有获准且可达的路线")
 
 // Choose 先检查完整路径，再按首条可用信息、定稿的时间排序。
-// 已知时间优先。相同或都未知时保持调用方的优先顺序。样本不能使未授权路径生效。
+// 已知时间优先。都未知时只比较同一输入且缺失相同步骤的分段，其余按声明顺序。
 func Choose(d Demand, paths []Path, samples Samples) (Decision, error) {
 	out := Decision{Index: -1, Paths: make([]Assessment, len(paths))}
 	for i, p := range paths {
@@ -151,7 +151,7 @@ func Choose(d Demand, paths []Path, samples Samples) (Decision, error) {
 				if !observed.Valid() {
 					reason = "端到端样本无效"
 				} else if observed != (Timing{}) {
-					timing = observed
+					timing = timing.withSample(observed)
 				}
 			}
 		}
@@ -170,6 +170,8 @@ func Choose(d Demand, paths []Path, samples Samples) (Decision, error) {
 		out.Reason = fmt.Sprintf("%s，首条 %s，定稿 %s", chosen.Path, chosen.Timing.First, chosen.Timing.Final)
 	case chosen.Timing.Final.Known():
 		out.Reason = fmt.Sprintf("%s，首条时间未知，定稿 %s", chosen.Path, chosen.Timing.Final)
+	case out.compareSegments():
+		out.Reason = out.Paths[out.Index].Path.String() + "，端到端时间未知，按相同未知项之外的首条耗时选择"
 	default:
 		out.Reason = chosen.Path.String() + "，端到端时间未知，按可用顺序选择"
 	}

@@ -159,3 +159,50 @@ func TestObserve(t *testing.T) {
 		t.Fatal(tm)
 	}
 }
+
+func TestCommonUnknownElapsed(t *testing.T) {
+	d, p := options()
+	// 已有输入的前段未知，剩余各段均可比较。
+	for i := range p {
+		p[i].Input.Elapsed = Timing{}
+	}
+	check := func(want int) {
+		t.Helper()
+		got, err := Choose(d, p, nil)
+		if err != nil || got.Index != want || got.Paths[want].Timing != (Timing{}) || !strings.Contains(got.Reason, "未知") {
+			t.Fatal(got, err)
+		}
+	}
+	check(2)
+	p[2].Input.ID = "another-copy"
+	check(1)
+	// 共同的本地转换也没有样本。不同模型不可据此宣称更快。
+	p = []Path{p[1], {Input: p[1].Input, Steps: []Step{p[1].Steps[0], p[1].Steps[1], p[1].Steps[2]}}}
+	for _, path := range p {
+		changeModel(path, 0, func(m *Model) { m.Elapsed = Timing{} })
+	}
+	changeHop(p[1], 1, func(h *Hop) { h.ID = "faster"; h.Delay = measured(5) })
+	check(1)
+	changeModel(p[1], 0, func(m *Model) { m.Name = "another-model" })
+	check(0)
+	changeModel(p[1], 0, func(m *Model) { m.Name = "live" })
+	changeHop(p[1], 1, func(h *Hop) { h.Allowed = 0 })
+	check(0)
+}
+
+func TestPartialReceiptDoesNotEraseConsistentSegmentTime(t *testing.T) {
+	d, p := options()
+	path := p[2]
+	estimated := func(ms int) Delay { return Delay{Duration: measured(ms).Duration, Basis: Estimated} }
+	for _, tc := range []struct{ given, want Timing }{
+		{Timing{First: measured(100)}, Timing{First: measured(100), Final: estimated(170)}},
+		{Timing{Final: measured(200)}, Timing{First: estimated(120), Final: measured(200)}},
+		{Timing{First: measured(200)}, Timing{First: measured(200)}},
+		{Timing{Final: measured(100)}, Timing{Final: measured(100)}},
+	} {
+		plan, err := Choose(d, []Path{path}, Samples{path.ID(): tc.given})
+		if err != nil || plan.Paths[0].Timing != tc.want {
+			t.Fatal(plan, err)
+		}
+	}
+}

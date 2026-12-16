@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -87,4 +88,71 @@ func (t *Timing) Observe(c contract.Caption, elapsed time.Duration) {
 	if c.Final && elapsed >= t.First.Duration {
 		t.Final = at
 	}
+}
+
+// withSample 分别采用接收方的首条和定稿时间。只有一项时保留另一项的
+// 分段估算，若两者时序矛盾则只使用样本。
+func (t Timing) withSample(sample Timing) Timing {
+	if sample.First.Known() {
+		t.First = sample.First
+	}
+	if sample.Final.Known() {
+		t.Final = sample.Final
+	}
+	if !t.Valid() {
+		return sample
+	}
+	return t
+}
+
+// knownFirst 仅在总耗时未知时用于比较同一份输入的候选。完整保留缺少
+// 计时的步骤，只有相同的未知项才能抵消。部分和不作为端到端时间返回。
+func (p Path) knownFirst() (time.Duration, []Step, bool) {
+	var total time.Duration
+	var missing []Step
+	for _, step := range p.Steps {
+		var delay Delay
+		switch s := step.(type) {
+		case Hop:
+			delay = s.Delay
+		case Model:
+			delay = s.Elapsed.First
+		}
+		if !delay.Known() {
+			missing = append(missing, step)
+			continue
+		}
+		total += delay.Duration
+		if total < 0 {
+			return 0, nil, false
+		}
+	}
+	return total, missing, true
+}
+
+// 没有任何完整计时可用时，以首条获准路径为基准。不同来源、不同的
+// 未计时转换或通道之间没有可比性，仍按声明顺序选择。
+func (d *Decision) compareSegments() bool {
+	base := d.Paths[d.Index].Path
+	best, missing, ok := base.knownFirst()
+	if !ok {
+		return false
+	}
+	compared := false
+	for i := d.Index + 1; i < len(d.Paths); i++ {
+		a := d.Paths[i]
+		if a.Excluded != "" || a.Input != base.Input {
+			continue
+		}
+		cost, unknown, ok := a.Path.knownFirst()
+		if !ok || !slices.Equal(missing, unknown) || cost == best {
+			continue
+		}
+		compared = true
+		if cost < best {
+			d.Index = i
+			best = cost
+		}
+	}
+	return compared
 }
