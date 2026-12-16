@@ -16,7 +16,7 @@ import (
 //	TokenIssuer  Model 实现：持有长期密钥的一方，签一张短期令牌（ShortToken）。
 //	TokenOpener  Driver 实现：拿到令牌的一方，用 ShortToken.Config 打开一个模型。
 //
-// 写成通用的：调用方拿起点的短期令牌调，不关心它是用户电脑上的节点还是以后服务器上的节点。
+// 接口只定义厂商令牌的签发与打开。Vox 用它授权服务端代译，个人节点直传不交换令牌。
 
 // TokenOptions 是签令牌的参数。
 type TokenOptions struct {

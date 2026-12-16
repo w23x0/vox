@@ -11,9 +11,10 @@
 //
 // 线上：hello 的 params 是 hello，welcome 的 talk 是 offer，之后
 //
-//	B → A  start，字幕帧……，done{error, usage}
+//	B → A  start，字幕帧……，done{error}
 //	A → B  done{error}（A 停止接收、拒绝或撤权时）
 //
+// 起点自己的模型用量只在本机通过 Speaker.Result 读取。
 // 这是旧版协议里「起点调」的那一段，和旧版只转字幕的一端仍能互通。旧版的代调字段和消息
 // （令牌、探测、终点调）一律拒绝，不忽略。属于自家协议，版本见 node.ProtoVersion。
 package peergw

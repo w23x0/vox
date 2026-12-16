@@ -97,7 +97,7 @@ func TextOnly(m Model, audio bool) bool { return !audio && m.Translate != nil &&
 const errNoAudioOut = "不出译音，只能关掉声音输出、只开字幕"
 
 // ErrNoModel 是没有任何可用的实时翻译模型。
-var ErrNoModel = errors.New("还没有可用的翻译模型，请先在「模型」里给渠道填写密钥、添加能做实时翻译的模型")
+var ErrNoModel = errors.New("还没有可用的翻译模型，请检查渠道密钥并配置支持实时翻译的模型")
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
 // source 空或 "auto" 表示自动识别。audio 表示流水线开着声音输出，这时模型还得出 PCM16 译音；
@@ -119,7 +119,7 @@ func Pick(models []Model, name, source, target string, audio bool, names func(st
 			}
 			return m, nil
 		}
-		return Model{}, fmt.Errorf("模型 %q 现在用不了：渠道没填密钥、已删除，或它不能做实时翻译。请在「模型」里检查，或换一个", name)
+		return Model{}, fmt.Errorf("模型 %q 现在用不了，请检查模型是否存在、渠道密钥是否已配置，以及模型是否支持实时翻译", name)
 	}
 	any, pairOK := false, false
 	for _, m := range models {
