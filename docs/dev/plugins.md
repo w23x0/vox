@@ -20,11 +20,35 @@ Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程�
 | `configurePlugin` | `id` 和 `settings`，按清单提供完整的字符串设置 |
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
+| `planOutput` | 使用和 `bindOutput` 相同的参数，`stream` 必须非零。只检查指定输入和能力，返回 [OutputPlan](../../app/desktop/output_plan.go) |
 | `bindOutput` | `id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`。`stream` 填获准的本次输入流编号，填 0 撤销。允许加工时另传 `profiles` 或 `processors` |
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
 | `viewData` | 传入本次的 `id`、`instance`、`view`，读取该视图的快照 |
 | `viewSource` | 在这三个字段外传 `stream` 和 `enabled`，授权或撤销本机读取 |
 | `viewEvent` | 在这三个字段外传 `value`，只把事件交给视图所属的进程 |
+
+### 绑定前检查
+
+宿主从 `workspace.processors` 取得注册的处理器及其输入输出格式，从 `listening` 取得本机翻译模型。检查某一份请求时，用它的当前版本、一个输入和准备授权的能力调用 `planOutput`。只读检查不会预留模型、进入协商、发送内容或改变请求版本。进程插件无权调用这个接口。
+
+```go
+// core 是本机 *desktop.Core，编号取自当前 workspace。
+args := json.RawMessage(`{"id":"example.reader","port":"reader","revision":18,"stream":12,"profiles":["live"]}`)
+value, err := core.Call("planOutput", args)
+if err != nil {
+    return err
+}
+plan := value.(desktop.OutputPlan)
+if plan.Index < 0 {
+    return errors.New(plan.Reason)
+}
+chosen := plan.Paths[plan.Index]
+fmt.Println(plan.Reason, chosen.Timing, plan.NeedsNegotiation)
+```
+
+- `paths` 是本次本机选择考虑的路径，`index` 从 0 开始。空的 `steps` 表示原样交付。每一步列出处理器或模型、额度来源、输入输出格式和已有耗时。可复用已获准的完整处理时，`reuse` 为真，优先在可复用的处理里选择。
+- 没有可用路径时，`index` 为 -1，查看 `reason`、各路径的 `excluded` 以及模型的 `unavailable`。例如订阅要求 16000 Hz，某条路径只能输出 48000 Hz，两项数值都会出现在排除说明里。指定了未知处理器、过期请求或不属于该请求的输入时，调用直接返回错误。
+- `needsNegotiation` 为真时，本机选择还要参与协商。确认授权后另调 `bindOutput`，宿主按届时的输入、配置和需求重新核对。预检结果不能作为执行许可。
 
 ### 按订阅授权处理
 
@@ -46,7 +70,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 - 省略 `profiles` 和 `processors` 时只准交付已有结果。没有匹配的内容就拒绝绑定。
 - `profiles` 只授权其中列出的本机直连实时翻译模型，使用个人额度。输入采样率和目标语种必须受支持。只交付目标字幕，模型参数和凭证不交给插件。
 - `processors` 指定 Go 宿主在 [`desktop.Options.Processors`](../../app/desktop/plugin_demand.go) 注册的处理能力。每项声明输入、输出、涉及声音时的采样率和 `Run`。宿主根据声明组合步骤。回调应响应上下文取消，交付后不再修改帧内容。注册能力本身不会启动处理。
-- 订阅返回的 `input` 是宿主输入编号，`stream` 是实际交付的结果编号，`reason` 说明选路依据。只向获准的去向交付结果，中间步骤不随之公开。处理意外结束时检查 `problem`。插件收到的 `deliver` 不带模型、配置或来源插件身份。
+- 订阅返回的 `input` 是宿主输入编号，`stream` 是实际交付的结果编号，`reason` 说明选路依据。绑定后 `path.steps` 记录实际执行的本机步骤，`path.timing` 给出从输入原始起点到当前结果的时间。每个本机步骤的首次有效输出、同句定稿会更新 `workspace`。实际处理尚未产生样本时保留未知。只向获准的去向交付结果，中间步骤不随之公开。处理意外结束时检查 `problem`。插件收到的 `deliver` 不带模型、配置或来源插件身份。
 
 同一输入正在处理的结果只有本次授权仍然覆盖对应步骤时才能复用。首次输入到首个有效输出、同一句译文定稿的分段耗时可参与后续选择。样本仅在当前来源实例和配置下复用，在内存保留 10 分钟，至多 128 条。无法确定输入此前的耗时时，端到端时间仍为未知。
 
@@ -93,7 +117,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
-- 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。
+- 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
 - 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
 
 ## 消息
@@ -104,7 +128,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 
 | 操作 | 含义 |
 | --- | --- |
-| `open` | 使用已声明的输入 `id` 和本进程单调递增的正整数 `stream` 打开来源。可填写 `session`、`track`、`source`、`speaker`、`language`。声音还要填写采样率 `rate` |
+| `open` | 使用已声明的输入 `id` 和本进程单调递增的正整数 `stream` 打开来源。可填写 `session`、`track`、`source`、`speaker`、`utterance`、`language` 和已有耗时 `elapsed`。声音需由清单或消息指定 `rate` |
 | `data` | 按 `id`、`stream` 提交 `value`。同一输入重新打开后，旧编号的数据会丢弃 |
 | `close` | 结束该 `id` 和 `stream`，同时撤回依赖它的去向与本机处理 |
 | `subscribe` | 声明输出 `id`、可选 `language` 和实际可知的接收者 `target`。可用 `stream` 限定本进程已打开的输入。声音输出可用 `rate` 指定采样率。再次声明撤销旧授权 |
@@ -112,6 +136,14 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 | `unsubscribe` | 撤回该输出 `id` 的请求 |
 | `status` | 用 `status` 提供简短运行状态 |
 | `view` | 用 `id` 指定本插件声明的视图，`value` 是自定义的完整 JSON 状态 |
+
+如果输入已有传输或处理耗时，可在 `open` 时提供 [routing.Timing](../../routing/timing.go)。以下输入来自外部，插件估计首条声音到达前已经过 35 ms，定稿时间未知。
+
+```json
+{"op":"open","id":"sound","stream":71,"rate":16000,"elapsed":{"First":{"Duration":35000000,"Basis":"estimated"}}}
+```
+
+`Duration` 单位为纳秒，`Basis` 为 `measured` 或 `estimated`，未知项目省略。负值、缺少依据的非零时间和早于首条的定稿会被拒绝。该记录只在本次输入实例内保留 10 分钟。确认整条输入属于某次原始发言时才填 `utterance`，不靠相同编号自动合并其他插件的输入。协作插件把接收端已核算的总值作为这一路输入的已有耗时，再次原样交付不会重复加上传输耗时。
 
 一个端口可以同时用于多个来源或接收者。此时 `open`、`subscribe`、`unsubscribe` 用 `port` 引用清单里的端口名，`id` 区分各个实例。当前每个进程最多同时有 128 路输入和 128 项订阅。
 
@@ -175,6 +207,8 @@ cp plugins/link/plugin.json bin/plugins/link/
 同一目录内只有来源、授权受众、信息、模型和费用归属一致的通道才作为同一需求的候选。文件名不决定通道。若同一需求匹配多组不同授权，插件拒绝该需求。同一范围内的通道 ID 对应多张不同凭证时，需要明确保留一张。命令行始终只使用 `-token-file` 指定的凭证。
 
 `connection` 视图的 `transfers` 中，`audience` 是获准名单，`ready` 是实际就绪的接收者。增加接收者时，按新名单和新的订阅编号重新授权。正在使用的本机处理会暂时保留，等待期间暂停该路发送。此时 `workspace` 可能同时列出原订阅和新请求，按新请求的目标、编号和版本操作。只有同一来源、同一处理和同一通道才能加入共享。旧端口的内容不会转给新接收者，也不会补发。最后一名原接收者在新名单获准前离开时，剩余请求可重新选择来源。向该视图发送 `{"stop":"flow-3"}` 可以停止该路，另传 `receiver` 可以只撤回指定接收者。编号以当前视图返回的 `id` 为准。
+
+每项传输的 `failures` 记录尚未解决的问题。发布端的 `receiver` 指向具体接收成员，`reason` 给出本机可确认的原因。重试成功只清除对应问题，`message` 保留第一条未解决的提示。断开重连会重新开始记录。
 
 `routes` 按实际就绪的接收者给出 `reason`、输入已有耗时 `input`、处理耗时 `processing`、各段传输耗时 `transport` 和合计 `total`。每项时间里的 `Duration` 单位是纳秒。`Basis` 为 `measured` 表示实测，`estimated` 表示估算，空值表示未知。协作麦克风从采集起点计时，来历不明的已有内容不按零耗时处理。
 
