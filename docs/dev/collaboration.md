@@ -45,9 +45,11 @@ Go 接入用 [flowgw](../../gateway/flowgw)。`Join` 建立控制连接。接收
 
 `Proposed` 事件的 `Path` 记录选中的输入和有序步骤，`SelectionReason` 和 `Timing` 是本端复算的理由与合计。`Exchange.Channel` 在发布方核对本机处理后的首段上行，在接收方核对末段下行。双方核对提案后调用 `Exchange.Accept`，收到 `Ready` 再用 `Exchange.Ready` 取得选中的发布凭证或接收连接。加入已有共享上行时可用 `Endpoint.OnChannel(id)` 限定已获选的同一通道，仍需为新接收者独立协商。用完关闭交付的连接和 `Exchange`。
 
-若 `Exchange.AtReceiver(event)` 为真，整条路径在接收端本机完成，通道名为空。双方仍需确认。核实 `Ready` 后，`Selection.AtReceiver` 为真，只有接收方得到 `Choice`，双方都没有数据连接或发布凭证。发布方释放待用订阅并调用 `Session.Finish`，接收方完成后也调用 `Finish`。中途撤回使用 `Session.Cancel`。只有一方完成时协商仍有效。旧版连接插件只识别网络通道，两端升级后再启用比较。
+若 `Exchange.AtReceiver(event)` 为真，整条路径在接收端本机完成，通道名为空。双方仍需确认。核实 `Ready` 后，`Selection.AtReceiver` 为真，只有接收方得到 `Choice`，双方都没有数据连接或发布凭证。发布方释放待用订阅并调用 `Session.Finish`，接收方完成后也调用 `Finish`。中途撤回使用 `Session.Cancel`。只有一方完成时协商仍有效。
 
-同一次 `Proposal` 可以包括同一来源的已有结果和原始输入副本。若现成结果能原样交付，优先使用它，避免再次调用模型。若结果无法交付，才考虑本次已经获准的其他处理。例如发布者的译文无法转发时，接收者仍能用自己已有的原声副本和自己已批准的模型。这个选择不会自动改为上传原声。三方都要复算，涉及这种选择时请一起升级协商端和服务端，消息格式保持不变。
+同一次 `Proposal` 可以包括同源的结果和原始输入副本。默认优先交付现成结果。无法交付时，可以使用独立获准的其他处理，不会自动改为上传原声。
+
+对整条流发起 `RequestCandidates` 时，若 `Source.Utterance` 为空且接收方提交了获准的处理，底座会设置 `Request.CompareLocal`。即使发布方已经在输出目标格式，接收端的处理也会参与端到端延迟比较。针对已标识的单次发言，或接收端已经持有所需结果时，仍优先直接交付。普通请求省略此字段。启用比较前，请同步升级两端和服务端，三方都要复算并核对同一份提案。
 
 `Ended` 的 `Reason` 保留原始原因码。对于 `no_route`，本机核对提案并确认无路后，`SelectionReason` 会区分无法连成完整路径与已有候选全部被排除，并按声明顺序最多列出三类不同原因。查看逐项记录可用 `event.Proposal.Decision()`，在返回 `routing.ErrNoRoute` 时读取 `Paths[i].Excluded`。没有提案或没有经过核对时不要从远端文字推断具体原因。
 
@@ -181,7 +183,7 @@ S 将 A 的凭证签为 `-pay delegated`。A 的命令也改为 `-pay delegated`
 原有字幕命令、Go 入口和定向凭证格式保留。旧版 `plan` 线上消息已移除，服务端和使用 `-plan-file` 的两端需要同时更新。仅协商的权限不能用来传输正文。
 
 1. B 在 `captiongw.Need` 里填写语言、已取得的输入副本、获准的本机模型和可接收的通道。要从 S 收字幕时，先在 S 用接收凭证订阅。同一条 `Route` 在 S 上只有一个接收端。
-2. 双方各自调用 `captiongw.Negotiate`。B 提供 `Participant.Need`，A 用 `Participant.Offer` 按目标语种返回 `Supply`。A 有现成译文时，`Offer.Input` 直接填目标字幕。任一方已取得同源同语种字幕时，只比较如何交付，交付失败也不会自动重译。
+2. 双方各自调用 `captiongw.Negotiate`。B 提供 `Participant.Need`，A 用 `Participant.Offer` 按目标语种返回 `Supply`。A 有现成译文时，`Offer.Input` 直接填目标字幕。定向字幕接口优先交付同源同语种字幕，无法交付时只考虑另行批准的处理。
 3. 在 `Offer.Channels` 和 `Need.Channels` 分别列出本次同意发送、接收的端点。`Channel.Peer` 填对端机器 ID。A、B 之间的字幕通道先建立并认证，双方填同一通道 ID。发给 S 的每条上行由 `Supply.Tokens[通道ID]` 提供对应凭证。只有 S 核验通过的权限才出现在 `Service.Access` 中。原声上行只能使用该凭证指定的模型和额度。
 4. `Participant.Accept` 可以查看 `Proposal.Decision()` 并否决提案。双方确认本次完整来源、声明和执行路径。通过 `Agreement.Path()` 取得选中步骤。双方各调用一次 `Agreement.Run`，退出时 `Close`。手动驱动数据连接时，两端读完后分别调用 `Finish`，异常退出时调用 `Close`。
 

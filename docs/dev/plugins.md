@@ -202,7 +202,7 @@ cp plugins/link/plugin.json bin/plugins/link/
 ```
 
 1. 安装 `bin/plugins/link`，设置 `url`、`identity`、`session`、`flows` 和 `rate`。身份路径留空时沿用本机 Vox 身份。
-2. 启用 `vox.link`。向 `connection` 视图发送 `"connect"` 事件，发布方先连，接收方随后连接。两端均已升级且接收方有同源输入时，接收方可发送 `"connectWithLocal"`，将本机候选纳入本次连接的协商。若发布方上线较晚，接收方可发 `"retry"`。用 `viewData` 读取当前连接状态，断开时发 `"disconnect"`。
+2. 启用 `vox.link`。向 `connection` 视图发送 `"connect"` 事件，发布方先连，接收方随后连接。两端和服务端均已升级且接收方有同源输入时，接收方可发送 `"connectWithLocal"`，将本机候选纳入本次连接的[持续流延迟比较](collaboration.md#多人信息流)。若发布方上线较晚，接收方可发 `"retry"`。用 `viewData` 读取当前连接状态，断开时发 `"disconnect"`。
 3. 使用 `"connectWithLocal"` 时，接收方先在工作区找到 `localOnly` 请求，用 `bindOutput` 逐项授权同源输入和本机处理。随后发布方核对请求的类型、语种、目标和额度来源，用 `bindOutput` 选择来源及允许使用的能力。接收端本机获选时，`connection` 的对应传输标有 `localOnly`。插件支持字幕中继和使用服务方额度的代译。受限的用户临时额度可通过[命令行](collaboration.md#使用用户临时授权)使用。
 4. 接收方可以通过 `viewSource` 授权读取字幕，或通过 `bindOutput` 交给本机进程。切换接收端不会重复调用模型，断开服务也不会停止独立运行的本机抓音。
 

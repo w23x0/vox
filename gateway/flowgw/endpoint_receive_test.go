@@ -162,6 +162,70 @@ func TestEndpointRequestCandidatesRequiresExactSource(t *testing.T) {
 	}
 }
 
+// 相同的持续输出可以由发布端现有的流提供，也可以由这次批准的处理产生。
+// 换一种声明不应把接收端独立批准的路径排除在比较之外。
+func TestEndpointLiveOutputRanking(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		publishResult bool
+		utterance     string
+		localMS       int
+		wantLocal     bool
+	}{
+		{"publisher processes", false, "", 10, true},
+		{"publisher streams", true, "", 10, true},
+		{"faster stream", true, "", 10000, false},
+		{"same utterance", true, "42", 10, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSetup(t)
+			a, b := f.member(f.a), f.member(f.b)
+			a.EstimateTransport()
+			b.EstimateTransport()
+			topic := f.topic(routing.Info{Kind: routing.Text, Language: "en"})
+			topic.Source.Utterance = tc.utterance
+			pub, err := a.Endpoints(opts(f.a, f.publisher(topic, f.b)))
+			f.must(err)
+			sub, err := b.Endpoints(opts(f.b, f.issue(flowgw.Permit{Topic: topic, Channel: "down"}, f.b)))
+			f.must(err)
+			processing := func(id string, ms int) routing.LocalCandidates {
+				return routing.LocalCandidates{Input: "image", Info: routing.Info{Kind: routing.Image}, Elapsed: endpointTiming(3, 3),
+					Options: []routing.LocalOption{{ID: id, Elapsed: endpointTiming(ms, ms)}}}
+			}
+			down, err := sub[0].RequestCandidates(f.ctx, func(context.Context) (stream.Conn, error) { return f.dial(), nil }, topic.Source, processing("local", tc.localMS))
+			f.must(err)
+			defer down.Close()
+			c := processing("remote", 100)
+			if tc.publishResult {
+				c = routing.LocalCandidates{Input: "text", Info: topic.Info, Elapsed: c.Elapsed.Add(c.Options[0].Elapsed)}
+			}
+			up, err := pub[0].OfferCandidates(f.ctx, f.next(f.a, flowgw.Requested), c, "")
+			f.must(err)
+			defer up.Close()
+			left, right := f.next(f.a, flowgw.Proposed), f.next(f.b, flowgw.Proposed)
+			if up.AtReceiver(left) != tc.wantLocal || down.AtReceiver(right) != tc.wantLocal {
+				t.Fatalf("获选路径 %v，理由 %s", right.Path, right.SelectionReason)
+			}
+			if tc.utterance == "" {
+				d, err := right.Proposal.Decision()
+				f.must(err)
+				if len(d.Paths) != 2 {
+					t.Fatalf("未同时比较两条路径 %+v", d)
+				}
+				if tc.publishResult {
+					legacy := *right.Proposal
+					legacy.Request.CompareLocal = false
+					d, err := legacy.Decision()
+					f.must(err)
+					if d.Paths[d.Index].Input.At != f.a.ID() {
+						t.Fatal("未开启比较时应优先交付现有结果")
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestEndpointLocalCandidateWithoutDownlink(t *testing.T) {
 	f := newSetup(t)
 	topic := f.topic(routing.Info{Kind: routing.Text})

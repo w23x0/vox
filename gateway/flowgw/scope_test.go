@@ -1,6 +1,8 @@
 package flowgw
 
 import (
+	"bytes"
+	"encoding/json"
 	"testing"
 
 	"github.com/w23x0/Vox/routing"
@@ -12,6 +14,15 @@ func TestVoteBindsUtteranceAndSteps(t *testing.T) {
 	p := routing.Path{Input: routing.Original(source, routing.Info{Kind: routing.Voice})}
 	proposal := Proposal{Send: Resources{Inputs: []routing.Input{p.Input}}}
 	first := digest("one", proposal, p)
+	raw, err := json.Marshal(proposal.Request)
+	if err != nil || bytes.Contains(raw, []byte("CompareLocal")) {
+		t.Fatal("普通请求应保持原来的消息格式", string(raw), err)
+	}
+	compared := proposal
+	compared.Request.CompareLocal = true
+	if digest("one", compared, p) == first {
+		t.Fatal("改变本机比较范围后不能沿用原来的确认")
+	}
 	if first == digest("two", proposal, p) {
 		t.Fatal("approval reused across requests")
 	}
@@ -48,6 +59,11 @@ func TestScopeBindsRequestAndResponse(t *testing.T) {
 	req := Request{Demand: d}
 	if !req.validRequest(server, pair) || req.validRequest(server, Scope{}) {
 		t.Fatal("only a scoped request can omit the track")
+	}
+	compare := req
+	compare.CompareLocal = true
+	if compare.validRequest(server, pair) {
+		t.Fatal("尚未确定音轨的定向请求不能开启同源比较")
 	}
 	for _, other := range []Scope{{"party", b, a}, {"party", a, c}, {"party", c, b}, {"other", a, b}} {
 		if req.validRequest(server, other) {

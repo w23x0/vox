@@ -92,7 +92,7 @@ func (r Request) validRequest(server string, scope Scope) bool {
 	if scope == (Scope{}) {
 		return r.valid(server)
 	}
-	if !scope.accepts(r.Demand) {
+	if r.CompareLocal || !scope.accepts(r.Demand) {
 		return false
 	}
 	// 这里仍缺发送方的音轨声明。接收端的输入必须来自范围内的来源，

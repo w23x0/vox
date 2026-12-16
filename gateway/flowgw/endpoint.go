@@ -180,7 +180,7 @@ func (ep *Endpoint) request(ctx context.Context, dial func(context.Context) (str
 		return nil, node.ErrBadRequest
 	}
 	x := &Exchange{ep: ep, links: make(map[string]*Link), aliases: len(local.Inputs) != 0}
-	req := Request{Demand: d, Receive: local}
+	req := Request{Demand: d, Receive: local, CompareLocal: len(local.Models) != 0 && d.Source.Utterance == ""}
 	var err error
 	for _, id := range slices.Sorted(maps.Keys(ep.data)) {
 		var c stream.Conn

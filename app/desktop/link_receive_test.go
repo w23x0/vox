@@ -73,20 +73,31 @@ func TestLinkReceiveCompare(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
 		publishMS, receiveMS int
+		textStream           bool
 	}{
-		{"receiver", 10000, 10},
-		{"publisher", 10, 10000},
+		{"receiver", 10000, 10, false},
+		{"publisher", 10, 10000, false},
+		{"receiver against existing stream", 10000, 10, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := &side{linkUser: newLinkUser(t)}, &side{linkUser: newLinkUser(t)}
 			sides := []*side{a, b}
 			src := routing.Source{Session: "room", Origin: a.id.ID(), Speaker: "alice", Track: "page", Utterance: "one"}
+			if tc.textStream {
+				src.Utterance = ""
+			}
 			topic := flowgw.Topic{Source: src, Info: routing.Info{Kind: routing.Text, Language: "zh"}}
-			// 两端明确提供同一原图的副本，均无现成文字。固定前段耗时，只交换读图耗时。
+			// 发布方也可以直接提供同源文字流。此时输入耗时已经包含读图。
 			for _, u := range sides {
+				info := StreamInfo{Kind: "image", Session: src.Session, Source: src.Origin}
+				ms := 3
+				if tc.textStream && u == a {
+					info.Kind, info.Language = "text", "zh"
+					ms += tc.publishMS
+				}
 				u.h.mu.Lock()
-				u.input = u.h.openStream(StreamInfo{Kind: "image", Session: src.Session, Source: src.Origin}, src)
-				u.input.prior = &timing.Sample{At: time.Now(), Elapsed: routing.Timing{First: timingMS(3), Final: timingMS(3)}}
+				u.input = u.h.openStream(info, src)
+				u.input.prior = &timing.Sample{At: time.Now(), Elapsed: routing.Timing{First: timingMS(ms), Final: timingMS(ms)}}
 				u.h.mu.Unlock()
 			}
 			connect(t, a, b, flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id.ID()}})
@@ -100,6 +111,10 @@ func TestLinkReceiveCompare(t *testing.T) {
 				r := getPlugin(w, link).Requests[0]
 				if r.LocalOnly != (u == b) || r.Pending || r.Input != 0 || r.Stream != 0 || len(w.Streams) != 1 {
 					t.Fatalf("待授权请求不符 %+v", r)
+				}
+				if u.input.Kind == "text" {
+					mustPlugin(t, u.h.bind(link, r.Port.ID, r.Revision, u.input.ID))
+					return r
 				}
 				if u == b && u.h.bind(link, r.Port.ID, r.Revision, u.input.ID) == nil {
 					t.Fatal("只选图片就取得了读图权限")
@@ -137,8 +152,11 @@ func TestLinkReceiveCompare(t *testing.T) {
 			}()
 			bindPlugin(t, b.h, "reader", out.ID)
 			const text = "图中的文字"
-			frame := contract.Frame{Kind: contract.KindImage, Codec: contract.CodecPNG, Data: []byte(text)}
 			for _, u := range sides {
+				frame := contract.Frame{Kind: contract.KindImage, Codec: contract.CodecPNG, Data: []byte(text)}
+				if u.input.Kind == "text" {
+					frame = contract.Text("未获选的远端结果")
+				}
 				u.h.mu.Lock()
 				u.h.publish(u.input, frame)
 				u.h.mu.Unlock()
