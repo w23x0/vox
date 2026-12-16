@@ -103,16 +103,16 @@ func Speak(ctx context.Context, conn stream.Conn, o SpeakOptions) (*Speaker, err
 		}
 	}
 	if err != nil {
-		s.finish(err, nil)
+		s.finish(err)
 		return nil, err
 	}
 	return s, nil
 }
 
-// finish 告诉对方结束的原因和用量，然后断开。
-func (s *Speaker) finish(err error, u *contract.Usage) {
+// 终点只获准接收字幕和结束原因，本机用量留给 Result。
+func (s *Speaker) finish(err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = s.tc.SendDone(ctx, err, u)
+	_ = s.tc.SendDone(ctx, err, nil)
 	cancel()
 	s.stopCtx()
 	s.tc.Close()
@@ -194,8 +194,8 @@ func (s *Speaker) call(ctx context.Context, o SpeakOptions, target string) error
 			s.mu.Unlock()
 		}
 		s.setErr(sess.Err())
-		u, err := s.Result()
-		s.finish(err, u)
+		_, err := s.Result()
+		s.finish(err)
 	}()
 	return nil
 }
@@ -207,7 +207,7 @@ func (s *Speaker) relay() {
 		defer close(s.out)
 		if err := s.watch(s.relayDone); err != nil {
 			s.setErr(err)
-			s.finish(err, nil)
+			s.finish(err)
 		}
 		s.stopCtx()
 	}()

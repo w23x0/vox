@@ -343,8 +343,11 @@ func TestOnlyCaptionsLeaveSpeaker(t *testing.T) {
 	if m, err = tc.Recv(ctx); err != nil || m.Frame == nil || string(m.Frame.Data) != "words" {
 		t.Fatalf("frame %+v %v", m, err)
 	}
-	if m, err = tc.Recv(ctx); err != nil || !m.Done || m.Err != nil || m.Usage == nil {
+	if m, err = tc.Recv(ctx); err != nil || !m.Done || m.Err != nil || m.Usage != nil {
 		t.Fatalf("done %+v %v", m, err)
+	}
+	if u, err := s.Result(); err != nil || u == nil {
+		t.Fatalf("本机结果缺失 %v %v", u, err)
 	}
 
 	s, err, _ = p.fakeViewer(t, `{"target_language":"zh"}`, SpeakOptions{Profile: "lang", Source: "en"})
