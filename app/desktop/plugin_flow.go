@@ -9,6 +9,7 @@ import (
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/internal/timing"
 	"github.com/w23x0/Vox/routing"
 )
 
@@ -26,8 +27,8 @@ type liveStream struct {
 	cause      error
 	exposures  int // 请求将处理结果提供给本机的使用者数量
 	processing map[processKey]*localProcess
-	prior      *localTimingSample // 只属于这一条 open 的输入，不按来源文字跨实例复用
-	producer   *localProcess      // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
+	prior      *timing.Sample // 只属于这一条 open 的输入，不按来源文字跨实例复用
+	producer   *localProcess  // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
 }
 type captionKey struct{ role, id string }
 type captionLine struct {
@@ -204,7 +205,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		meta := StreamInfo{Provider: manifest.ID, Name: manifest.Name + " · " + p.Name, Kind: p.Kind, Language: lang, Received: p.Received, Session: m.Session, Source: m.Source, Rate: rate}
 		s := h.openStream(meta, routing.Source{Session: m.Session, Origin: m.Source, Track: m.Track, Speaker: m.Speaker, Utterance: m.Utterance})
 		if m.Elapsed != nil {
-			s.prior = &localTimingSample{at: time.Now(), elapsed: *m.Elapsed}
+			s.prior = &timing.Sample{At: time.Now(), Elapsed: *m.Elapsed}
 		}
 		s.owner, s.input, s.serial = r, p.ID, m.Stream
 		r.inputs[p.ID] = s

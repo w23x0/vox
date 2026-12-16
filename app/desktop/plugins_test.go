@@ -527,7 +527,7 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 		mustPlugin(t, err)
 		a.h.mu.Lock()
 		transform.origin = a.h.streams[source]
-		a.h.timings.store(transform.timingKey(), &localTimingSample{at: time.Now(), elapsed: routing.Timing{First: timingMS(delay), Final: timingMS(delay + 55)}})
+		a.h.timings.samples.Record(transform.timingKey(), nil, time.Now(), routing.Timing{First: timingMS(delay), Final: timingMS(delay + 55)})
 		a.h.mu.Unlock()
 	}
 	before := listenTestCalls.Load()

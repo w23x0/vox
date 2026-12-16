@@ -2,13 +2,13 @@ package desktop
 
 import (
 	"bytes"
-	"strings"
 	"time"
 	"unicode/utf8"
 	"weak"
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/internal/timing"
 	"github.com/w23x0/Vox/routing"
 )
 
@@ -16,8 +16,8 @@ import (
 // begin、observe、estimate 都由宿主在 h.mu 内调用。
 type localTiming struct {
 	started  time.Time
-	sample   *localTimingSample
-	sentence string // 仅等待第一条可读译文定稿时保留 ID
+	sample   *timing.Sample
+	captions routing.CaptionTiming
 }
 
 func (c *localTiming) begin() {
@@ -31,6 +31,7 @@ func (c *localTiming) begin() {
 type localTimingKey struct {
 	origin          weak.Pointer[liveStream]
 	config          weak.Pointer[built]
+	generation      uint64
 	at, model, via  string
 	payment         routing.Payment
 	input, output   routing.Info
@@ -41,31 +42,14 @@ type localTimingKey struct {
 func (t localTransform) timingKey() localTimingKey {
 	m := t.model
 	return localTimingKey{
-		origin: weak.Make(t.origin), config: weak.Make(t.config),
+		origin: weak.Make(t.origin), config: weak.Make(t.config), generation: t.generation,
 		at: m.At, model: m.Name, via: m.Via, payment: m.Payment,
 		input: m.Input, output: m.Output, inputRate: t.inputRate, rate: t.rate, variant: t.variant,
 	}
 }
 
-const (
-	localTimingAge   = 10 * time.Minute
-	localTimingLimit = 128
-)
-
-type localTimingSample struct {
-	at      time.Time
-	elapsed routing.Timing
-}
-
 type localTimings struct {
-	samples map[localTimingKey]*localTimingSample
-}
-
-func (s *localTimingSample) current() routing.Timing {
-	if s != nil && time.Since(s.at) < localTimingAge {
-		return s.elapsed
-	}
-	return routing.Timing{}
+	samples timing.Cache[localTimingKey]
 }
 
 func (ts *localTimings) estimate(t localTransform) routing.Timing {
@@ -73,91 +57,51 @@ func (ts *localTimings) estimate(t localTransform) routing.Timing {
 	if t.model.Elapsed != (routing.Timing{}) || t.origin == nil || t.origin.closed {
 		return t.model.Elapsed
 	}
-	key := t.timingKey()
-	if s := ts.samples[key]; s != nil {
-		if time.Since(s.at) < localTimingAge {
-			return s.elapsed
-		}
-		delete(ts.samples, key)
-	}
-	return routing.Timing{}
+	return ts.samples[t.timingKey()].Current()
 }
 
-func (ts *localTimings) observe(t localTransform, clock *localTiming, f contract.Frame) {
-	if clock.started.IsZero() || clock.sample != nil && clock.sentence == "" || t.origin == nil || t.origin.closed {
-		return
+func (c *localTiming) complete() bool {
+	return c.sample != nil && (!c.captions.Timing().First.Known() || c.captions.Timing().Final.Known() || time.Since(c.sample.At) >= timing.Age)
+}
+
+func (ts *localTimings) observe(t localTransform, clock *localTiming, f contract.Frame) bool {
+	if clock.started.IsZero() || clock.complete() || t.origin == nil || t.origin.closed {
+		return false
 	}
 	now := time.Now()
 	delay := now.Sub(clock.started)
 	if delay < 0 {
-		return
+		return false
 	}
 	var elapsed routing.Timing
 	kind := t.model.Output.Kind
 	if kind == routing.Captions {
 		var c contract.Caption
 		if f.Kind != contract.KindText || f.Codec != contract.CodecCaption ||
-			plugin.Decode(f.Data, &c) != nil || strings.TrimSpace(c.ID) == "" {
-			return
+			plugin.Decode(f.Data, &c) != nil || !clock.captions.Observe(c, delay) {
+			return false
 		}
-		if s := clock.sample; s != nil {
-			// 只补本次处理自己的样本。迟到的定稿不能覆盖新调用或续期。
-			if now.Sub(s.at) >= localTimingAge {
-				clock.sentence = ""
-			} else if c.Final && c.ID == clock.sentence && ts.samples[t.timingKey()] == s {
-				s.elapsed.Observe(c, delay)
-				if s.elapsed.Final.Known() {
-					clock.sentence = ""
-				}
-			}
-			return
-		}
-		elapsed.Observe(c, delay)
-		if !elapsed.First.Known() {
-			return
-		}
-		if !elapsed.Final.Known() {
-			clock.sentence = c.ID
-		}
+		elapsed = clock.captions.Timing()
 	} else {
 		// PCM、图片和文字帧都没有语句定稿标记，文字还可能只是增量。
-		if clock.sample != nil || !matchesStream(plugin.KindName(kind), f) ||
+		if !matchesStream(plugin.KindName(kind), f) ||
 			kind == routing.Text && (!utf8.Valid(f.Data) || len(bytes.TrimSpace(f.Data)) == 0) {
-			return
+			return false
 		}
 		elapsed.First = routing.Delay{Duration: delay, Basis: routing.Measured}
 	}
-	clock.sample = &localTimingSample{at: now, elapsed: elapsed}
-	ts.store(t.timingKey(), clock.sample)
-}
-
-func (ts *localTimings) store(key localTimingKey, sample *localTimingSample) {
-	if ts.samples == nil {
-		ts.samples = make(map[localTimingKey]*localTimingSample)
-	}
-	var oldest localTimingKey
-	var at time.Time
-	for k, s := range ts.samples {
-		if sample.at.Sub(s.at) >= localTimingAge {
-			delete(ts.samples, k)
-		} else if at.IsZero() || s.at.Before(at) {
-			oldest, at = k, s.at
-		}
-	}
-	if len(ts.samples) >= localTimingLimit && ts.samples[key] == nil {
-		delete(ts.samples, oldest)
-	}
-	ts.samples[key] = sample
+	clock.sample = ts.samples.Record(t.timingKey(), clock.sample, now, elapsed)
+	return clock.sample.Elapsed == elapsed
 }
 
 // 只有宿主采集的麦克风自动使用原声起点。外部输入未报告的时间保持未知，
 // 本机已生成的结果沿实际处理链取样。
 func (s *liveStream) elapsed() routing.Timing {
 	if p := s.producer; p != nil {
-		return p.input.elapsed().Add(p.timing.sample.current())
+		return p.input.elapsed().Add(p.timing.sample.Current())
 	}
 	if s.Microphone {
 		return routing.Original(s.source, s.info()).Elapsed
 	}
-	return s.prior.current()
+	return s.prior.Current()
 }

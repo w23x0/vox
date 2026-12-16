@@ -74,7 +74,7 @@ func (r *localResult) currentPath() *OutputPath {
 	path := &OutputPath{Timing: r.stream.elapsed(), Steps: make([]OutputStep, 0, len(r.steps))}
 	for _, p := range r.steps {
 		format := formatInfo(p.input.info(), p.input.Rate)
-		path.Steps = append(path.Steps, p.key.describe(format, p.timing.sample.current()))
+		path.Steps = append(path.Steps, p.key.describe(format, p.timing.sample.Current()))
 	}
 	return path
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/internal/timing"
 	"github.com/w23x0/Vox/routing"
 )
 
@@ -174,7 +175,7 @@ func TestLocalTimingReplacementAndExpiry(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		ts.observe(selected, &next, timingCaption("1", "新调用", false))
 		ts.observe(tr, &first, timingCaption("1", "旧调用定稿", true))
-		time.Sleep(localTimingAge - time.Second)
+		time.Sleep(timing.Age - time.Second)
 		ts.observe(selected, &next, timingCaption("1", "重复预览", false))
 		if got := ts.estimate(tr); got != (routing.Timing{First: timingMS(10)}) {
 			t.Fatal("新旧调用混用", got)
@@ -192,21 +193,21 @@ func TestLocalTimingBound(t *testing.T) {
 		var ts localTimings
 		tr := timingTransform()
 		frame := timingCaption("1", "定稿", true)
-		for i := 0; i <= localTimingLimit; i++ {
+		for i := 0; i <= timing.Limit; i++ {
 			tr.model.Name = strconv.Itoa(i)
 			var clock localTiming
 			clock.begin()
 			time.Sleep(time.Millisecond)
 			ts.observe(tr, &clock, frame)
 		}
-		if len(ts.samples) != localTimingLimit || ts.estimate(tr).First != timingMS(1) {
+		if len(ts.samples) != timing.Limit || ts.estimate(tr).First != timingMS(1) {
 			t.Fatal("未限制样本数量或误删新样本")
 		}
 		tr.model.Name = "0"
 		if ts.estimate(tr) != (routing.Timing{}) {
 			t.Fatal("没有淘汰最旧的样本")
 		}
-		time.Sleep(localTimingAge)
+		time.Sleep(timing.Age)
 		var clock localTiming
 		clock.begin()
 		ts.observe(tr, &clock, frame)

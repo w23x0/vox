@@ -11,6 +11,7 @@ import (
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/internal/timing"
 	"github.com/w23x0/Vox/routing"
 )
 
@@ -163,7 +164,7 @@ func TestOutputPlanDoesNotNegotiateOrCrossStreams(t *testing.T) {
 		if !p.NeedsNegotiation || p.Index != 0 || len(p.Paths[0].Steps) != 0 || p.Paths[0].Timing != received || len(r.out) > 0 || r.requests["read"].pending != nil {
 			t.Fatal(p)
 		}
-		synctest.Sleep(localTimingAge)
+		synctest.Sleep(timing.Age)
 		if previewBinding(t, c, b).Elapsed.First.Known() {
 			t.Fatal("旧的第三方时间仍有效")
 		}

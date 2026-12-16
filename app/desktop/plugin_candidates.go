@@ -32,7 +32,7 @@ func (r *process) alias(scope string, p routing.Path, byModel map[routing.Model]
 		t := byModel[step.(routing.Model)]
 		fmt.Fprintf(mac, "/%d/%d/%q", t.inputRate, t.rate, t.variant)
 		if t.config != nil {
-			fmt.Fprint(mac, "/", t.config.generation)
+			fmt.Fprintf(mac, "/%q/%d", t.config.generation, t.generation)
 		}
 	}
 	return hex.EncodeToString(mac.Sum(nil)[:16])
@@ -93,7 +93,13 @@ func (h *pluginHost) activateOutput(r *process, m plugin.Message) error {
 	if index == p.plan.decision.Index {
 		reason = p.plan.decision.Reason
 	}
-	result := h.activate(p.plan, index, "协商已确认，"+reason)
+	result, err := h.activate(p.plan, index, "协商已确认，"+reason)
+	if err != nil {
+		sub.problem = err.Error()
+		h.unbind(r, sub)
+		h.signal()
+		return nil
+	}
 	result.exposeLocked()
 	h.attachOutput(r, sub, result)
 	return nil

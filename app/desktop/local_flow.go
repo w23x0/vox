@@ -17,14 +17,16 @@ const localNode = "desktop"
 // 一次请求只带宿主为这一条输入批准的转换。插件协议不能提供这些参数。
 // open 在选路之后、宿主锁外执行。run 持有打开的资源，直到返回或 ctx 取消。
 type localTransform struct {
-	model     routing.Model
-	origin    *liveStream
-	inputRate int
-	name      string // 结果的显示名
-	rate      int    // 声音结果的采样率
-	variant   string // 影响结果的其他参数，例如是否同时生成译音
-	config    *built // 同名模型重新配置后不能沿用旧调用
-	open      func(context.Context, <-chan contract.Frame, func(contract.Frame) error) (localRun, error)
+	model      routing.Model
+	origin     *liveStream
+	inputRate  int
+	name       string // 结果的显示名
+	rate       int    // 声音结果的采样率
+	variant    string // 影响结果的其他参数，例如是否同时生成译音
+	config     *built
+	generation uint64      // 同名模型重新打开后不能沿用旧调用
+	current    func() bool // 候选等待确认时配置可能已经改变
+	open       func(context.Context, <-chan contract.Frame, func(contract.Frame) error) (localRun, error)
 }
 
 type localRun func() error
@@ -40,12 +42,13 @@ type localPlan struct {
 
 // 处理表属于这一次打开的流。即使两个插件声称相同的来源、轨道、会话也不合并。
 type processKey struct {
-	model   string
-	payment routing.Payment
-	want    routing.Info
-	rate    int
-	variant string
-	config  *built
+	model      string
+	payment    routing.Payment
+	want       routing.Info
+	rate       int
+	variant    string
+	config     *built
+	generation uint64
 }
 
 type localProcess struct {
@@ -85,7 +88,7 @@ func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...lo
 	if err != nil {
 		return nil, err
 	}
-	return h.activate(plan, plan.decision.Index, plan.decision.Reason), nil
+	return h.activate(plan, plan.decision.Index, plan.decision.Reason)
 }
 
 func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int, allowed ...localTransform) (*localPlan, error) {
@@ -166,7 +169,13 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 	return &localPlan{input: input, byModel: byModel, decision: decision, reuse: reuse}, err
 }
 
-func (h *pluginHost) activate(plan *localPlan, index int, reason string) *localResult {
+func (h *pluginHost) activate(plan *localPlan, index int, reason string) (*localResult, error) {
+	// 复用已有处理也要检查本次授权。在创建或引用任一步之前核对整条路径。
+	for _, step := range plan.decision.Paths[index].Steps {
+		if valid := plan.byModel[step.(routing.Model)].current; valid != nil && !valid() {
+			return nil, errors.New("模型配置已改变，请重新选择")
+		}
+	}
 	result := &localResult{id: h.number(), host: h, stream: plan.input, input: plan.input, reason: reason}
 	var previous *localProcess
 	for _, step := range plan.decision.Paths[index].Steps {
@@ -191,11 +200,11 @@ func (h *pluginHost) activate(plan *localPlan, index int, reason string) *localR
 		result.stream = p.output
 		previous = p
 	}
-	return result
+	return result, nil
 }
 
 func (t localTransform) key() processKey {
-	return processKey{t.model.Name, t.model.Payment, t.model.Output, t.rate, t.variant, t.config}
+	return processKey{t.model.Name, t.model.Payment, t.model.Output, t.rate, t.variant, t.config, t.generation}
 }
 
 func (r *localResult) ready() error {
@@ -319,12 +328,8 @@ func (h *pluginHost) runProcess(p, upstream *localProcess, t localTransform) {
 			if p.ctx.Err() != nil {
 				return context.Cause(p.ctx)
 			}
-			if p.timing.sample == nil || p.timing.sentence != "" {
-				before := p.timing.sample.current()
-				h.timings.observe(t, &p.timing, f)
-				if p.timing.sample.current() != before {
-					h.signal()
-				}
+			if h.timings.observe(t, &p.timing, f) {
+				h.signal()
 			}
 			h.publish(p.output, f)
 			return nil

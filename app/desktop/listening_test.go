@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/routing"
@@ -288,8 +289,75 @@ func TestListeningRejectsChangedConfiguration(t *testing.T) {
 	if _, err := c.processAudio("game", 0, rate, tr); err == nil {
 		t.Fatal("改配置后仍使用旧的模型授权")
 	}
-	if listenTestCalls.Load() != before || len(c.tenant.Sessions()) != 0 || device.closed.Load() != 2 ||
+	// 候选已失效，只需归还本次采集，连播放器也不应打开。
+	if listenTestCalls.Load() != before || len(c.tenant.Sessions()) != 0 || device.closed.Load() != 1 ||
 		len(c.plugins.snapshot().Streams) != 0 {
 		t.Fatal("启动失败仍调用了模型或未释放设备")
 	}
+}
+
+func TestReplacementDoesNotAdoptLiveProcessing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := newCore(t)
+		t.Cleanup(c.Close)
+		h := c.plugins
+		profile := map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}
+		mustPlugin(t, c.tenant.Replace(profile))
+		source := h.openStream(StreamInfo{Kind: "voice", Rate: 16000}, routing.Source{Session: "s", Origin: "a", Track: "mic"})
+		r := textReceiver(t, h, "sender", plugin.Private)
+		r.p.manifest.Outputs[0].Kind = "captions"
+		tr, _, err := c.translation(ListenOptions{Profile: "live", Language: "zh"})
+		mustPlugin(t, err)
+		old := requestLocal(t, h, source, tr.model.Output, tr)
+		h.mu.Lock()
+		h.publish(source, contract.Frame{Kind: contract.KindAudio, Codec: contract.CodecPCM16, Data: []byte{1, 2}})
+		h.mu.Unlock()
+		synctest.Wait()
+		prepare := func(tr localTransform) (plugin.Message, plugin.Option) {
+			t.Helper()
+			h.mu.Lock()
+			err := h.receive(r, plugin.Message{Op: "subscribe", ID: "read", Negotiation: "same"})
+			h.mu.Unlock()
+			mustPlugin(t, err)
+			mustPlugin(t, h.bind("sender", "read", r.requests["read"].revision, source.ID, tr))
+			msg := (<-r.out).msg
+			var offer plugin.Candidates
+			if msg.Op != "candidates" || plugin.Decode(msg.Value, &offer) != nil || len(offer.Options) != 1 {
+				t.Fatal(msg)
+			}
+			return plugin.Message{Op: "activate", ID: msg.ID, Choice: offer.Options[0].ID, Revision: msg.Revision}, offer.Options[0]
+		}
+		activate := func(msg plugin.Message) {
+			t.Helper()
+			h.mu.Lock()
+			err := h.receive(r, msg)
+			h.mu.Unlock()
+			mustPlugin(t, err)
+			synctest.Wait()
+		}
+		stale, prior := prepare(tr)
+		if !prior.Elapsed.Final.Known() {
+			t.Fatal("缺少已运行处理的计时")
+		}
+		// 只替换底座租户，保持宿主配置对象、来源、协商范围和模型名都相同。
+		mustPlugin(t, c.tenant.Replace(profile))
+		activate(stale)
+		if msg := (<-r.out).msg; msg.Op != "end" || r.requests["read"].result != nil || r.requests["read"].problem == "" || old.steps[0].users != 1 || len(c.tenant.Sessions()) != 1 {
+			t.Fatal("复用了旧授权或中断已有处理", msg)
+		}
+		replacement, _, err := c.translation(ListenOptions{Profile: "live", Language: "zh"})
+		mustPlugin(t, err)
+		next, option := prepare(replacement)
+		if next.Choice == stale.Choice || option.Elapsed != (routing.Timing{}) {
+			t.Fatal("同名新配置沿用了旧别名或历史耗时", option)
+		}
+		activate(next)
+		if result := r.requests["read"].result; result == nil || result.stream == old.stream || len(c.tenant.Sessions()) != 2 {
+			t.Fatal("重新授权后没有打开独立调用")
+		}
+		activate(plugin.Message{Op: "unsubscribe", ID: "read"})
+		if len(c.tenant.Sessions()) != 1 {
+			t.Fatal("撤销新订阅不应影响旧调用")
+		}
+	})
 }

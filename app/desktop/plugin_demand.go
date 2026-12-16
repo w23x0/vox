@@ -208,7 +208,11 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 		defer h.mu.Unlock()
 		return h.proposeOutput(r, sub, plan)
 	}
-	result := h.activate(plan, plan.decision.Index, plan.decision.Reason)
+	result, err := h.activate(plan, plan.decision.Index, plan.decision.Reason)
+	if err != nil {
+		h.mu.Unlock()
+		return err
+	}
 	if sub.result != nil && sub.result.input == s && sub.result.stream == result.stream {
 		// 保留原来的绑定和队列，归还刚才预留的重复引用。
 		result.detachLocked()
