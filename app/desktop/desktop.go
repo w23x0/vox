@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/engine"
 )
@@ -28,6 +30,9 @@ type Options struct {
 	AutostartDir string // 自启项目录，缺省 $XDG_CONFIG_HOME/autostart
 	HistoryPath  string // 语音输入历史，缺省 DefaultHistoryPath()
 	KeptAudioDir string // 保留录音的私有目录，缺省和历史同目录下的 kept-audio
+
+	// Processors 按宿主指定的本地标识注册，只有 bindOutput 明确列出才能参与选路。
+	Processors map[string]Processor
 
 	// 下面这些换成假的就能在测试里不碰真实的麦克风、剪贴板、按键和通知。
 	Recorder Recorder                   // 缺省录系统默认输入设备
@@ -76,6 +81,12 @@ type Core struct {
 // New 建一个 Core。只读不写：普通运行不改用户的任何配置；显式修改设置或切换自启时才写。
 // 建好后调用 Start 开始语音输入和全局热键，退出前调用 Close。
 func New(o Options) (*Core, error) {
+	o.Processors = maps.Clone(o.Processors)
+	for id, p := range o.Processors {
+		if !plugin.ID(id) || !p.valid() {
+			return nil, errors.New("本机处理器的标识或能力声明无效")
+		}
+	}
 	if o.ConfigDir == "" {
 		dir, err := channel.DefaultDir()
 		if err != nil {

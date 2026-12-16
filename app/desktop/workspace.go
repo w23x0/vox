@@ -56,7 +56,7 @@ func (h *pluginHost) snapshot() Workspace {
 			}
 			for _, key := range sortedKeys(r.requests) {
 				sub := r.requests[key]
-				st.Requests = append(st.Requests, RequestInfo{sub.port, sub.language, sub.target, sub.revision, sub.stream})
+				st.Requests = append(st.Requests, sub.info())
 			}
 		}
 		w.Plugins = append(w.Plugins, st)
@@ -106,12 +106,9 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 			err = h.configure(p.ID, nil, nil, true)
 		}
 	case "bindOutput":
-		var p struct {
-			ID, Port         string
-			Revision, Stream uint64
-		}
-		if err = decode(params, &p); err == nil {
-			err = h.bind(p.ID, p.Port, p.Revision, p.Stream)
+		var b outputBinding
+		if err = decode(params, &b); err == nil {
+			err = c.bindOutput(b)
 		}
 	case "pauseSending":
 		var p struct{ Paused *bool }

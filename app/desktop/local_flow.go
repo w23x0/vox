@@ -16,12 +16,14 @@ const localNode = "desktop"
 // 一次请求只带宿主为这一条输入批准的转换。插件协议不能提供这些参数。
 // open 在选路之后、宿主锁外执行。run 持有打开的资源，直到返回或 ctx 取消。
 type localTransform struct {
-	model   routing.Model
-	name    string // 结果的显示名
-	rate    int    // 声音结果的采样率
-	variant string // 影响结果的其他参数，例如是否同时生成译音
-	config  *built // 同名模型重新配置后不能沿用旧调用
-	open    func(context.Context, <-chan contract.Frame, func(contract.Frame) error) (localRun, error)
+	model     routing.Model
+	origin    *liveStream
+	inputRate int
+	name      string // 结果的显示名
+	rate      int    // 声音结果的采样率
+	variant   string // 影响结果的其他参数，例如是否同时生成译音
+	config    *built // 同名模型重新配置后不能沿用旧调用
+	open      func(context.Context, <-chan contract.Frame, func(contract.Frame) error) (localRun, error)
 }
 
 type localRun func() error
@@ -38,6 +40,7 @@ type processKey struct {
 
 type localProcess struct {
 	key           processKey
+	timing        localTiming
 	input, output *liveStream
 	users         int
 	ctx           context.Context
@@ -53,6 +56,8 @@ type localResult struct {
 	id            uint64
 	host          *pluginHost
 	stream        *liveStream
+	input         *liveStream
+	reason        string
 	steps         []*localProcess
 	exposed       bool
 	releaseSource func()
@@ -80,6 +85,10 @@ func streamKind(k routing.Content) string {
 // resolve 在 h.mu 内选路并预留处理。实际接收点是本机，向哪个端口或视图
 // 交付是另外的逐项授权。这里既不搜索其他插件的流，也不推断任何传输通道。
 func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...localTransform) (*localResult, error) {
+	return h.resolveAtRate(input, want, 0, allowed...)
+}
+
+func (h *pluginHost) resolveAtRate(input *liveStream, want routing.Info, wantRate int, allowed ...localTransform) (*localResult, error) {
 	if h.closed || input == nil || input.closed {
 		return nil, errors.New("这一路内容已结束")
 	}
@@ -87,6 +96,8 @@ func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...lo
 	net := routing.Network{Inputs: []routing.Input{in}}
 	byModel := make(map[routing.Model]localTransform, len(allowed))
 	for _, t := range allowed {
+		t.origin = input
+		t.model.Elapsed = h.timings.estimate(t)
 		m := t.model
 		if m.At != localNode || m.Via != "" || m.Payment != routing.Own || t.open == nil ||
 			streamKind(m.Output.Kind) == "" || !plugin.Language(m.Output.Language) ||
@@ -96,17 +107,55 @@ func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...lo
 		net.Models = append(net.Models, m)
 		byModel[m] = t
 	}
-	decision, err := net.Plan(routing.Demand{Source: in.Source, Receiver: localNode, Want: want}, nil)
+	d := routing.Demand{Source: in.Source, Receiver: localNode, Want: want}
+	paths, err := net.Candidates(d)
 	if err != nil {
 		return nil, err
 	}
-	result := &localResult{id: h.number(), host: h, stream: input}
+	// 先复用已经在处理、且本次仍获准的完整路径。不能因为另一个
+	// 模型的旧样本更快，就让相同的订阅重复发起调用。
+	var reusable, available []routing.Path
+	for _, path := range paths {
+		src, rate := input, input.Rate
+		ok := true
+		for _, step := range path.Steps {
+			t := byModel[step.(routing.Model)]
+			if t.inputRate != 0 && t.inputRate != rate {
+				ok = false
+				break
+			}
+			rate = t.rate
+			if src != nil {
+				if proc := src.processing[t.key()]; proc != nil && proc.ctx.Err() == nil {
+					src = proc.output
+				} else {
+					src = nil
+				}
+			}
+		}
+		if ok && (wantRate == 0 || wantRate == rate) {
+			available = append(available, path)
+			if src != nil {
+				reusable = append(reusable, path)
+			}
+		}
+	}
+	decision, err := routing.Choose(d, reusable, nil)
+	if err != nil {
+		decision, err = routing.Choose(d, available, nil)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(decision.Paths[decision.Index].Steps) != 0 {
+		decision.Reason = "复用已获准的处理，" + decision.Reason
+	}
+	result := &localResult{id: h.number(), host: h, stream: input, input: input, reason: decision.Reason}
 	var previous *localProcess
 	for _, step := range decision.Paths[decision.Index].Steps {
 		// Network 没有通道，所有步骤均来自上面的明确声明。
 		t := byModel[step.(routing.Model)]
 		s := result.stream
-		key := processKey{t.model.Name, t.model.Payment, t.model.Output, t.rate, t.variant, t.config}
+		key := t.key()
 		p := s.processing[key]
 		if p == nil {
 			ctx, stop := context.WithCancelCause(h.ctx)
@@ -126,14 +175,33 @@ func (h *pluginHost) resolve(input *liveStream, want routing.Info, allowed ...lo
 	return result, nil
 }
 
-// start 等候资源打开。只有明确请求的最终结果进入可供手动绑定的流列表。
-func (r *localResult) start() error {
+func (t localTransform) key() processKey {
+	return processKey{t.model.Name, t.model.Payment, t.model.Output, t.rate, t.variant, t.config}
+}
+
+func (r *localResult) ready() error {
 	for _, p := range r.steps {
 		<-p.ready
 		if p.openErr != nil {
-			r.release()
 			return p.openErr
 		}
+	}
+	return nil
+}
+
+// 只有获准的最终结果能被订阅，中间步骤不公开。调用方持有 h.mu。
+func (r *localResult) exposeLocked() {
+	if len(r.steps) > 0 {
+		r.host.expose(r.stream)
+		r.stream.exposures++
+		r.exposed = true
+	}
+}
+
+func (r *localResult) start() error {
+	if err := r.ready(); err != nil {
+		r.release()
+		return err
 	}
 	h := r.host
 	h.mu.Lock()
@@ -142,11 +210,7 @@ func (r *localResult) start() error {
 		r.release()
 		return errors.New("本机处理已结束")
 	}
-	if len(r.steps) != 0 {
-		h.expose(r.stream)
-		r.stream.exposures++
-		r.exposed = true
-	}
+	r.exposeLocked()
 	h.mu.Unlock()
 	return nil
 }
@@ -162,30 +226,41 @@ func (r *localResult) wait(ctx context.Context) error {
 	}
 }
 
-// release 在宿主锁外调用。最后一个使用者等到设备和模型都已释放再返回。
+// 在锁内同步撤回授权和引用。进程退出、来源关闭和输出失败均可能在
+// 当前处理自己的 goroutine 里触发，不得在锁内等待它完成。
+func (r *localResult) detachLocked() []*localProcess {
+	h := r.host
+	if r.exposed {
+		r.stream.exposures--
+		if r.stream.exposures == 0 {
+			h.conceal(r.stream)
+		}
+	}
+	var wait []*localProcess
+	for i := len(r.steps) - 1; i >= 0; i-- {
+		p := r.steps[i]
+		p.users--
+		if p.users == 0 {
+			h.endProcess(p, context.Canceled)
+			wait = append(wait, p)
+		}
+	}
+	return wait
+}
+
+func waitProcesses(wait []*localProcess) {
+	for _, p := range wait {
+		<-p.done
+	}
+}
+
+// 本机独立请求还持有采集，最后一份释放后再返回。
 func (r *localResult) release() {
 	r.once.Do(func() {
-		h := r.host
-		var wait []*localProcess
-		h.mu.Lock()
-		if r.exposed {
-			r.stream.exposures--
-			if r.stream.exposures == 0 {
-				h.conceal(r.stream)
-			}
-		}
-		for i := len(r.steps) - 1; i >= 0; i-- {
-			p := r.steps[i]
-			p.users--
-			if p.users == 0 {
-				h.endProcess(p, context.Canceled)
-				wait = append(wait, p)
-			}
-		}
-		h.mu.Unlock()
-		for _, p := range wait {
-			<-p.done
-		}
+		r.host.mu.Lock()
+		wait := r.detachLocked()
+		r.host.mu.Unlock()
+		waitProcesses(wait)
 		if r.releaseSource != nil {
 			r.releaseSource()
 		}
@@ -225,6 +300,7 @@ func (h *pluginHost) runProcess(p, upstream *localProcess, t localTransform) {
 			if p.ctx.Err() != nil {
 				return context.Cause(p.ctx)
 			}
+			h.timings.observe(t, &p.timing, f)
 			h.publish(p.output, f)
 			return nil
 		})

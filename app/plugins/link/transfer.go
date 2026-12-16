@@ -87,7 +87,13 @@ func (x *connection) bind(t *transfer) {
 	if p.Process != nil {
 		target = "原声交给 " + p.Process.Model + " 代译（服务方额度），" + p.Topic.Info.Language + " 译文给 " + target
 	}
-	x.emit(plugin.Message{Op: "subscribe", ID: t.port, Port: kind(p.Input()), Language: p.Input().Language, Target: target})
+	request := plugin.Message{Op: "subscribe", ID: t.port, Port: kind(p.Input()), Language: p.Input().Language, Target: target}
+	// 原声转发的采样率在连接设置中已知，绑定时就能排除格式不符的输入。
+	// 代译模型的实际采样率要等服务确认，继续在发送前核对。
+	if p.Process == nil && p.Input().Kind == routing.Voice {
+		request.Rate = x.rate
+	}
+	x.emit(request)
 }
 
 // 只有绑定后实际收到用户选定的内容，才建立上行或打开模型。

@@ -29,6 +29,7 @@ type pluginHost struct {
 	changed               chan struct{}
 	notify                func(string, any)
 	workers               sync.WaitGroup
+	timings               localTimings
 }
 
 type installed struct {
@@ -120,6 +121,9 @@ func (h *pluginHost) stopLocked(p *installed) {
 	}
 	p.run = nil
 	r.cancel()
+	for _, sub := range r.requests {
+		h.unbind(r, sub)
+	}
 	for _, s := range r.inputs {
 		h.closeStream(s)
 	}

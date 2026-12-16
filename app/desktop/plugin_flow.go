@@ -36,6 +36,10 @@ type subscription struct {
 	port             plugin.Port
 	language, target string
 	revision, stream uint64
+	rate             int
+	required         *liveStream // 进程只可引用自己 open 的输入
+	result           *localResult
+	problem          string
 }
 
 // 只有本机宿主能看到来源插件和最后一次准许的去向。
@@ -59,6 +63,10 @@ type RequestInfo struct {
 	Target   string      `json:"target"`
 	Revision uint64      `json:"revision"`
 	Stream   uint64      `json:"stream"`
+	Input    uint64      `json:"input,omitempty"`
+	Rate     int         `json:"rate,omitempty"`
+	Reason   string      `json:"reason,omitempty"`
+	Problem  string      `json:"problem,omitempty"`
 }
 
 func (h *pluginHost) number() uint64 { h.next++; return h.next }
@@ -132,7 +140,22 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if !plugin.Label(target, 2048) {
 				return errors.New("接收目标无效")
 			}
-			r.requests[p.ID] = &subscription{port: p, language: lang, target: target, revision: h.number()}
+			if m.Rate != 0 && (p.Kind != "voice" || m.Rate < 8000 || m.Rate > 192000) {
+				return errors.New("订阅的声音采样率无效")
+			}
+			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: m.Rate}
+			if m.Stream != 0 {
+				for _, src := range r.inputs {
+					if src.serial == m.Stream {
+						sub.required = src
+						break
+					}
+				}
+				if sub.required == nil {
+					return errors.New("订阅指定的本次插件输入不存在")
+				}
+			}
+			r.requests[p.ID] = sub
 		}
 	case "open":
 		p, ok := portByID(manifest.Inputs, m)
@@ -239,69 +262,20 @@ func (h *pluginHost) conceal(s *liveStream) {
 					v.revision++
 				}
 			}
-			for _, sub := range r.requests {
-				if sub.stream == s.ID {
+			for key, sub := range r.requests {
+				if sub.required == s {
+					h.unbind(r, sub)
+					delete(r.requests, key)
+				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s {
+					if s.cause != nil && sub.result != nil && len(sub.result.steps) != 0 {
+						sub.problem = "来源或处理已结束，请重新选择"
+					}
 					h.unbind(r, sub)
 				}
 			}
 		}
 	}
 	h.signal()
-}
-
-func (h *pluginHost) unbind(r *process, sub *subscription) {
-	if sub.stream != 0 {
-		h.queue(r, delivery{msg: plugin.Message{Op: "end", ID: sub.port.ID, Stream: sub.stream}})
-		sub.stream = 0
-		sub.revision = h.number()
-	}
-}
-
-// 用户批准的是当前这条需求、当前这一路输入。插件随后改变目标时不能沿用。
-func (h *pluginHost) bind(id, port string, revision, stream uint64) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p := h.plugins[id]
-	if p == nil || p.run == nil {
-		return errors.New("插件已停止")
-	}
-	r := p.run
-	sub := r.requests[port]
-	if sub == nil || sub.revision != revision {
-		return errors.New("接收目标已改变，请重新选择")
-	}
-	if sub.stream == stream {
-		return nil
-	}
-	if stream == 0 {
-		h.unbind(r, sub)
-		h.signal()
-		return nil
-	}
-	s := h.streams[stream]
-	if s == nil {
-		return errors.New("这一路内容已结束")
-	}
-	want := routing.Info{Kind: plugin.Kind(sub.port.Kind), Language: sub.language}
-	if want.Language == "" {
-		want.Language = s.Language
-	}
-	// 端口只获准接收这一条已有的流，不附带模型授权。
-	result, err := h.resolve(s, want)
-	if err != nil {
-		return errors.New("内容类型或语种与接收方的需求不符")
-	}
-	h.unbind(r, sub)
-	sub.stream = result.stream.ID
-	sub.revision = h.number()
-	// 只有本机显示需要衔接正在看的字幕。新接入的外发目标绝不回放。
-	if sub.port.Scope == plugin.Local {
-		for _, line := range s.lines {
-			h.deliver(r, sub, s, line.Value)
-		}
-	}
-	h.signal()
-	return nil
 }
 
 func (h *pluginHost) deliver(r *process, sub *subscription, s *liveStream, b json.RawMessage) {
@@ -356,6 +330,7 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 	for _, p := range s.processing {
 		select {
 		case p.frames <- f:
+			p.timing.begin()
 		default:
 			h.endProcess(p, errors.New("本机处理跟不上输入，已停止"))
 		}

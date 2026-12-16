@@ -46,7 +46,7 @@ func (c *Core) translation(o ListenOptions) (localTransform, int, error) {
 	transform := localTransform{
 		model: routing.Model{At: localNode, Name: o.Profile, Payment: routing.Own, Authorized: true, Available: true,
 			Input: routing.Info{Kind: routing.Voice}, Output: routing.Info{Kind: routing.Captions, Language: o.Language}},
-		name: "译文", config: config, variant: "captions",
+		name: "译文", config: config, variant: "captions", inputRate: m.Rate,
 	}
 	if o.Playback {
 		transform.variant = "captions+playback"
