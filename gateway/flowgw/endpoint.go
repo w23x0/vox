@@ -123,8 +123,9 @@ type Exchange struct {
 	id       string
 	request  *localRequest
 	links    map[string]*Link
-	selected string
+	selected selection
 	aliases  bool // 本次只提交了不可拆分的本机路径
+	closed   bool
 }
 
 // 绑定本次需求。即使 Recv 已读到 Ended 并从会话表删除了它，调用方仍可
@@ -142,6 +143,7 @@ func (s *Session) exchangeRequest(id string, d routing.Demand) *localRequest {
 func (x *Exchange) ID() string { return x.id }
 
 func (x *Exchange) Close() {
+	x.closed = true
 	for id, l := range x.links {
 		_ = l.Close()
 		delete(x.links, id)
@@ -151,14 +153,34 @@ func (x *Exchange) Close() {
 // Request 先逐一登记同一需求的候选下行，至少一条成功即可提交一次需求。
 // dial 只连接当前会话的节点。调用方应在收到 Ready 后读获选的 Link。
 func (ep *Endpoint) Request(ctx context.Context, dial func(context.Context) (stream.Conn, error)) (*Exchange, error) {
+	return ep.request(ctx, dial, Resources{})
+}
+
+// RequestCandidates 在同一次需求中比较网络下行与接收端已有的同源输入。
+// source 必须来自宿主实际批准的流。只提交格式、别名和耗时，不上传本机内容。
+func (ep *Endpoint) RequestCandidates(ctx context.Context, dial func(context.Context) (stream.Conn, error), source routing.Source, c routing.LocalCandidates) (*Exchange, error) {
+	if source != ep.scope.Topic.Source {
+		return nil, node.ErrDenied
+	}
+	local, err := ep.candidates(c, "")
+	if err != nil {
+		return nil, err
+	}
+	return ep.request(ctx, dial, local)
+}
+
+func (ep *Endpoint) request(ctx context.Context, dial func(context.Context) (stream.Conn, error), local Resources) (*Exchange, error) {
 	p := ep.scope
 	s := ep.session
 	if ep.Sending() || !slices.Contains(s.membership.Peers, p.Topic.Source.Origin) {
 		return nil, stream.ErrForbidden
 	}
 	d := routing.Demand{Source: p.Topic.Source, Receiver: s.identity.ID(), Want: p.Topic.Info}
-	x := &Exchange{ep: ep, links: make(map[string]*Link)}
-	req := Request{Demand: d}
+	if !local.valid(d, s.server, false) || dial == nil {
+		return nil, node.ErrBadRequest
+	}
+	x := &Exchange{ep: ep, links: make(map[string]*Link), aliases: len(local.Inputs) != 0}
+	req := Request{Demand: d, Receive: local}
 	var err error
 	for _, id := range slices.Sorted(maps.Keys(ep.data)) {
 		var c stream.Conn
@@ -174,7 +196,8 @@ func (ep *Endpoint) Request(ctx context.Context, dial func(context.Context) (str
 		x.links[id] = l
 		req.Receive.Channels = append(req.Receive.Channels, Channel{ID: id, Peer: s.server, Info: p.Topic.Info})
 	}
-	if len(x.links) == 0 {
+	// 数据连接全不可用时，已鉴权的控制会话仍可协商单独获准的本机路径。
+	if len(x.links) == 0 && len(local.Inputs) == 0 {
 		return nil, err
 	}
 	x.id, err = s.Request(ctx, req)
@@ -197,14 +220,28 @@ func (ep *Endpoint) Offer(ctx context.Context, e Event, elapsed routing.Timing) 
 // OfferCandidates 把宿主批准的每条完整路径作为一次不可拆分的本机转换。
 // 上行格式由凭证决定。共享时传入已选的别名，只能继续使用同一个结果。
 func (ep *Endpoint) OfferCandidates(ctx context.Context, e Event, c routing.LocalCandidates, shared string) (*Exchange, error) {
-	if shared != "" && !c.Allows(shared) {
-		return nil, node.ErrDenied
+	local, err := ep.candidates(c, shared)
+	if err != nil {
+		return nil, err
 	}
-	src, want := ep.scope.Topic.Source, ep.scope.Input()
-	in := routing.Input{ID: c.Input, At: src.Origin, Source: src, Info: c.Info, Elapsed: c.Elapsed}
+	x, err := ep.OfferLocal(ctx, e, local.Inputs, local.Models)
+	if err != nil {
+		return nil, err
+	}
+	x.aliases = true
+	return x, nil
+}
+
+// 来源标识不随处理位置改变。候选始终属于提交它的节点。
+func (ep *Endpoint) candidates(c routing.LocalCandidates, shared string) (Resources, error) {
+	if shared != "" && !c.Allows(shared) {
+		return Resources{}, node.ErrDenied
+	}
+	want := ep.scope.Input()
+	in := routing.Input{ID: c.Input, At: ep.session.identity.ID(), Source: ep.scope.Topic.Source, Info: c.Info, Elapsed: c.Elapsed}
 	if len(c.Options) == 0 {
 		if c.Info.Kind != want.Kind || want.Language != "" && c.Info.Language != want.Language {
-			return nil, node.ErrDenied
+			return Resources{}, node.ErrDenied
 		}
 		// 凭证未限定语种时只声明允许传送的格式。
 		in.Info = want
@@ -213,21 +250,16 @@ func (ep *Endpoint) OfferCandidates(ctx context.Context, e Event, c routing.Loca
 	seen := map[string]bool{c.Input: true}
 	for _, o := range c.Options {
 		if seen[o.ID] || !name.MatchString(o.ID) || !o.Elapsed.Valid() {
-			return nil, node.ErrBadRequest
+			return Resources{}, node.ErrBadRequest
 		}
 		seen[o.ID] = true
 		if shared != "" && o.ID != shared {
 			continue
 		}
-		models = append(models, routing.Model{At: src.Origin, Name: o.ID, Input: c.Info, Output: want,
+		models = append(models, routing.Model{At: in.At, Name: o.ID, Input: c.Info, Output: want,
 			Payment: routing.Own, Authorized: true, Available: true, Elapsed: o.Elapsed})
 	}
-	x, err := ep.OfferLocal(ctx, e, []routing.Input{in}, models)
-	if err != nil {
-		return nil, err
-	}
-	x.aliases = true
-	return x, nil
+	return Resources{Inputs: []routing.Input{in}, Models: models}, nil
 }
 
 // OfferLocal 提交至少一份输入和可选的本机模型。调用方填全输入的 At、Source，
@@ -257,51 +289,63 @@ func (ep *Endpoint) OfferLocal(ctx context.Context, e Event, inputs []routing.In
 
 // Session 已对照本次资源副本核实提案，并用 Decision 选出获准且可用的路径。
 // Event 可被调用方修改，须逐项比对原输入和全部步骤。Path.ID 不含耗时和授权状态。
-func (x *Exchange) steps(e Event) []routing.Step {
-	if e.ID != x.id || e.Reason != "" {
-		return nil
+func (x *Exchange) verified(e Event) (routing.Path, bool) {
+	if x.closed || e.ID != x.id || e.Reason != "" {
+		return routing.Path{}, false
 	}
 	s := x.ep.session
 	s.mu.Lock()
 	r := x.request
 	if r == nil || r.cancelled || r.d != e.Demand || r.hash == "" {
 		s.mu.Unlock()
-		return nil
+		return routing.Path{}, false
 	}
 	path, hash, ready := r.path, r.hash, r.ready
 	active := s.requests[x.id] == r
 	s.mu.Unlock()
 	if path.Input != e.Path.Input || !slices.Equal(path.Steps, e.Path.Steps) {
-		return nil
+		return routing.Path{}, false
 	}
 	switch e.Kind {
 	case Proposed:
 		if !active || e.Shared || e.Proposal == nil || digest(x.id, *e.Proposal, path) != hash {
-			return nil
+			return routing.Path{}, false
 		}
 	case Ready:
-		if !ready || e.Proposal != nil {
-			return nil
+		if !ready || e.Proposal != nil || path.Input.At == e.Demand.Receiver && (!active || e.Shared) {
+			return routing.Path{}, false
 		}
 	default:
-		return nil
+		return routing.Path{}, false
 	}
-	return path.Steps
+	return path, true
 }
 
-// Channel 返回 Session 复算出的本机通道，不匹配时返回空串。不能凭同名通道
-// 误认对方的一段，也不能执行接收端本机已有的输入或其他传输方式。
-func (x *Exchange) Channel(e Event) string {
-	id, _ := x.Match(e)
-	return id
+// selection 的零值表示未通过核对。接收端在本机完成时不使用任何通道。
+type selection struct {
+	channel, choice string
+	atReceiver      bool
 }
 
-// Match 复核 Proposed 或 Ready，返回本机通道。OfferCandidates 的发布方
-// 同时取得本机路径别名。提案中的别名只用于核对，收到 Ready 后才能执行。
-func (x *Exchange) Match(e Event) (channel, choice string) {
-	steps := x.steps(e)
+func (x *Exchange) resolve(e Event) selection {
+	path, ok := x.verified(e)
+	if !ok {
+		return selection{}
+	}
+	steps := path.Steps
+	if path.Input.At == e.Demand.Receiver {
+		// 只有接收端能执行这份本机处理。发布端只需确认，无权得到上行。
+		if x.ep.Sending() {
+			return selection{atReceiver: true}
+		}
+		choice := localAlias(path.Input, steps)
+		if !x.aliases || choice == "" {
+			return selection{}
+		}
+		return selection{atReceiver: true, choice: choice}
+	}
 	if len(steps) == 0 {
-		return "", ""
+		return selection{}
 	}
 	s := x.ep.session
 	i, from, to := len(steps)-1, s.server, s.identity.ID()
@@ -312,42 +356,64 @@ func (x *Exchange) Match(e Event) (channel, choice string) {
 			return ok
 		})
 		if i < 0 {
-			return "", ""
+			return selection{}
 		}
 	}
 	h, ok := steps[i].(routing.Hop)
 	if !ok || h.From != from || h.To != to || h.Only != x.ep.scope.Input() {
-		return "", ""
+		return selection{}
 	}
 	if _, ok := x.ep.data[h.ID]; !ok || x.links != nil && x.links[h.ID] == nil {
-		return "", ""
+		return selection{}
 	}
-	if x.aliases {
-		// 本机多步处理已由宿主合为一个别名，不能用服务端步骤代替。
-		switch i {
-		case 0:
-			choice = e.Path.Input.ID
-		case 1:
-			choice = steps[0].(routing.Model).Name
-		default:
-			return "", ""
+	pick := selection{channel: h.ID}
+	if x.ep.Sending() && x.aliases {
+		pick.choice = localAlias(path.Input, steps[:i])
+		if pick.choice == "" {
+			return selection{}
 		}
 	}
-	return h.ID, choice
+	return pick
 }
 
-// Accept 只确认本次声明过的通道，释放落选的下行。确认后仍需等待 Ready。
+// 宿主把完整本机处理合成一项。只有输入本身或这项转换能用于激活。
+func localAlias(in routing.Input, steps []routing.Step) string {
+	if len(steps) == 0 {
+		return in.ID
+	}
+	if len(steps) == 1 {
+		if m, ok := steps[0].(routing.Model); ok && m.At == in.At {
+			return m.Name
+		}
+	}
+	return ""
+}
+
+// Channel 只返回 Session 核对过的本端通道。接收端本机完成时没有通道。
+func (x *Exchange) Channel(e Event) string { return x.resolve(e).channel }
+
+// AtReceiver 仅在核实选中的完整路径由接收端本机完成时返回真。
+func (x *Exchange) AtReceiver(e Event) bool { return x.resolve(e).atReceiver }
+
+// Match 返回本机通道和应执行的本机候选别名。接收端本机完成时，发布方
+// 两项都为空，用 AtReceiver 核实。提案只用于核对，收到 Ready 后才能执行。
+func (x *Exchange) Match(e Event) (channel, choice string) {
+	p := x.resolve(e)
+	return p.channel, p.choice
+}
+
+// Accept 确认本次核准的路径并释放未选中的下行。确认后仍需等待 Ready。
 func (x *Exchange) Accept(ctx context.Context, e Event) error {
-	id := x.Channel(e)
-	if e.Kind != Proposed || id == "" {
+	p := x.resolve(e)
+	if e.Kind != Proposed || p == (selection{}) {
 		return node.ErrDenied
 	}
 	if err := x.ep.session.Accept(ctx, x.id); err != nil {
 		return err
 	}
-	x.selected = id
+	x.selected = p
 	for other, l := range x.links {
-		if other != id {
+		if other != p.channel {
 			_ = l.Close()
 			delete(x.links, other)
 		}
@@ -355,27 +421,33 @@ func (x *Exchange) Accept(ctx context.Context, e Event) error {
 	return nil
 }
 
-// Selection 在发布端给出获选的凭证，在接收端交付已登记的连接（由调用方关闭）。
+// Selection 只交付获选资源。AtReceiver 为真时双方均无数据凭证或连接，
+// 仅接收端得到本机 Choice。经过网络时由接收方负责关闭获选的 Link。
 type Selection struct {
-	Permit Permit
-	Data   node.DialOptions
-	Link   *Link
+	Permit     Permit
+	Data       node.DialOptions
+	Link       *Link
+	AtReceiver bool
+	Choice     string
 }
 
 func (x *Exchange) Ready(e Event) (Selection, error) {
-	id := x.selected
-	if e.Kind != Ready || id == "" || id != x.Channel(e) {
+	p := x.selected
+	if e.Kind != Ready || p == (selection{}) || p != x.resolve(e) {
 		return Selection{}, node.ErrDenied
 	}
-	x.selected = ""
-	p := x.ep.Scope()
-	p.Channel = id
-	result := Selection{Permit: p}
+	x.selected = selection{}
+	result := Selection{AtReceiver: p.atReceiver, Choice: p.choice}
+	if p.atReceiver {
+		return result, nil
+	}
+	result.Permit = x.ep.Scope()
+	result.Permit.Channel = p.channel
 	if x.ep.Sending() {
-		result.Data = x.ep.data[id]
+		result.Data = x.ep.data[p.channel]
 	} else {
-		result.Link = x.links[id]
-		delete(x.links, id)
+		result.Link = x.links[p.channel]
+		delete(x.links, p.channel)
 	}
 	return result, nil
 }
