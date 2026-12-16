@@ -5,6 +5,7 @@ package routing
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -161,7 +162,7 @@ func Choose(d Demand, paths []Path, samples Samples) (Decision, error) {
 		}
 	}
 	if out.Index < 0 {
-		out.Reason = ErrNoRoute.Error()
+		out.Reason = noRouteReason(out.Paths)
 		return out, ErrNoRoute
 	}
 	chosen := out.Paths[out.Index]
@@ -176,6 +177,26 @@ func Choose(d Demand, paths []Path, samples Samples) (Decision, error) {
 		out.Reason = chosen.Path.String() + "，端到端时间未知，按可用顺序选择"
 	}
 	return out, nil
+}
+
+// 只汇总本机评估产生的固定文案，按首次出现的顺序展示。路径和模型名可能含私密标识。
+func noRouteReason(paths []Assessment) string {
+	if len(paths) == 0 {
+		return "现有输入、通道和模型无法连成满足需求的完整路径"
+	}
+	var reasons []string
+	var suffix string
+	for _, p := range paths {
+		if slices.Contains(reasons, p.Excluded) {
+			continue
+		}
+		if len(reasons) == 3 {
+			suffix = "等"
+			break
+		}
+		reasons = append(reasons, p.Excluded)
+	}
+	return "候选路径均被排除，" + strings.Join(reasons, "、") + suffix
 }
 
 func assess(d Demand, p Path) (Timing, string) {

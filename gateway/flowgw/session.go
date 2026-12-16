@@ -87,8 +87,9 @@ type Event struct {
 	Proposal *Proposal
 	Path     routing.Path
 	Shared   bool
-	Reason   string
-	// Proposed 同时给出本机复算的选路依据与合计，用于展示，不参与授权。
+	Reason   string // Ended 的原始原因码，不能当作可信文案展示。
+	// 本机复算的选路依据，仅供展示，不参与授权。Proposed 附带耗时，
+	// Ended 仅在核实 no_route 提案后给出失败原因。
 	SelectionReason string
 	Timing          routing.Timing
 }
@@ -403,11 +404,13 @@ func (s *Session) receive(m message) (Event, error) {
 			if m.Reason != "no_route" || r.hash != "" || p.Service.ID != s.server || !r.check(*p) {
 				return Event{}, stream.ErrForbidden
 			}
-			if _, err := p.Decision(); !errors.Is(err, routing.ErrNoRoute) {
+			decision, err := p.Decision()
+			if !errors.Is(err, routing.ErrNoRoute) {
 				return Event{}, stream.ErrForbidden
 			}
 			e.Proposal = p
 			e.Demand = p.Request.Demand
+			e.SelectionReason = decision.Reason
 		}
 		e.Reason = m.Reason
 		delete(s.requests, m.ID)

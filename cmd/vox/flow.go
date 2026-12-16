@@ -243,10 +243,23 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 				delete(pending, e.ID)
 				delete(active, e.ID)
 				if e.Reason != "finished" {
-					fmt.Fprintln(os.Stderr, "需求结束", e.Reason)
+					fmt.Fprintln(os.Stderr, "需求结束", flowEndReason(e))
 				}
 			}
 		}
+	}
+}
+
+// 仅展示本机核实的失败原因或已知协议码，防止远端任意文字进入终端。
+func flowEndReason(e flowgw.Event) string {
+	if e.Reason == "no_route" && e.SelectionReason != "" {
+		return e.SelectionReason
+	}
+	switch e.Reason {
+	case "no_route", "offline", "busy", "duplicate", "timeout", "denied", "unavailable", "cancelled", "too_large", "finished":
+		return e.Reason
+	default:
+		return "原因未知"
 	}
 }
 
@@ -274,7 +287,7 @@ func (o flowOptions) receive(ctx context.Context, client *flowgw.Session, ep *fl
 			continue
 		}
 		if e.Kind == flowgw.Ended {
-			return fmt.Errorf("协商结束（%s）", e.Reason)
+			return fmt.Errorf("协商结束（%s）", flowEndReason(e))
 		}
 		if e.Kind == flowgw.Proposed {
 			if err := x.Accept(ctx, e); err != nil {
