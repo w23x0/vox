@@ -225,7 +225,7 @@ func assess(d Demand, p Path) (Timing, string) {
 			case !s.Elapsed.Valid():
 				return invalid("处理时间无效")
 			}
-			t = t.add(s.Elapsed)
+			t = t.Add(s.Elapsed)
 			info, via = s.Output, ""
 		default:
 			return invalid("无法识别的处理步骤")

@@ -111,9 +111,21 @@ func (all Endpoints) Match(d routing.Demand) (*Endpoint, error) {
 type Exchange struct {
 	ep       *Endpoint
 	id       string
-	demand   routing.Demand
+	request  *localRequest
 	links    map[string]*Link
 	selected string
+}
+
+// 绑定本次需求。即使 Recv 已读到 Ended 并从会话表删除了它，调用方仍可
+// 按事件顺序核对先前收到的 Ready，读完已交付的下行。
+func (s *Session) exchangeRequest(id string, d routing.Demand) *localRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.requests[id]
+	if r == nil || r.d != d {
+		return nil
+	}
+	return r
 }
 
 func (x *Exchange) ID() string { return x.id }
@@ -134,7 +146,7 @@ func (ep *Endpoint) Request(ctx context.Context, dial func(context.Context) (str
 		return nil, stream.ErrForbidden
 	}
 	d := routing.Demand{Source: p.Topic.Source, Receiver: s.identity.ID(), Want: p.Topic.Info}
-	x := &Exchange{ep: ep, demand: d, links: make(map[string]*Link)}
+	x := &Exchange{ep: ep, links: make(map[string]*Link)}
 	req := Request{Demand: d}
 	var err error
 	for _, id := range slices.Sorted(maps.Keys(ep.data)) {
@@ -159,42 +171,98 @@ func (ep *Endpoint) Request(ctx context.Context, dial func(context.Context) (str
 		x.Close()
 		return nil, err
 	}
+	x.request = s.exchangeRequest(x.id, d)
 	return x, nil
 }
 
 // Offer 将同一输入和全部等价上行交给 Session 校验。输入此前的耗时未知时
 // 传零值，不能把已加工的结果记作零耗时的原始输入。
 func (ep *Endpoint) Offer(ctx context.Context, e Event, elapsed routing.Timing) (*Exchange, error) {
+	src := ep.scope.Topic.Source
+	in := routing.Input{ID: src.Track, At: src.Origin, Source: src, Info: ep.scope.Input(), Elapsed: elapsed}
+	return ep.OfferLocal(ctx, e, []routing.Input{in}, nil)
+}
+
+// OfferLocal 提交至少一份输入和可选的本机模型。调用方填全输入的 At、Source，
+// 模型的 At 必须是本机，Payment 必须是 routing.Own。输入可先经本机转换，
+// 只有符合凭证的结果能上行。这里只协商路径，收到 Ready 后才可执行获选步骤。
+func (ep *Endpoint) OfferLocal(ctx context.Context, e Event, inputs []routing.Input, models []routing.Model) (*Exchange, error) {
 	if e.Kind != Requested || !ep.matches(e.Demand) {
 		return nil, node.ErrDenied
 	}
-	p := ep.scope
-	src := p.Topic.Source
-	in := routing.Input{ID: src.Track, At: src.Origin, Source: src, Info: p.Input(), Elapsed: elapsed}
-	offer := Supply{Send: Resources{Inputs: []routing.Input{in}}, Tokens: make(map[string]string)}
+	r := ep.session.exchangeRequest(e.ID, e.Demand)
+	if r == nil {
+		return nil, node.ErrDenied
+	}
+	if len(inputs) == 0 {
+		return nil, node.ErrBadRequest
+	}
+	offer := Supply{Send: Resources{Inputs: inputs, Models: models}, Tokens: make(map[string]string)}
 	for _, id := range slices.Sorted(maps.Keys(ep.data)) {
-		offer.Send.Channels = append(offer.Send.Channels, Channel{ID: id, Peer: ep.session.server, Info: in.Info})
+		offer.Send.Channels = append(offer.Send.Channels, Channel{ID: id, Peer: ep.session.server, Info: ep.scope.Input()})
 		offer.Tokens[id] = ep.data[id].Token
 	}
 	if err := ep.session.Offer(ctx, e.ID, offer); err != nil {
 		return nil, err
 	}
-	return &Exchange{ep: ep, id: e.ID, demand: e.Demand}, nil
+	return &Exchange{ep: ep, id: e.ID, request: r}, nil
+}
+
+// Session 已对照本次资源副本核实提案，并用 Decision 选出获准且可用的路径。
+// Event 可被调用方修改，须逐项比对原输入和全部步骤。Path.ID 不含耗时和授权状态。
+func (x *Exchange) steps(e Event) []routing.Step {
+	if e.ID != x.id || e.Reason != "" {
+		return nil
+	}
+	s := x.ep.session
+	s.mu.Lock()
+	r := x.request
+	if r == nil || r.cancelled || r.d != e.Demand || r.hash == "" {
+		s.mu.Unlock()
+		return nil
+	}
+	path, hash, ready := r.path, r.hash, r.ready
+	active := s.requests[x.id] == r
+	s.mu.Unlock()
+	if path.Input != e.Path.Input || !slices.Equal(path.Steps, e.Path.Steps) {
+		return nil
+	}
+	switch e.Kind {
+	case Proposed:
+		if !active || e.Shared || e.Proposal == nil || digest(x.id, *e.Proposal, path) != hash {
+			return nil
+		}
+	case Ready:
+		if !ready || e.Proposal != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return path.Steps
 }
 
 // Channel 返回 Session 复算出的本机通道，不匹配时返回空串。不能凭同名通道
 // 误认对方的一段，也不能执行接收端本机已有的输入或其他传输方式。
 func (x *Exchange) Channel(e Event) string {
-	if e.ID != x.id || e.Demand != x.demand || len(e.Path.Steps) == 0 {
+	steps := x.steps(e)
+	if len(steps) == 0 {
 		return ""
 	}
 	s := x.ep.session
-	i, from, to, info := 0, s.identity.ID(), s.server, x.ep.scope.Input()
-	if !x.ep.Sending() {
-		i, from, to = len(e.Path.Steps)-1, to, from
+	i, from, to := len(steps)-1, s.server, s.identity.ID()
+	if x.ep.Sending() {
+		from, to = to, from
+		i = slices.IndexFunc(steps, func(step routing.Step) bool {
+			_, ok := step.(routing.Hop)
+			return ok
+		})
+		if i < 0 {
+			return ""
+		}
 	}
-	h, ok := e.Path.Steps[i].(routing.Hop)
-	if !ok || h.From != from || h.To != to || h.Only != info {
+	h, ok := steps[i].(routing.Hop)
+	if !ok || h.From != from || h.To != to || h.Only != x.ep.scope.Input() {
 		return ""
 	}
 	if _, ok := x.ep.data[h.ID]; !ok || x.links != nil && x.links[h.ID] == nil {

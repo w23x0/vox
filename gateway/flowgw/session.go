@@ -88,6 +88,9 @@ type Event struct {
 	Path     routing.Path
 	Shared   bool
 	Reason   string
+	// Proposed 同时给出本机复算的选路依据与合计，用于展示，不参与授权。
+	SelectionReason string
+	Timing          routing.Timing
 }
 
 type localRequest struct {
@@ -385,6 +388,7 @@ func (s *Session) receive(m message) (Event, error) {
 		r.d = p.Request.Demand
 		e.Demand = r.d
 		r.path = decision.Paths[decision.Index].Path
+		e.SelectionReason, e.Timing = decision.Reason, decision.Paths[decision.Index].Timing
 		r.hash = digest(m.ID, *p, r.path)
 		e.Proposal = p
 	case Ready:

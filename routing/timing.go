@@ -47,10 +47,12 @@ func (t Timing) Valid() bool {
 }
 
 func (t Timing) plus(h Delay) Timing {
-	return t.add(Timing{First: h, Final: h})
+	return t.Add(Timing{First: h, Final: h})
 }
 
-func (t Timing) add(next Timing) Timing {
+// Add 合并前后两段时间。任一段缺少的项目保持未知，分段合计标为估算。
+// 如同路径评估，调用方应使用 Valid 检查输入和合计是否有效。
+func (t Timing) Add(next Timing) Timing {
 	add := func(d, h Delay) Delay {
 		if !h.Known() || !d.Known() {
 			return Delay{}
