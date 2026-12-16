@@ -19,6 +19,16 @@ func (x *connection) candidates(t *transfer, m plugin.Message) {
 	}
 	t.revision, t.approval = m.Revision, c
 	ep := t.ep
+	if !ep.Sending() {
+		// 宿主已对照完整来源核准本次输入。这里只转交本机别名，不接收正文。
+		ex, err := ep.RequestCandidates(x.ctx, x.dial, t.p.Topic.Source, c)
+		if err != nil {
+			x.stop(t, "无法提交本机候选或登记接收通道，请检查输入和授权。")
+			return
+		}
+		x.requests[ex.ID()] = &request{ep: ep, exchange: ex}
+		return
+	}
 	if t.p.Channel != "" {
 		selected, err := ep.OnChannel(t.p.Channel)
 		if err != nil {

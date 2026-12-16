@@ -128,7 +128,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 				}
 			case "candidates":
 				for _, t := range x.links {
-					if t.ep.Sending() && t.port == m.ID && t.revision == 0 {
+					if t.subscription() && t.port == m.ID && t.revision == 0 {
 						x.candidates(t, m)
 						x.update()
 						break
@@ -141,13 +141,13 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 						x.update()
 						break
 					}
-					if !t.ep.Sending() || m.ID != t.port || t.serial != 0 && t.serial != m.Stream {
+					if !t.subscription() || m.ID != t.port || t.serial != 0 && t.serial != m.Stream {
 						continue
 					}
 					if m.Op == "end" {
-						x.stop(t, "这一路发送已结束，其他连接保持不变。")
+						x.stop(t, "这一路订阅已结束，其他连接保持不变。")
 						x.update()
-					} else if t.active && x.send(t, m) != nil {
+					} else if t.ep.Sending() && t.active && x.send(t, m) != nil {
 						x.stop(t, "这一路发送已结束，请检查来源、授权、模型和额度。")
 						x.update()
 					}
@@ -192,15 +192,23 @@ func (x *connection) subscribe() {
 		if ep.Sending() || x.receiving(ep) {
 			continue
 		}
-		ex, err := ep.Request(x.ctx, func(ctx context.Context) (stream.Conn, error) {
-			return dial(ctx, x.address)
-		})
+		if x.compare {
+			t := &transfer{ep: ep, p: ep.Scope(), negotiation: rand.Text()}
+			x.links[ep] = t
+			x.bind(t)
+			continue
+		}
+		ex, err := ep.Request(x.ctx, x.dial)
 		if err != nil {
 			x.fail(ep, "", "没有可用的接收通道，请检查网络和授权。")
 			continue
 		}
 		x.requests[ex.ID()] = &request{ep: ep, exchange: ex}
 	}
+}
+
+func (x *connection) dial(ctx context.Context) (stream.Conn, error) {
+	return dial(ctx, x.address)
 }
 
 func (x *connection) receiving(ep *flowgw.Endpoint) bool {
@@ -291,9 +299,10 @@ func (x *connection) handle(e flowgw.Event) error {
 	case flowgw.Proposed:
 		channel, choice := r.exchange.Match(e)
 		if channel == "" {
-			return x.reject(e.ID, r, "提案与本次通道授权不符，已拒绝。")
-		}
-		if r.ep.Sending() {
+			if !r.exchange.AtReceiver(e) || !r.ep.Sending() && (t == nil || !t.approval.Allows(choice)) {
+				return x.reject(e.ID, r, "提案与本次输入或通道授权不符，已拒绝。")
+			}
+		} else if r.ep.Sending() {
 			// 一次上行只能执行一条相同的本机路径。不能用另一个订阅的
 			// 许可改掉正在共享的来源、模型或通道。
 			if t == nil || choice == "" || t.choice != "" && (t.choice != choice || t.p.Channel != channel) {
@@ -310,12 +319,31 @@ func (x *connection) handle(e flowgw.Event) error {
 		if err != nil {
 			return x.reject(e.ID, r, "未能核实已确认的通道，请重新发起。")
 		}
-		r.ready = true
 		delete(x.failures[r.ep], r.receiver)
-		if r.ep.Sending() {
+		if chosen.AtReceiver && r.ep.Sending() {
+			// 本机没有获选的上行。只结束这一成员的发布工作，不等待正文。
+			if err := x.session.Finish(x.ctx, e.ID); err != nil {
+				return x.reject(e.ID, r, "无法确认本次接收端处理。")
+			}
+			delete(x.requests, e.ID)
+			r.close()
+			x.releaseSender(t, r)
+			return nil
+		}
+		r.ready = true
+		if chosen.AtReceiver {
+			if t == nil || !t.approval.Allows(chosen.Choice) {
+				return x.reject(e.ID, r, "本机候选已失效，请重新选择。")
+			}
+			t.choice = chosen.Choice
+			x.activate(t)
+		} else if r.ep.Sending() {
 			t.data = chosen.Data
 			x.activate(t)
 		} else {
+			if t != nil {
+				x.drop(t) // 在开放下行前撤销未获选的本机候选。
+			}
 			t = &transfer{ep: r.ep, p: chosen.Permit, link: chosen.Link, binding: binding{active: true}}
 			x.links[r.ep] = t
 			x.open(t, r.route.Total)
@@ -324,30 +352,35 @@ func (x *connection) handle(e flowgw.Event) error {
 		delete(x.requests, e.ID)
 		r.close()
 		if !r.ep.Sending() {
-			if e.Reason == "finished" && t != nil {
+			if e.Reason == "finished" && t != nil && t.link != nil {
 				// 正常结束时以数据连接 EOF 为准。
 				return nil
 			}
 			if t != nil {
 				x.drop(t)
 			}
-		} else if t != nil {
-			if len(x.receivers(t, false)) == 0 {
-				x.drop(t)
-			} else if r.ready && len(x.receivers(t, true)) == 0 {
-				x.lost(t, "")
-			} else if t.revision == 0 {
-				// 等待选择期间名单缩小，旧提示和对旧提示的答复也应一起失效。
-				x.refreshBinding(t)
-			} else {
-				x.activate(t)
-			}
+		} else {
+			x.releaseSender(t, r)
 		}
 		if reason := endReason(e, r.ep.Sending() || r.stopping); reason != "" {
 			x.fail(r.ep, r.receiver, reason)
 		}
 	}
 	return nil
+}
+
+// 接收者退出或选中了自己的输入，均不再占用这份上行。
+func (x *connection) releaseSender(t *transfer, r *request) {
+	if t == nil {
+		return
+	}
+	if len(x.receivers(t, false)) == 0 {
+		x.drop(t)
+	} else if r.ready && len(x.receivers(t, true)) == 0 {
+		x.lost(t, "")
+	} else {
+		x.refreshBinding(t)
+	}
 }
 
 func (x *connection) reject(id string, r *request, reason string) error {

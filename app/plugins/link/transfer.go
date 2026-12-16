@@ -36,6 +36,10 @@ type transfer struct {
 	model    *captiongw.TranslationLink
 	rate     int
 }
+
+// 发布和接收端的本机候选均由宿主订阅管理。只有获选的网络下行提供输入流。
+func (t *transfer) subscription() bool { return t.ep.Sending() || t.link == nil }
+
 type incoming struct {
 	t     *transfer
 	frame contract.Frame
@@ -90,6 +94,13 @@ func (x *connection) bind(t *transfer) {
 		target = "原声交给 " + p.Process.Model + " 代译（服务方额度），" + p.Topic.Info.Language + " 译文给 " + target
 	}
 	request := plugin.Message{Op: "subscribe", ID: t.port, Negotiation: t.negotiation, Port: plugin.KindName(p.Input().Kind), Language: p.Input().Language, Target: target}
+	if !t.ep.Sending() {
+		src := p.Topic.Source
+		request.LocalOnly = true
+		request.Session, request.Source, request.Track = src.Session, src.Origin, src.Track
+		request.Speaker, request.Utterance = src.Speaker, src.Utterance
+		request.Target = "仅本机使用，与同源网络下行比较"
+	}
 	// 原声转发的采样率在连接设置中已知，绑定时就能排除格式不符的输入。
 	// 代译模型的实际采样率要等服务确认，继续在发送前核对。
 	if p.Process == nil && p.Input().Kind == routing.Voice {
@@ -184,7 +195,7 @@ func (x *connection) send(t *transfer, m plugin.Message) error {
 	return t.link.Send(w, f)
 }
 
-// 新成员在选择前已退出，且只剩原订阅实际交付过的需求时，继续原处理。
+// 新成员退出或改为本机处理，且只剩原订阅实际交付过的需求时，继续原处理。
 // 即使同一设备退出再加入，也属于新的需求，不能继承之前的授权。
 func (x *connection) refreshBinding(t *transfer) {
 	if t.retained != nil {
@@ -201,7 +212,11 @@ func (x *connection) refreshBinding(t *transfer) {
 			return
 		}
 	}
-	x.bind(t)
+	if t.revision == 0 {
+		x.bind(t)
+	} else {
+		x.activate(t)
+	}
 }
 
 func (x *connection) releaseRetained(t *transfer) {
@@ -213,7 +228,7 @@ func (x *connection) releaseRetained(t *transfer) {
 
 func (x *connection) drop(t *transfer) {
 	delete(x.links, t.ep)
-	if t.ep.Sending() {
+	if t.subscription() {
 		x.releaseRetained(t)
 		x.emit(plugin.Message{Op: "unsubscribe", ID: t.port, Port: plugin.KindName(t.p.Input().Kind)})
 	} else {
@@ -284,6 +299,7 @@ func (x *connection) update() {
 		}
 		if t := x.links[ep]; t != nil {
 			row.ID, row.Channel, row.Active = t.port, t.p.Channel, t.active
+			row.LocalOnly = !row.Sending && t.subscription() && t.active
 			if row.Sending {
 				row.Ready = x.receivers(t, true)
 				row.Peer = strings.Join(row.Ready, "、")
