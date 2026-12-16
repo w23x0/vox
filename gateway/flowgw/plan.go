@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/w23x0/Vox/node"
@@ -131,9 +132,6 @@ func (p Proposal) Decision() (routing.Decision, error) {
 	}
 	d, b, s := p.Request.Demand, p.Request.Receive, p.Service
 	n := routing.Network{Inputs: slices.Concat(b.Inputs, p.Send.Inputs), Models: slices.Concat(p.Send.Models, b.Models)}
-	if slices.ContainsFunc(n.Inputs, func(in routing.Input) bool { return in.Info == d.Want }) {
-		n.Inputs = slices.DeleteFunc(n.Inputs, func(in routing.Input) bool { return in.Info != d.Want })
-	}
 	for _, ch := range p.Send.Channels {
 		if ch.Peer != d.Receiver {
 			continue
@@ -191,7 +189,49 @@ func (p Proposal) Decision() (routing.Decision, error) {
 		}
 		paths = append(paths, extra...)
 	}
+	if slices.ContainsFunc(n.Inputs, func(in routing.Input) bool { return in.Info == d.Want }) {
+		return chooseWithExisting(d, paths, p.Request.Observed)
+	}
 	return routing.Choose(d, paths, p.Request.Observed)
+}
+
+// 各输入共用原来的枚举上限。已有结果只按原样交付，交付无路时才考虑
+// 其他输入。原声可在本机处理，不能因交付失败改走原声传输。
+func chooseWithExisting(d routing.Demand, paths []routing.Path, observed routing.Samples) (routing.Decision, error) {
+	var delivery []routing.Path
+	eligible := paths[:0]
+	for _, path := range paths {
+		if path.Input.Info == d.Want {
+			if slices.ContainsFunc(path.Steps, func(step routing.Step) bool {
+				_, ok := step.(routing.Model)
+				return ok
+			}) {
+				continue
+			}
+			delivery = append(delivery, path)
+		} else if path.Input.Info.Kind == routing.Voice && len(path.Steps) > 0 {
+			if _, sendsVoice := path.Steps[0].(routing.Hop); sendsVoice {
+				continue
+			}
+		}
+		eligible = append(eligible, path)
+	}
+	if len(delivery) > 0 {
+		choice, err := routing.Choose(d, delivery, observed)
+		if err == nil {
+			choice.Reason = "优先交付已有结果，" + choice.Reason
+			return choice, nil
+		}
+		if len(delivery) == len(eligible) || !errors.Is(err, routing.ErrNoRoute) {
+			return choice, err
+		}
+	}
+	// 一并保留交付路径的排除原因和各候选的声明顺序。
+	choice, err := routing.Choose(d, eligible, observed)
+	if err == nil {
+		choice.Reason = "已有结果无法直接交付，" + choice.Reason
+	}
+	return choice, err
 }
 
 // digest 不复用跨发言的计时键。即使最终路径相同，换需求、输入或授权也要重新同意。
