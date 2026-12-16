@@ -465,3 +465,61 @@ func TestDesktopSharedTranslation(t *testing.T) {
 	}
 	mustPlugin(t, client.setCollaborationMic(false))
 }
+
+// 服务只获准中继字幕。宿主为该订阅选中本机原声和模型，另开的本机
+// 需求应共用结果。远端退出只能撤回该出口的使用权。
+func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
+	pkg := linkPackage(t)
+	sid, err := stream.NewIdentity()
+	mustPlugin(t, err)
+	node := &nodegw.Server{Identity: sid}
+	relay := &flowgw.Server{Relay: true, Check: node.Check}
+	node.Session, node.Flow = relay.ServeSession, relay.ServeFlow
+	server := httptest.NewServer(nodegw.Handler(node))
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http")
+	c, dir := newCore(t)
+	defer c.Close()
+	mic := &collaborationRecorder{}
+	c.recorder = mic
+	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+	c.plugins.start()
+	id, err := stream.LoadOrCreateIdentity(filepath.Join(dir, "identity"))
+	mustPlugin(t, err)
+	a, b := linkUser{c.plugins, id, dir}, newLinkUser(t)
+	topic := flowgw.Topic{Source: routing.Source{Session: "room", Origin: id.ID(), Track: "mic"}, Info: routing.Info{Kind: routing.Captions, Language: "zh"}}
+	a.connect(t, pkg, url, sid, b.id.ID(), flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id.ID()}})
+	b.connect(t, pkg, url, sid, id.ID(), flowgw.Permit{Topic: topic, Channel: "down"})
+	bw := awaitWorkspace(t, b.h, func(w Workspace) bool { return len(w.Streams) == 1 })
+	display := selectDisplay(t, b.h, bw.Streams[0].ID)
+	mustPlugin(t, c.setCollaborationMic(true))
+	w := awaitWorkspace(t, a.h, func(w Workspace) bool { return len(getPlugin(w, "vox.link").Requests) == 1 })
+	r := getPlugin(w, "vox.link").Requests[0]
+	source := w.Streams[0].ID
+	if r.Port.Kind != "captions" || r.Language != "zh" || len(c.tenant.Sessions()) != 0 {
+		t.Fatal(r)
+	}
+	before := listenTestCalls.Load()
+	grant := outputBinding{ID: "vox.link", Port: r.Port.ID, Revision: r.Revision, Stream: source, Profiles: []string{"live"}}
+	mustPlugin(t, c.bindOutput(grant))
+	bound := getPlugin(a.h.snapshot(), "vox.link").Requests[0]
+	own, err := c.requestListening(ListenOptions{Profile: "live", Stream: source, Language: "zh"})
+	mustPlugin(t, err)
+	if own.Output != bound.Stream || source == bound.Stream {
+		t.Fatal(own, bound)
+	}
+	mic.put([]byte{1, 2})
+	awaitWorkspace(t, b.h, func(Workspace) bool { return display.has("下一句") })
+	if listenTestCalls.Load() != before+1 || len(c.tenant.Sessions()) != 1 {
+		t.Fatal("重复调用模型")
+	}
+	enabledPlugin(t, b.h, "vox.link", false)
+	awaitWorkspace(t, a.h, func(w Workspace) bool { return len(getPlugin(w, "vox.link").Requests) == 0 })
+	if len(c.tenant.Sessions()) != 1 {
+		t.Fatal("接收者离开中断本机处理")
+	}
+	c.stopListening()
+	if len(c.tenant.Sessions()) != 0 || !a.h.snapshot().MicrophoneOn() {
+		t.Fatal("本机请求退出未释放模型或关闭了独立来源")
+	}
+}
