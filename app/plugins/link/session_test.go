@@ -32,11 +32,19 @@ type room struct {
 
 func newRoom(t *testing.T) *room {
 	t.Helper()
+	return newRoomWithCheck(t, nil)
+}
+
+func newRoomWithCheck(t *testing.T, check func(node.Caller, node.Request) error) *room {
+	t.Helper()
 	sid, err := stream.NewIdentity()
 	must(t, err)
 	r := &room{server: sid, rev: stream.NewRevocations()}
 	n := &nodegw.Server{Identity: sid, Revoked: r.rev.Revoked}
-	g := &flowgw.Server{Relay: true, Check: n.Check}
+	if check == nil {
+		check = n.Check
+	}
+	g := &flowgw.Server{Relay: true, Check: check}
 	n.Session = g.ServeSession
 	n.Flow = func(ctx context.Context, sc *node.ServerConn) error {
 		c := sc.Caller()
@@ -126,6 +134,20 @@ func (c *client) event(v any) {
 	c.send(plugin.Message{Op: "event", ID: "connection", Value: raw})
 }
 
+func (c *client) approveText(sub plugin.Message) {
+	c.t.Helper()
+	if sub.Negotiation == "" {
+		c.t.Fatal("缺少协商标识")
+	}
+	raw, err := json.Marshal(plugin.Candidates{Input: sub.Negotiation, Info: routing.Info{Kind: routing.Text}})
+	must(c.t, err)
+	c.send(plugin.Message{Op: "candidates", ID: sub.ID, Revision: 7, Value: raw})
+	got := c.next("activate")
+	if got.ID != sub.ID || got.Revision != 7 || got.Choice != sub.Negotiation {
+		c.t.Fatal("未按本次授权激活", got)
+	}
+}
+
 func (c *client) deliver(id string, stream uint64, value string) {
 	c.t.Helper()
 	raw, err := json.Marshal(value)
@@ -207,13 +229,17 @@ func TestLinkEquivalentChannels(t *testing.T) {
 				t.Fatal("同一需求有多个端口")
 			}
 			sub := a.next("subscribe")
+			if r.uploads.Load() != 0 {
+				t.Fatal("绑定前就打开了上行")
+			}
+			a.approveText(sub)
 			open := b.next("open")
 			sender, receiver := a.panel().Transfers[0], b.panel().Transfers[0]
 			if sender.ID != sub.ID || receiver.ID != open.ID || sender.Channel != "b" || receiver.Channel != "a" || sub.Target != b.id {
 				t.Fatal("选择受文件名影响或目标不符")
 			}
 			if r.uploads.Load() != 0 || r.downloads.Load() != 2 {
-				t.Fatal("绑定前打开了上行，或没有登记所有可用下行")
+				t.Fatal("静默时打开了上行，或没有登记所有可用下行")
 			}
 			b.event("retry")
 			if p := b.panel(); p.Message != "" || len(p.Transfers) != 1 || p.Transfers[0].ID != open.ID {
@@ -254,6 +280,7 @@ func TestLinkRejectsAmbiguousDemandOnly(t *testing.T) {
 	if sub.Target != c.id {
 		t.Fatal("订阅包含未就绪或已拒绝的成员")
 	}
+	a.approveText(sub)
 	c.next("open")
 	a.deliver(sub.ID, 2, "ok")
 	if string(c.next("data").Value) != `"ok"` {
@@ -272,6 +299,7 @@ func TestLinkNewReceiverRequiresBindingAndCanStopIndependently(t *testing.T) {
 	a.connect(b.id, c.id)
 	b.connect(a.id)
 	old := a.next("subscribe")
+	a.approveText(old)
 	state := a.panel().Transfers[0]
 	if old.Target != b.id || len(state.Audience) != 2 || !slices.Equal(state.Ready, []string{b.id}) {
 		t.Fatal("凭证受众与实际 Ready 名单混淆")
@@ -292,6 +320,8 @@ func TestLinkNewReceiverRequiresBindingAndCanStopIndependently(t *testing.T) {
 	}
 	a.deliver(old.ID, 11, "stale")
 	a.send(plugin.Message{Op: "end", ID: old.ID, Stream: 11})
+	a.deliver(sub.ID, 12, "unapproved")
+	a.approveText(sub)
 	a.deliver(sub.ID, 12, "approved")
 	if string(b.next("data").Value) != `"approved"` {
 		t.Fatal("发出了旧目标的数据")
@@ -304,11 +334,7 @@ func TestLinkNewReceiverRequiresBindingAndCanStopIndependently(t *testing.T) {
 	if string(b.next("data").Value) != `"both"` {
 		t.Fatal("第一个成员意外退出")
 	}
-	got := string(c.next("data").Value)
-	if got == `"approved"` {
-		got = string(c.next("data").Value)
-	}
-	if got != `"both"` {
+	if string(c.next("data").Value) != `"approved"` || string(c.next("data").Value) != `"both"` {
 		t.Fatal("新成员收到旧内容")
 	}
 	a.event(map[string]string{"stop": sub.ID, "receiver": c.id})
@@ -335,8 +361,9 @@ func TestLinkTwoSourcesWithSameChannelNames(t *testing.T) {
 	}
 	a.connect(b.id)
 	b.connect(a.id)
-	a.next("subscribe")
-	a.next("subscribe")
+	first, second := a.next("subscribe"), a.next("subscribe")
+	a.approveText(first)
+	a.approveText(second)
 	sending := a.panel().Transfers
 	b.next("open")
 	b.next("open")
@@ -362,5 +389,133 @@ func TestLinkTwoSourcesWithSameChannelNames(t *testing.T) {
 	a.deliver(sending[1].ID, 2, "still live")
 	if got := b.next("data"); got.ID != receiving[1].ID || string(got.Value) != `"still live"` {
 		t.Fatal("其他实例受影响")
+	}
+}
+
+func TestJoinKeepsApprovedChannelWhenAlternativeRecovers(t *testing.T) {
+	var busy atomic.Pointer[stream.TokenID]
+	r := newRoomWithCheck(t, func(c node.Caller, _ node.Request) error {
+		if blocked := busy.Load(); blocked != nil && c.Grant.IDs[0] == *blocked {
+			return node.ErrLimit
+		}
+		return nil
+	})
+	a, b, c := r.start(t), r.start(t), r.start(t)
+	topic := textTopic(a, "shared")
+	first := a.flow("first", flowgw.Permit{Topic: topic, Channel: "a", Audience: []string{b.id, c.id}})
+	busy.Store(&first.IDs()[0])
+	a.flow("second", flowgw.Permit{Topic: topic, Channel: "b", Audience: []string{b.id, c.id}})
+	for _, receiver := range []*client{b, c} {
+		receiver.flow("down", flowgw.Permit{Topic: topic, Channel: "down"})
+	}
+	a.connect(b.id, c.id)
+	b.connect(a.id)
+	sub := a.next("subscribe")
+	a.approveText(sub)
+	if a.panel().Transfers[0].Channel != "b" {
+		t.Fatal("没有排除正在忙的通道")
+	}
+	b.next("open")
+	a.deliver(sub.ID, 1, "first")
+	b.next("data")
+	busy.Store(nil)
+	c.connect(a.id)
+	a.next("unsubscribe")
+	shared := a.next("subscribe")
+	a.approveText(shared)
+	if row := a.panel().Transfers[0]; row.Channel != "b" || len(row.Ready) != 2 {
+		t.Fatal(row)
+	}
+	c.next("open")
+	a.deliver(shared.ID, 1, "shared")
+	for _, receiver := range []*client{b, c} {
+		if string(receiver.next("data").Value) != `"shared"` {
+			t.Fatal("共享内容不一致")
+		}
+	}
+	if r.uploads.Load() != 1 {
+		t.Fatal("重复打开上行")
+	}
+}
+
+func TestLastReadyReceiverLeavesBeforeNewBinding(t *testing.T) {
+	for _, started := range []bool{false, true} {
+		name := "silent"
+		if started {
+			name = "active"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRoom(t)
+			a, b, c := r.start(t), r.start(t), r.start(t)
+			topic := textTopic(a, "shared")
+			a.flow("up", flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id, c.id}})
+			for _, receiver := range []*client{b, c} {
+				receiver.flow("down", flowgw.Permit{Topic: topic, Channel: "down"})
+			}
+			a.connect(b.id, c.id)
+			b.connect(a.id)
+			first := a.next("subscribe")
+			a.approveText(first)
+			b.next("open")
+			if started {
+				a.deliver(first.ID, 1, "old")
+				b.next("data")
+			}
+			c.connect(a.id)
+			a.next("unsubscribe")
+			old := a.next("subscribe")
+			b.event("disconnect")
+			if a.next("unsubscribe").ID != old.ID {
+				t.Fatal("未撤回旧目标")
+			}
+			fresh := a.next("subscribe")
+			if fresh.Target != c.id || fresh.Negotiation == old.Negotiation {
+				t.Fatal("无人继续共享时仍沿用原目标或处理")
+			}
+			a.approveText(fresh)
+			c.next("open")
+			a.deliver(fresh.ID, 2, "new")
+			if string(c.next("data").Value) != `"new"` {
+				t.Fatal("新目标没能单独接收新来源")
+			}
+		})
+	}
+}
+
+func TestPendingJoinCancelledKeepsOriginalProcessing(t *testing.T) {
+	r := newRoom(t)
+	a, b, c := r.start(t), r.start(t), r.start(t)
+	topic := textTopic(a, "shared")
+	a.flow("up", flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id, c.id}})
+	for _, receiver := range []*client{b, c} {
+		receiver.flow("down", flowgw.Permit{Topic: topic, Channel: "down"})
+	}
+	a.connect(b.id, c.id)
+	b.connect(a.id)
+	orig := a.next("subscribe")
+	raw, err := json.Marshal(plugin.Candidates{Input: "camera", Info: routing.Info{Kind: routing.Image}, Options: []plugin.Option{{ID: "read"}}})
+	must(t, err)
+	a.send(plugin.Message{Op: "candidates", ID: orig.ID, Revision: 7, Value: raw})
+	if a.next("activate").Choice != "read" {
+		t.Fatal("未启用本机处理")
+	}
+	b.next("open")
+	a.deliver(orig.ID, 1, "first")
+	b.next("data")
+	c.connect(a.id)
+	pending := a.next("subscribe")
+	a.deliver(orig.ID, 1, "waiting")
+	c.event("disconnect")
+	if a.next("unsubscribe").ID != pending.ID {
+		t.Fatal("取消新增接收者时关闭了原处理")
+	}
+	a.send(plugin.Message{Op: "candidates", ID: pending.ID, Revision: 8, Value: raw})
+	a.deliver(orig.ID, 1, "next")
+	if string(b.next("data").Value) != `"next"` || r.uploads.Load() != 1 {
+		t.Fatal("补发了旧内容或重复打开上行")
+	}
+	a.event(map[string]string{"stop": orig.ID})
+	if a.next("unsubscribe").ID != orig.ID {
+		t.Fatal("原处理未释放")
 	}
 }

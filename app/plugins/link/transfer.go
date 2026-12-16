@@ -16,15 +16,25 @@ import (
 	"github.com/w23x0/Vox/routing"
 )
 
+type binding struct {
+	port     string
+	serial   uint64 // 接收时为本进程的流号，发送时为宿主本次交付的流号
+	approval plugin.Candidates
+	revision uint64
+	active   bool
+}
+
 type transfer struct {
-	pathKey
-	port   string
-	p      flowgw.Permit
-	data   node.DialOptions
-	link   *flowgw.Link
-	model  *captiongw.TranslationLink
-	serial uint64 // 接收时为本进程的流号，发送时为宿主本次交付的流号
-	rate   int
+	ep          *flowgw.Endpoint
+	negotiation string // 同一份上行重新选择受众时，核对来源和处理别名
+	choice      string
+	binding
+	retained *binding // 旧订阅只维持原批准的处理，不向新接收者交付其帧
+	p        flowgw.Permit
+	data     node.DialOptions
+	link     *flowgw.Link
+	model    *captiongw.TranslationLink
+	rate     int
 }
 type incoming struct {
 	t     *transfer
@@ -67,7 +77,7 @@ func (x *connection) open(t *transfer) {
 func (x *connection) receivers(t *transfer, readyOnly bool) []string {
 	peers := []string{}
 	for _, r := range x.requests {
-		if r.pathKey == t.pathKey && r.receiver != "" && (r.ready || !readyOnly) {
+		if r.ep == t.ep && r.receiver != "" && (r.ready || !readyOnly) {
 			peers = append(peers, r.receiver)
 		}
 	}
@@ -78,16 +88,19 @@ func (x *connection) receivers(t *transfer, readyOnly bool) []string {
 // 每次增加接收者都使用新的订阅 ID。旧绑定排队中的 deliver、end 不属于新实例。
 func (x *connection) bind(t *transfer) {
 	p := t.p
-	if t.port != "" {
+	if t.active && len(t.approval.Options) != 0 {
+		// 新订阅确认并接手引用后再释放，避免模型被关掉又重开。
+		prior := t.binding
+		t.retained = &prior
+	} else if t.port != "" {
 		x.emit(plugin.Message{Op: "unsubscribe", ID: t.port, Port: kind(p.Input())})
 	}
-	t.port = x.nextPort()
-	t.serial = 0
+	t.binding = binding{port: x.nextPort()}
 	target := strings.Join(x.receivers(t, false), "、")
 	if p.Process != nil {
 		target = "原声交给 " + p.Process.Model + " 代译（服务方额度），" + p.Topic.Info.Language + " 译文给 " + target
 	}
-	request := plugin.Message{Op: "subscribe", ID: t.port, Port: kind(p.Input()), Language: p.Input().Language, Target: target}
+	request := plugin.Message{Op: "subscribe", ID: t.port, Negotiation: t.negotiation, Port: kind(p.Input()), Language: p.Input().Language, Target: target}
 	// 原声转发的采样率在连接设置中已知，绑定时就能排除格式不符的输入。
 	// 代译模型的实际采样率要等服务确认，继续在发送前核对。
 	if p.Process == nil && p.Input().Kind == routing.Voice {
@@ -96,7 +109,7 @@ func (x *connection) bind(t *transfer) {
 	x.emit(request)
 }
 
-// 只有绑定后实际收到用户选定的内容，才建立上行或打开模型。
+// 无论上行用于转发还是加工，都等真正收到第一帧才连接。
 func (x *connection) upload(t *transfer) error {
 	c, err := dial(x.ctx, x.address)
 	if err != nil {
@@ -146,7 +159,7 @@ func (x *connection) read(t *transfer) {
 func (x *connection) send(t *transfer, m plugin.Message) error {
 	// 取消与数据走不同连接。服务端确认移除这一成员之前，不再交付或缓存新帧。
 	for _, r := range x.requests {
-		if r.pathKey == t.pathKey && r.stopping {
+		if r.ep == t.ep && r.stopping {
 			return nil
 		}
 	}
@@ -173,14 +186,6 @@ func (x *connection) send(t *transfer, m plugin.Message) error {
 	}
 	if t.serial == 0 {
 		t.serial = m.Stream
-		for id, r := range x.requests {
-			if r.pathKey == t.pathKey && r.vote != nil {
-				if err := r.exchange.Accept(x.ctx, *r.vote); err != nil {
-					_ = x.session.Cancel(x.ctx, id)
-				}
-				r.vote = nil
-			}
-		}
 	}
 	w, cancel := context.WithTimeout(x.ctx, 2*time.Second)
 	defer cancel()
@@ -190,9 +195,37 @@ func (x *connection) send(t *transfer, m plugin.Message) error {
 	return t.link.Send(w, f)
 }
 
+// 新成员在选择前已退出，且只剩原订阅实际交付过的需求时，继续原处理。
+// 即使同一设备退出再加入，也属于新的需求，不能继承之前的授权。
+func (x *connection) refreshBinding(t *transfer) {
+	if t.retained != nil {
+		original := true
+		for _, r := range x.requests {
+			if r.ep == t.ep && !r.attached {
+				original = false
+				break
+			}
+		}
+		if original {
+			x.emit(plugin.Message{Op: "unsubscribe", ID: t.port, Port: kind(t.p.Input())})
+			t.binding, t.retained = *t.retained, nil
+			return
+		}
+	}
+	x.bind(t)
+}
+
+func (x *connection) releaseRetained(t *transfer) {
+	if t.retained != nil {
+		x.emit(plugin.Message{Op: "unsubscribe", ID: t.retained.port, Port: kind(t.p.Input())})
+		t.retained = nil
+	}
+}
+
 func (x *connection) drop(t *transfer) {
-	delete(x.links, t.pathKey)
+	delete(x.links, t.ep)
 	if t.ep.Sending() {
+		x.releaseRetained(t)
 		x.emit(plugin.Message{Op: "unsubscribe", ID: t.port, Port: kind(t.p.Input())})
 	} else {
 		x.emit(plugin.Message{Op: "close", ID: t.port, Stream: t.serial})
@@ -224,7 +257,7 @@ func (x *connection) stopEvent(m plugin.Message) {
 			return
 		}
 		for id, r := range x.requests {
-			if r.pathKey == t.pathKey && r.receiver == action.Receiver {
+			if r.ep == t.ep && r.receiver == action.Receiver {
 				r.stopping = true
 				if err := x.session.Cancel(x.ctx, id); err != nil {
 					x.stop(t)
@@ -252,20 +285,20 @@ func (x *connection) update() {
 		if row.Sending {
 			row.Peer = ""
 		}
-		for k, t := range x.links {
-			if k.ep != ep {
-				continue
-			}
-			row.ID, row.Channel, row.Active = t.port, k.channel, true
+		if t := x.links[ep]; t != nil {
+			row.ID, row.Channel, row.Active = t.port, t.p.Channel, t.active
 			if row.Sending {
 				row.Ready = x.receivers(t, true)
 				row.Peer = strings.Join(row.Ready, "、")
 			}
-			panel.Transfers = append(panel.Transfers, row)
+			for _, r := range x.requests {
+				if r.ep == t.ep && r.ready {
+					row.Routes = append(row.Routes, r.route)
+				}
+			}
+			slices.SortFunc(row.Routes, func(a, b routeState) int { return strings.Compare(a.Receiver, b.Receiver) })
 		}
-		if !row.Active {
-			panel.Transfers = append(panel.Transfers, row)
-		}
+		panel.Transfers = append(panel.Transfers, row)
 	}
 	x.emit.panel(panel)
 }

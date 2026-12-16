@@ -2,30 +2,33 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/gateway/flowgw"
-	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
-// 只有本次连接、同一端点、同一获选上行的接收者能共用一次发送。
-type pathKey struct {
-	ep      *flowgw.Endpoint
-	channel string
-}
 type request struct {
-	pathKey
-	exchange *flowgw.Exchange
-	receiver string
-	ready    bool
-	stopping bool
-	vote     *flowgw.Event
+	ep              *flowgw.Endpoint
+	requested       flowgw.Event // 发布方等宿主选好输入和能力后才回应
+	exchange        *flowgw.Exchange
+	receiver        string
+	ready, stopping bool
+	attached        bool // 这项需求已随当前或保留的订阅执行过
+	route           routeState
 }
+
+func (r *request) close() {
+	if r.exchange != nil {
+		r.exchange.Close()
+	}
+}
+
 type connection struct {
 	config
 	ctx       context.Context
@@ -33,7 +36,7 @@ type connection struct {
 	emit      emit
 	serial    *uint64
 	endpoints flowgw.Endpoints
-	links     map[pathKey]*transfer
+	links     map[*flowgw.Endpoint]*transfer
 	requests  map[string]*request
 	events    chan incoming
 	status    string
@@ -67,12 +70,12 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 	}
 	x := &connection{
 		config: c, ctx: ctx, session: s, emit: send, serial: serial,
-		endpoints: endpoints, links: make(map[pathKey]*transfer), requests: make(map[string]*request),
+		endpoints: endpoints, links: make(map[*flowgw.Endpoint]*transfer), requests: make(map[string]*request),
 		events: make(chan incoming, 32),
 	}
 	defer func() {
 		for _, r := range x.requests {
-			r.exchange.Close()
+			r.close()
 		}
 		for _, t := range x.links {
 			x.drop(t)
@@ -115,8 +118,22 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 				default:
 					x.stopEvent(m)
 				}
+			case "candidates":
+				for _, t := range x.links {
+					if t.ep.Sending() && t.port == m.ID && t.revision == 0 {
+						x.candidates(t, m)
+						x.update()
+						break
+					}
+				}
 			case "end", "deliver":
 				for _, t := range x.links {
+					if m.Op == "end" && t.retained != nil && m.ID == t.retained.port {
+						x.stop(t)
+						x.status = "共享的来源或处理已结束，请重新选择。"
+						x.update()
+						break
+					}
 					if !t.ep.Sending() || m.ID != t.port || t.serial != 0 && t.serial != m.Stream {
 						continue
 					}
@@ -124,7 +141,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 						x.stop(t)
 						x.status = "这一路发送已结束，其他连接保持不变。"
 						x.update()
-					} else if x.send(t, m) != nil {
+					} else if t.active && x.send(t, m) != nil {
 						x.stop(t)
 						x.status = "这一路发送已结束，请检查来源、授权、模型和额度。"
 						x.update()
@@ -142,11 +159,11 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 			x.update()
 		case item := <-x.events:
 			t := item.t
-			if x.links[t.pathKey] != t {
+			if x.links[t.ep] != t {
 				continue
 			}
 			if item.err != nil {
-				x.stop(t)
+				x.lost(t)
 				if !errors.Is(item.err, io.EOF) {
 					x.status = "一路传输中断或授权已失效。"
 				}
@@ -177,7 +194,7 @@ func (x *connection) subscribe() {
 			x.status = "没有可用的接收通道，请检查网络和授权。"
 			continue
 		}
-		x.requests[ex.ID()] = &request{pathKey: pathKey{ep: ep}, exchange: ex}
+		x.requests[ex.ID()] = &request{ep: ep, exchange: ex}
 	}
 }
 
@@ -188,12 +205,7 @@ func (x *connection) receiving(ep *flowgw.Endpoint) bool {
 		}
 	}
 	// 控制面已正常结束时，数据连接可能仍有最后一帧。
-	for k := range x.links {
-		if k.ep == ep {
-			return true
-		}
-	}
-	return false
+	return x.links[ep] != nil
 }
 
 func (x *connection) offer(e flowgw.Event) error {
@@ -204,14 +216,48 @@ func (x *connection) offer(e flowgw.Event) error {
 		}
 		return x.session.Cancel(x.ctx, e.ID)
 	}
-	// 用户可能选的是已经加工过的来源，此前耗时未知。
-	ex, err := ep.Offer(x.ctx, e, routing.Timing{})
-	if err != nil {
-		x.status = "无法提交这一路的候选通道，请检查授权。"
-		return x.session.Cancel(x.ctx, e.ID)
-	}
-	x.requests[e.ID] = &request{pathKey: pathKey{ep: ep}, exchange: ex, receiver: e.Demand.Receiver}
+	x.requests[e.ID] = &request{ep: ep, requested: e, receiver: e.Demand.Receiver}
+	x.requestBinding(ep)
 	return nil
+}
+
+func (x *connection) requestBinding(ep *flowgw.Endpoint) {
+	t := x.links[ep]
+	if t == nil {
+		t = &transfer{ep: ep, p: ep.Scope(), negotiation: rand.Text()}
+		x.links[ep] = t
+	}
+	x.bind(t)
+}
+
+// 数据连接先于控制回执结束时，只撤销依赖旧上行的需求。尚未提交候选的
+// 接收者从新的空白绑定开始，不能继承旧模型、通道和排队中的帧。
+func (x *connection) lost(t *transfer) {
+	x.endTransfer(t, true)
+}
+
+func (x *connection) stop(t *transfer) {
+	x.endTransfer(t, false)
+}
+
+func (x *connection) endTransfer(t *transfer, keepPending bool) {
+	x.drop(t)
+	pending := false
+	for id, r := range x.requests {
+		if r.ep != t.ep {
+			continue
+		}
+		if keepPending && r.exchange == nil && !r.stopping {
+			pending = true
+			continue
+		}
+		r.close()
+		_ = x.session.Cancel(x.ctx, id)
+		delete(x.requests, id)
+	}
+	if pending {
+		x.requestBinding(t.ep)
+	}
 }
 
 func (x *connection) handle(e flowgw.Event) error {
@@ -222,21 +268,24 @@ func (x *connection) handle(e flowgw.Event) error {
 	if r == nil {
 		return nil
 	}
+	t := x.links[r.ep]
 	switch e.Kind {
 	case flowgw.Proposed:
-		r.channel = r.exchange.Channel(e)
-		if r.channel == "" {
+		channel := r.exchange.Channel(e)
+		if channel == "" || r.stopping {
 			return x.session.Cancel(x.ctx, e.ID)
 		}
-		if t := x.links[r.pathKey]; t != nil && r.ep.Sending() {
-			// 新成员不能沿用之前的绑定。已有数据在途时，等用户为新名单
-			// 选择来源之后再投票，避免服务先把正在处理的结果交给新成员。
-			x.bind(t)
-			if t.link != nil || t.model != nil {
-				r.vote = &e
-				return nil
+		if r.ep.Sending() {
+			// 一次上行只能执行一条相同的本机路径。不能用另一个订阅的
+			// 许可改掉正在共享的来源、模型或通道。
+			choice := localChoice(e.Path)
+			if t == nil || choice == "" || t.choice != "" && (t.choice != choice || t.p.Channel != channel) {
+				x.status = "新需求与共享中的处理或通道不符，请重新发起。"
+				return x.session.Cancel(x.ctx, e.ID)
 			}
+			t.choice, t.p.Channel = choice, channel
 		}
+		r.route = routeOf(e)
 		if err := r.exchange.Accept(x.ctx, e); err != nil {
 			return x.session.Cancel(x.ctx, e.ID)
 		}
@@ -246,48 +295,51 @@ func (x *connection) handle(e flowgw.Event) error {
 			return x.session.Cancel(x.ctx, e.ID)
 		}
 		r.ready = true
-		if x.links[r.pathKey] != nil {
-			return nil
-		}
-		t := &transfer{pathKey: r.pathKey, p: chosen.Permit, data: chosen.Data, link: chosen.Link}
-		x.links[r.pathKey] = t
 		if r.ep.Sending() {
-			x.bind(t)
+			t.data = chosen.Data
+			x.activate(t)
 		} else {
+			t = &transfer{ep: r.ep, p: chosen.Permit, link: chosen.Link, binding: binding{active: true}}
+			x.links[r.ep] = t
 			x.open(t)
 		}
 	case flowgw.Ended:
 		delete(x.requests, e.ID)
-		r.exchange.Close()
-		t := x.links[r.pathKey]
+		r.close()
 		if !r.ep.Sending() {
-			if e.Reason != "finished" {
-				x.status = "有来源未上线或未授权，可在对方上线后重试接收。"
-			} else if t != nil {
+			if e.Reason == "finished" && t != nil {
 				// 正常结束时以数据连接 EOF 为准。
 				return nil
 			}
-		}
-		if t != nil && len(x.receivers(t, true)) == 0 {
-			x.drop(t)
-			// 等待新绑定的提案不能继承已关闭的上行。重新协商时会申请新的订阅。
-			for id, other := range x.requests {
-				if other.pathKey == t.pathKey && other.vote != nil {
-					_ = x.session.Cancel(x.ctx, id)
-				}
+			if t != nil {
+				x.drop(t)
 			}
+		} else if t != nil {
+			if len(x.receivers(t, false)) == 0 {
+				x.drop(t)
+			} else if r.ready && len(x.receivers(t, true)) == 0 {
+				x.lost(t)
+			} else if t.revision == 0 {
+				// 等待选择期间名单缩小，旧提示和对旧提示的答复也应一起失效。
+				x.refreshBinding(t)
+			} else {
+				x.activate(t)
+			}
+		}
+		switch e.Reason {
+		case "timeout":
+			x.status = "等待选择或确认超时，可重新请求接收。"
+		case "no_route", "unavailable", "denied":
+			x.status = "当前来源、模型或通道不可用，请检查授权和额度后重试。"
+		case "offline":
+			x.status = "来源或通道已断开，可在恢复后重新请求接收。"
+		case "cancelled":
+			if !r.ep.Sending() {
+				x.status = "对方已拒绝或撤回发送，可在确认来源和授权后重试。"
+			}
+		case "busy", "duplicate":
+			x.status = "需求已存在或会话繁忙，请稍后重试。"
 		}
 	}
 	return nil
-}
-
-func (x *connection) stop(t *transfer) {
-	x.drop(t)
-	for id, r := range x.requests {
-		if r.pathKey == t.pathKey {
-			r.exchange.Close()
-			_ = x.session.Cancel(x.ctx, id)
-			delete(x.requests, id)
-		}
-	}
 }

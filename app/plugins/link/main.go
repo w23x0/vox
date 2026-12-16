@@ -40,6 +40,7 @@ type flowState struct {
 	Utterance string          `json:"utterance,omitempty"`
 	Audience  []string        `json:"audience,omitempty"`
 	Ready     []string        `json:"ready"`
+	Routes    []routeState    `json:"routes,omitempty"`
 	Model     string          `json:"model,omitempty"`
 	Payment   routing.Payment `json:"payment,omitempty"`
 	Sending   bool            `json:"sending"`
