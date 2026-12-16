@@ -17,9 +17,10 @@ func tokenTenant(t *testing.T) *Tenant {
 	e := New(nil)
 	t.Cleanup(func() { e.Shutdown(context.Background()) })
 	ten, err := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
-		"live":  {Driver: "echo", Config: json.RawMessage(`{"upstream":"p/live","ready":true,"delay_ms":30}`)},
-		"other": {Driver: "engine-test-hop", Config: json.RawMessage(`{"node":"friend"}`)},
-		"route": {Route: &RouteConfig{Candidates: []string{"live"}}},
+		"live":   {Driver: "echo", Config: json.RawMessage(`{"upstream":"p/live","ready":true,"delay_ms":30}`)},
+		"other":  {Driver: "engine-test-hop", Config: json.RawMessage(`{"node":"friend"}`)},
+		"peer/x": hopProfile(`{}`),
+		"route":  {Route: &RouteConfig{Candidates: []string{"live", "peer/x"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +35,7 @@ func TestIssueToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if tok.Driver != "echo" || len(tok.Config) == 0 || time.Until(tok.ExpiresAt) <= 0 {
-		t.Fatalf("token %+v", tok)
+		t.Fatal("incomplete or expired token")
 	}
 	if !ten.CanIssueToken("live") || ten.CanIssueToken("route") || ten.CanIssueToken("other") || ten.CanIssueToken("nope") {
 		t.Fatal("CanIssueToken")
@@ -83,7 +84,7 @@ func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
 	if st := ten.UpstreamLatency("p/live"); st.Samples != 1 || st.Latency <= 0 {
 		t.Fatalf("upstream stats %+v", st)
 	}
-	if st := ten.stats.get("peer/x"); st.Samples != 0 {
+	if st := candidateStats(t, ten, "peer/x"); st.Samples != 0 {
 		t.Fatalf("ad-hoc session went into route stats: %+v", st)
 	}
 	// 仅探测握手，未产生内容，不能给候选记一次首字延迟。
@@ -99,7 +100,7 @@ func TestOpenModelRecordsUpstreamLatency(t *testing.T) {
 	if st := ten.UpstreamLatency("p/live"); st.Samples != 2 {
 		t.Fatalf("profile session should also feed the upstream stats: %+v", st)
 	}
-	if st := ten.stats.get("live"); st.Samples != 0 || st.Failures != 0 {
+	if st := candidateStats(t, ten, "live"); st.Samples != 0 || st.Failures != 0 {
 		t.Fatalf("handshake-only probe changed route stats: %+v", st)
 	}
 }
@@ -140,7 +141,7 @@ func TestUpstreamLatencyIsHandshake(t *testing.T) {
 		if st.Samples != 1 || st.Latency != 30*time.Millisecond {
 			t.Fatalf("upstream stats %+v (want ~30ms handshake)", st)
 		}
-		if route := ten.stats.get("live"); route.Samples != 1 || route.Latency != 0 {
+		if route := candidateStats(t, ten, "live"); route.Samples != 1 || route.Latency != 0 {
 			t.Fatalf("echo answers immediately after input: %+v", route)
 		}
 	})

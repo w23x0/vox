@@ -40,13 +40,14 @@ type OpenOptions struct {
 //
 // 先 Subscribe 再 Start，是为了保证订阅者不会错过模型的第一帧输出。
 type Session struct {
-	t      *Tenant
-	info   SessionInfo
-	model  contract.Model
-	spec   *contract.Spec
-	stat   string // 记延迟统计用的 profile 名（路线时是候选）
-	param  json.RawMessage
-	thread string
+	t         *Tenant
+	info      SessionInfo
+	model     contract.Model
+	spec      *contract.Spec
+	stat      *CandidateStats // 跟随选定的模型（路线时是候选），不在结束时按名称查找
+	upstreams map[string]CandidateStats
+	param     json.RawMessage
+	thread    string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -84,35 +85,40 @@ func (t *Tenant) Open(ctx context.Context, o OpenOptions) (*Session, error) {
 	// 整个 Open 只用这一份 profile：期间有人 Replace 也不会前后不一致。会话打开后一直用这里选定的模型，
 	// 不受之后的 Replace 影响。
 	ps := t.profiles()
-	if _, ok := ps.models[o.Profile]; !ok {
-		if _, ok := ps.routes[o.Profile]; !ok {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownProfile, o.Profile)
+	bm := ps.models[o.Profile]
+	rc, isRoute := ps.routes[o.Profile]
+	if bm == nil && !isRoute {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownProfile, o.Profile)
+	}
+	if err := t.validateOpen(o); err != nil {
+		return nil, err
+	}
+	// 选路在会话登记之前：选不出来直接报错，不让一个半成品会话出现在会话表和钩子里。
+	if isRoute {
+		var err error
+		bm, err = t.pick(ps, o.Profile, rc)
+		if err != nil {
+			return nil, err
 		}
 	}
+	return t.newSession(ctx, o, bm, 0)
+}
+
+func (t *Tenant) validateOpen(o OpenOptions) error {
 	if o.Mode < contract.Unary || o.Mode > contract.Duplex {
-		return nil, fmt.Errorf("engine: invalid mode %d", o.Mode)
+		return fmt.Errorf("engine: invalid mode %d", o.Mode)
 	}
 	// 第一版没有任何组件产生句柄，所以任何句柄都必然"找不到"。在这里统一拦下，
 	// 而不是让每个 driver 各自判断——否则不认识 Thread 的 driver（比如 echo）
 	// 会把"只有新增消息"的输入当成完整历史，悄悄答错。
 	// 等某个 driver 或服务器上的节点真的开始产生句柄，这个检查改成"问模型认不认这个句柄"。
 	if o.Thread != "" {
-		return nil, contract.ErrThreadNotFound
+		return contract.ErrThreadNotFound
 	}
 	if err := t.ctx.Err(); err != nil {
-		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
+		return fmt.Errorf("engine: tenant %q is closed", t.id)
 	}
-
-	// 选路在会话登记之前：选不出来直接报错，不让一个半成品会话出现在会话表和钩子里。
-	used, bm, err := t.pick(ps, o.Profile)
-	if err != nil {
-		return nil, err
-	}
-	var via string
-	if used != o.Profile {
-		via = used
-	}
-	return t.newSession(ctx, o, bm, used, via)
+	return nil
 }
 
 // AdHocModel 是不在 profile 表里、由调用方临时交来的模型（比如拿别的机器给的短期令牌打开的模型、
@@ -129,25 +135,21 @@ func (t *Tenant) OpenModel(ctx context.Context, m AdHocModel, o OpenOptions) (*S
 	if m.Model == nil {
 		return nil, errors.New("engine: OpenModel without a model")
 	}
-	if o.Mode < contract.Unary || o.Mode > contract.Duplex {
-		return nil, fmt.Errorf("engine: invalid mode %d", o.Mode)
-	}
-	if o.Thread != "" {
-		return nil, contract.ErrThreadNotFound // 理由同 Open
-	}
-	if err := t.ctx.Err(); err != nil {
-		return nil, fmt.Errorf("engine: tenant %q is closed", t.id)
+	if err := t.validateOpen(o); err != nil {
+		return nil, err
 	}
 	o.Profile = m.Name
-	bm := boundModel{driver: m.Driver, model: m.Model}
-	// used 为空：临时模型不进按 profile 名的选路统计（名字不是 profile，记了也没人查）。
-	return t.newSession(ctx, o, bm, "", "")
+	bm := &boundModel{name: m.Name, driver: m.Driver, model: m.Model, upstreams: t.profiles().upstreams}
+	return t.newSession(ctx, o, bm, 0)
 }
 
-// newSession 用选定的模型建会话、登记进租户。used 是选路统计用的 profile 名，空 = 不记。
-func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, used, via string) (*Session, error) {
+// newSession 用选定的模型建会话、登记进租户。只有 ProfileBinding 要求登记时仍是绑定的版本。
+func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm *boundModel, requiredGeneration uint64) (*Session, error) {
 	model, spec := bm.model, specOf(bm.model)
-	var upstream string
+	var upstream, via string
+	if bm.name != o.Profile {
+		via = bm.name
+	}
 	if spec != nil {
 		upstream = spec.Upstream
 	}
@@ -166,10 +168,10 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 		audioPolicy = queue.Reliable
 	}
 	s := &Session{
-		t:      t,
-		model:  model,
-		spec:   spec,
-		stat:   used,
+		t:     t,
+		model: model,
+		spec:  spec,
+		stat:  bm.stat, upstreams: bm.upstreams,
 		param:  slices.Clone(o.Params),
 		thread: o.Thread,
 		info: SessionInfo{
@@ -189,7 +191,7 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 		done:    make(chan struct{}),
 	}
 
-	if err := t.register(s); err != nil {
+	if err := t.register(s, requiredGeneration); err != nil {
 		s.cancel()
 		return nil, err
 	}
@@ -205,8 +207,8 @@ func (t *Tenant) newSession(ctx context.Context, o OpenOptions, bm boundModel, u
 	return s, nil
 }
 
-// register 把关闭检查、登记和计数放在一起。锁内不调用 driver 或宿主钩子。
-func (t *Tenant) register(s *Session) error {
+// register 把关闭检查、版本校验、登记和计数放在一起。锁内不调用 driver 或宿主钩子。
+func (t *Tenant) register(s *Session, requiredGeneration uint64) error {
 	t.e.mu.RLock()
 	defer t.e.mu.RUnlock()
 	if t.ctx.Err() != nil {
@@ -214,6 +216,9 @@ func (t *Tenant) register(s *Session) error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if requiredGeneration != 0 && t.profiles().generation != requiredGeneration {
+		return ErrUnknownProfile
+	}
 	if t.max > 0 && len(t.sessions) >= t.max {
 		return ErrTooManySessions
 	}
@@ -366,10 +371,12 @@ func (s *Session) finish(err error) {
 		}
 		s.out.Close()
 
+		// errors.Is 可能调用 driver 自定义的错误方法，放在租户锁外。
+		failed := err != nil && !errors.Is(err, context.Canceled)
 		s.t.mu.Lock()
 		delete(s.t.sessions, s.info.ID)
+		s.record(failed)
 		s.t.mu.Unlock()
-		s.record(err)
 
 		s.err = err
 		// 走到这里时 Run 已经返回（或从没启动），不会再有 Report，读到的就是最终用量。
@@ -394,33 +401,35 @@ func hasContent(f contract.Frame) bool {
 	return f.Kind != contract.KindControl && len(f.Data) != 0
 }
 
-// record 按首次输入内容到首次输出内容的耗时选路。就绪可能早于用户说话，
+// record 在 Tenant.mu 下按首次输入内容到首次输出内容的耗时选路。就绪可能早于用户说话，
 // 也可能晚于第一帧输入。仅握手后取消不采样，出结果前报错记一次失败。
 //
 // 本机直连厂商的会话（Node 为空、声明了上游模型）另外按上游模型记一份「连上厂商要多久」（见 Tenant.UpstreamLatency）：
 // 从 Start 量到第一个 CtlReady，只代表建立连接和确认会话配置的时间。
 // 首次可读内容另行计时，避免把握手当作出字延迟或重复相加。
 // 不发 CtlReady 的模型（非实时）不记；没就绪就出错（非取消）记一次失败。
-func (s *Session) record(err error) {
+func (s *Session) record(failed bool) {
 	in, out := time.Duration(s.firstIn.Load()), time.Duration(s.firstResult.Load())
 	now := time.Now()
-	if s.stat != "" {
+	if s.stat != nil {
 		switch {
 		case out > 0 && in > 0 && out >= in:
-			s.t.stats.sample(s.stat, out-in, now)
+			s.stat.sample(out-in, now)
 		case out > 0 && in == 0:
-			s.t.stats.sample(s.stat, out, now) // 不需要输入的模型（有，但少）
-		case out == 0 && err != nil && !errors.Is(err, context.Canceled):
-			s.t.stats.fail(s.stat, now)
+			s.stat.sample(out, now) // 不需要输入的模型（有，但少）
+		case out == 0 && failed:
+			s.stat.fail(now)
 		}
 	}
-	if s.info.Upstream != "" {
-		switch ready := time.Duration(s.ready.Load()); {
-		case ready > 0:
-			s.t.upstreams.sample(s.info.Upstream, ready, now)
-		case err != nil && !errors.Is(err, context.Canceled):
-			s.t.upstreams.fail(s.info.Upstream, now)
+	ready := time.Duration(s.ready.Load())
+	if s.info.Upstream != "" && (ready > 0 || failed) {
+		st := s.upstreams[s.info.Upstream]
+		if ready > 0 {
+			st.sample(ready, now)
+		} else {
+			st.fail(now)
 		}
+		s.upstreams[s.info.Upstream] = st
 	}
 }
 

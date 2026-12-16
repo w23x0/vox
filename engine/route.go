@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"sync"
 	"time"
 )
 
@@ -97,38 +96,10 @@ func (s LatencySelector) Order(_ string, cands []Candidate) []Candidate {
 	return out
 }
 
-// routeStats 记每个 profile 的表现（按租户分）。所有会话都记，不只是经路线开的：
-// 直接用某个候选 profile 的会话也是这条路的实测数据。
-type routeStats struct {
-	mu sync.Mutex
-	m  map[string]*CandidateStats
-}
-
 // ewmaWeight 是新样本的权重。0.5 让一次明显变慢就能翻转选择（B 变慢后下一个会话就换路）。
 const ewmaWeight = 0.5
 
-func (r *routeStats) get(profile string) CandidateStats {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if s := r.m[profile]; s != nil {
-		return *s
-	}
-	return CandidateStats{}
-}
-
-func (r *routeStats) entry(profile string) *CandidateStats {
-	s := r.m[profile]
-	if s == nil {
-		s = &CandidateStats{}
-		r.m[profile] = s
-	}
-	return s
-}
-
-func (r *routeStats) sample(profile string, d time.Duration, at time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s := r.entry(profile)
+func (s *CandidateStats) sample(d time.Duration, at time.Time) {
 	if s.Samples == 0 {
 		s.Latency = d
 	} else {
@@ -139,48 +110,35 @@ func (r *routeStats) sample(profile string, d time.Duration, at time.Time) {
 	s.Failures = 0
 }
 
-func (r *routeStats) fail(profile string, at time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	s := r.entry(profile)
+func (s *CandidateStats) fail(at time.Time) {
 	s.Failures++
 	s.FailedAt = at
 	s.LastUsed = at
 }
 
-// pick 为一次会话选定模型：普通 profile 直接用；路线 profile 交给 Selector 排序，用排第一的。
-// 返回实际用的 profile 名（路线时是候选名）。ps 是调用方取好的那一份 profile。
-func (t *Tenant) pick(ps *profileSet, name string) (used string, bm boundModel, err error) {
-	rc, isRoute := ps.routes[name]
-	if !isRoute {
-		bm, ok := ps.models[name]
-		if !ok {
-			return "", boundModel{}, fmt.Errorf("%w: %q", ErrUnknownProfile, name)
-		}
-		return name, bm, nil
-	}
+// candidates 为选路和路线展示复制同一份配置中各候选的统计。锁外才调用 Selector。
+func (t *Tenant) candidates(ps *profileSet, rc RouteConfig) []Candidate {
 	cands := make([]Candidate, 0, len(rc.Candidates))
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	for _, c := range rc.Candidates {
-		cands = append(cands, Candidate{Profile: c, CandidateStats: t.stats.get(c)})
+		cands = append(cands, Candidate{Profile: c, CandidateStats: *ps.models[c].stat})
 	}
-	for _, c := range t.e.selector.Order(name, cands) {
+	return cands
+}
+
+// pick 只在调用方取好的那一份 profile 中选路。
+func (t *Tenant) pick(ps *profileSet, name string, rc RouteConfig) (*boundModel, error) {
+	for _, c := range t.e.selector.Order(name, t.candidates(ps, rc)) {
 		if !slices.Contains(rc.Candidates, c.Profile) {
 			continue // Selector 不能塞进路线以外的 profile
 		}
-		return c.Profile, ps.models[c.Profile], nil
+		return ps.models[c.Profile], nil
 	}
-	return "", boundModel{}, fmt.Errorf("%w: %q: selector returned no candidate", ErrNoRoute, name)
+	return nil, fmt.Errorf("%w: %q: selector returned no candidate", ErrNoRoute, name)
 }
 
 // RouteInfo 是路线 profile 对外展示的样子（App 据此显示有哪些路可走）。
 type RouteInfo struct {
 	Candidates []Candidate `json:"candidates"`
-}
-
-func (t *Tenant) routeInfo(rc RouteConfig) *RouteInfo {
-	ri := &RouteInfo{}
-	for _, c := range rc.Candidates {
-		ri.Candidates = append(ri.Candidates, Candidate{Profile: c, CandidateStats: t.stats.get(c)})
-	}
-	return ri
 }

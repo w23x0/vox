@@ -138,11 +138,10 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	t := &Tenant{
 		id: cfg.ID, e: e, ctx: ctx, cancel: cancel,
-		max:       cfg.MaxSessions,
-		stats:     &routeStats{m: map[string]*CandidateStats{}},
-		upstreams: &routeStats{m: map[string]*CandidateStats{}},
-		sessions:  map[string]*Session{},
+		max:      cfg.MaxSessions,
+		sessions: map[string]*Session{},
 	}
+	ps.generation = 1
 	t.set.Store(ps)
 	e.tenants[cfg.ID] = t
 	return t, nil
@@ -150,7 +149,8 @@ func (e *Engine) AddTenant(cfg TenantConfig) (*Tenant, error) {
 
 // openProfiles 用各 driver 打开全部 profile 并校验路线，得到一份新的 profileSet。
 func openProfiles(profiles map[string]Profile) (*profileSet, error) {
-	models := make(map[string]boundModel, len(profiles))
+	models := make(map[string]*boundModel, len(profiles))
+	upstreams := make(map[string]CandidateStats)
 	routes := map[string]RouteConfig{}
 	for name, p := range profiles {
 		if p.Route != nil {
@@ -173,7 +173,10 @@ func openProfiles(profiles map[string]Profile) (*profileSet, error) {
 		if err != nil {
 			return nil, fmt.Errorf("engine: profile %q: %w", name, err)
 		}
-		models[name] = boundModel{driver: p.Driver, model: m, hidden: p.Hidden}
+		models[name] = &boundModel{
+			name: name, driver: p.Driver, model: m, hidden: p.Hidden,
+			stat: &CandidateStats{}, upstreams: upstreams,
+		}
 	}
 	for name, rc := range routes {
 		if len(rc.Candidates) == 0 {
@@ -186,22 +189,29 @@ func openProfiles(profiles map[string]Profile) (*profileSet, error) {
 			}
 		}
 	}
-	return &profileSet{models: models, routes: routes}, nil
+	return &profileSet{models: models, routes: routes, upstreams: upstreams}, nil
 }
 
 // Replace 整体替换租户的 profile（模型和路线），不用关掉重建租户。
 //
 // 新配置先全部打开、校验，任何一个出错就整体不换（返回错误，旧配置照常可用）。
 // 换上之后：已经开着的会话继续用它打开时选定的模型，直到结束；之后 Open 的会话用新配置。
-// 选路的延迟统计按 profile 名保留，同名候选沿用原来的样本。
+// 每次成功替换都会重新打开模型，使旧的 ProfileBinding 失效。
+// 即使配置字节相同，driver 也可能读到新的地址或密钥。每版独立统计选路表现和握手耗时。
 func (t *Tenant) Replace(profiles map[string]Profile) error {
 	ps, err := openProfiles(profiles)
 	if err != nil {
 		return err
 	}
+	// 与 register 一样，发布时与 Close / Shutdown 互斥。
+	t.e.mu.RLock()
+	defer t.e.mu.RUnlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.ctx.Err() != nil {
 		return fmt.Errorf("engine: tenant %q is closed", t.id)
 	}
+	ps.generation = t.profiles().generation + 1
 	t.set.Store(ps)
 	return nil
 }
@@ -235,16 +245,21 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 }
 
 type boundModel struct {
-	driver string
-	model  contract.Model
-	hidden bool
+	name      string
+	driver    string
+	model     contract.Model
+	hidden    bool
+	upstreams map[string]CandidateStats // 仅与同版模型共享，按 Spec.Upstream 统计握手
+	stat      *CandidateStats           // 由 Tenant.mu 保护，临时模型为 nil
 }
 
-// profileSet 是租户某一时刻的全部 profile。创建后只读：Replace 换的是整份（原子地换指针），
-// 不改旧的，所以拿到一份的人不用加锁，同一次操作里也应只取一次（t.profiles()），前后才一致。
+// profileSet 是租户某一时刻的全部 profile。发布后配置只读，Replace 原子地换指针。
+// 同一次操作只取一份（t.profiles()）。模型指向的选路统计另由 Tenant.mu 保护。
 type profileSet struct {
-	models map[string]boundModel
-	routes map[string]RouteConfig
+	generation uint64
+	models     map[string]*boundModel
+	routes     map[string]RouteConfig
+	upstreams  map[string]CandidateStats
 }
 
 // Tenant 是一个租户：自己的 profile 集合、会话表和会话上限。
@@ -255,11 +270,8 @@ type Tenant struct {
 	cancel context.CancelFunc
 	set    atomic.Pointer[profileSet] // 当前的 profile，Replace 整体替换
 	max    int
-	stats  *routeStats
-	// upstreams 按上游模型（Spec.Upstream）记本机直连厂商的延迟，见 UpstreamLatency。
-	upstreams *routeStats
 
-	mu       sync.Mutex
+	mu       sync.Mutex // 保护会话表、选路统计和上游统计，串行发布新配置
 	sessions map[string]*Session
 }
 
@@ -277,16 +289,20 @@ type ProfileInfo struct {
 	Route  *RouteInfo     `json:"route,omitempty"`
 }
 
+func (m *boundModel) info() ProfileInfo {
+	return ProfileInfo{Name: m.name, Driver: m.driver, Spec: specOf(m.model)}
+}
+
 // Profiles 列出租户可用的 profile。
 func (t *Tenant) Profiles() []ProfileInfo { return t.profileInfos(t.profiles()) }
 
 func (t *Tenant) profileInfos(ps *profileSet) []ProfileInfo {
 	out := make([]ProfileInfo, 0, len(ps.models)+len(ps.routes))
-	for n, m := range ps.models {
+	for _, m := range ps.models {
 		if m.hidden {
 			continue
 		}
-		out = append(out, ProfileInfo{Name: n, Driver: m.driver, Spec: specOf(m.model)})
+		out = append(out, m.info())
 	}
 	for n, rc := range ps.routes {
 		out = append(out, t.routeProfile(ps, n, rc))
@@ -299,7 +315,7 @@ func (t *Tenant) profileInfos(ps *profileSet) []ProfileInfo {
 func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
 	ps := t.profiles()
 	if m, ok := ps.models[name]; ok {
-		return ProfileInfo{Name: name, Driver: m.driver, Spec: specOf(m.model)}, true
+		return m.info(), true
 	}
 	if rc, ok := ps.routes[name]; ok {
 		return t.routeProfile(ps, name, rc), true
@@ -308,7 +324,7 @@ func (t *Tenant) Profile(name string) (ProfileInfo, bool) {
 }
 
 func (t *Tenant) routeProfile(ps *profileSet, name string, rc RouteConfig) ProfileInfo {
-	pi := ProfileInfo{Name: name, Route: t.routeInfo(rc)}
+	pi := ProfileInfo{Name: name, Route: &RouteInfo{Candidates: t.candidates(ps, rc)}}
 	for _, c := range rc.Candidates {
 		if pi.Spec = specOf(ps.models[c].model); pi.Spec != nil {
 			break
@@ -318,45 +334,36 @@ func (t *Tenant) routeProfile(ps *profileSet, name string, rc RouteConfig) Profi
 }
 
 // UpstreamLatency 返回本机直连某个上游模型（模型目录里的 "provider/id"，即 Spec.Upstream）连上厂商要多久的统计。
-// 所有本机直连、声明了这个上游的会话都会顺手记一份（口径：Start 到模型发出第一个 CtlReady，见 Session.record），
+// 当前配置中本机直连、声明了这个上游的会话都会顺手记一份（口径：Start 到模型发出第一个 CtlReady，见 Session.record），
 // Samples 为 0 表示还没测过。
-func (t *Tenant) UpstreamLatency(upstream string) CandidateStats { return t.upstreams.get(upstream) }
+func (t *Tenant) UpstreamLatency(upstream string) CandidateStats {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.profiles().upstreams[upstream]
+}
 
 // IssueToken 用 profile 的长期密钥签一张短期令牌（见 contract.TokenIssuer），交给替本机调模型的机器。
 // 只认直连厂商的 driver profile：路线要先选路才知道是哪个模型，经别的机器调的模型密钥不在本机。
 func (t *Tenant) IssueToken(ctx context.Context, profile string, o contract.TokenOptions) (contract.ShortToken, error) {
-	ti, driver, err := t.tokenIssuer(profile)
-	if err != nil {
-		return contract.ShortToken{}, err
+	ps := t.profiles()
+	if _, isRoute := ps.routes[profile]; isRoute {
+		return contract.ShortToken{}, fmt.Errorf("%w: %q is a route; tokens are issued by a single driver profile", contract.ErrNoToken, profile)
 	}
-	tok, err := ti.IssueToken(ctx, o)
-	if err != nil {
-		return contract.ShortToken{}, err
+	m := ps.models[profile]
+	if m == nil {
+		return contract.ShortToken{}, fmt.Errorf("%w: %q", ErrUnknownProfile, profile)
 	}
-	tok.Driver = driver
-	return tok, nil
+	return ProfileBinding{t: t, m: m, generation: ps.generation}.IssueToken(ctx, o)
 }
 
 // CanIssueToken 报告 profile 能不能签短期令牌（不真的去签）。
 func (t *Tenant) CanIssueToken(profile string) bool {
-	_, _, err := t.tokenIssuer(profile)
-	return err == nil
-}
-
-func (t *Tenant) tokenIssuer(profile string) (contract.TokenIssuer, string, error) {
-	ps := t.profiles()
-	bm, ok := ps.models[profile]
+	b, ok := t.BindProfile(profile)
 	if !ok {
-		if _, isRoute := ps.routes[profile]; isRoute {
-			return nil, "", fmt.Errorf("%w: %q is a route; tokens are issued by a single driver profile", contract.ErrNoToken, profile)
-		}
-		return nil, "", fmt.Errorf("%w: %q", ErrUnknownProfile, profile)
+		return false
 	}
-	ti, ok := bm.model.(contract.TokenIssuer)
-	if !ok {
-		return nil, "", fmt.Errorf("%w: %q (driver %s)", contract.ErrNoToken, profile, bm.driver)
-	}
-	return ti, bm.driver, nil
+	_, ok = b.m.model.(contract.TokenIssuer)
+	return ok
 }
 
 // Session 按 ID 查会话。

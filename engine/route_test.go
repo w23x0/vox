@@ -70,6 +70,21 @@ func runOnce(t *testing.T, ten *Tenant, profile string) (SessionInfo, error) {
 	return s.Info(), s.Err()
 }
 
+// 从公开的路线摘要读候选统计，和调用方看到的口径一致。
+func candidateStats(t *testing.T, ten *Tenant, name string) CandidateStats {
+	t.Helper()
+	info, ok := ten.Profile("route")
+	if ok && info.Route != nil {
+		for _, c := range info.Route.Candidates {
+			if c.Profile == name {
+				return c.CandidateStats
+			}
+		}
+	}
+	t.Fatalf("missing candidate %q", name)
+	return CandidateStats{}
+}
+
 // 路线是普通 profile 之外多出来的一个名字：会话信息里记着实际走的候选，列表里带候选和它们的表现。
 func TestRouteVia(t *testing.T) {
 	e := New(nil)
@@ -183,11 +198,15 @@ func TestLatencySelectorCooldown(t *testing.T) {
 
 func TestRunFailureCounts(t *testing.T) {
 	e := New(nil)
-	ten, _ := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{"x": hopProfile(`{"run_error":true}`)}})
+	ten, _ := e.AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
+		"x":     hopProfile(`{"run_error":true}`),
+		"route": {Route: &RouteConfig{Candidates: []string{"x"}}},
+	}})
+	defer ten.Close()
 	if _, err := runOnce(t, ten, "x"); err == nil {
 		t.Fatal("want error")
 	}
-	if st := ten.stats.get("x"); st.Failures != 1 {
+	if st := candidateStats(t, ten, "x"); st.Failures != 1 {
 		t.Fatalf("stats = %+v", st)
 	}
 }
@@ -195,7 +214,8 @@ func TestRunFailureCounts(t *testing.T) {
 func TestReadyThenErrorCountsAsRouteFailure(t *testing.T) {
 	rec := new(recorder)
 	ten, err := New(rec).AddTenant(TenantConfig{ID: "t", Profiles: map[string]Profile{
-		"x": {Driver: "engine-test-failing"},
+		"x":     {Driver: "engine-test-failing"},
+		"route": {Route: &RouteConfig{Candidates: []string{"x"}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +228,7 @@ func TestReadyThenErrorCountsAsRouteFailure(t *testing.T) {
 	if stats.FirstOutput <= 0 || stats.FramesOut != 1 {
 		t.Fatalf("ready should still count as an output frame: %+v", stats)
 	}
-	if st := ten.stats.get("x"); st.Samples != 0 || st.Failures != 1 {
+	if st := candidateStats(t, ten, "x"); st.Samples != 0 || st.Failures != 1 {
 		t.Fatalf("ready should not count as a result: %+v", st)
 	}
 }

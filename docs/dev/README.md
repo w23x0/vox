@@ -63,6 +63,14 @@ echo 的行为（`drivers/echo`）：
 | `-allow-origin` | Discord 三个域名 | 追加放行的浏览器 Origin，可重复 |
 | `-ice-server` | 无 | WebRTC 的 STUN / TURN URL，可重复；TURN 凭据写在配置文件的 `webrtc.ice_servers` 里 |
 
+### Go 宿主如何固定已选模型
+
+如果确认模型后还要等协商、用户输入或首帧，用 `binding, ok := tenant.BindProfile(name)` 取得[直连模型绑定](../../engine/binding.go)。检查 `ok` 和 `binding.Info()` 后，使用同一绑定的 `Open(ctx, options)` 或 `IssueToken(ctx, options)`。打开会话时 `options.Profile` 要与绑定名一致。路线包含多个候选，不能直接绑定。
+
+每次成功的 `Tenant.Replace` 都会重新打开模型。旧绑定随即失效，即使配置文字相同，驱动也可能读到了新密钥。等待期间遇到替换，请重新选择并核对权限。替换失败时原绑定继续有效。已打开的会话仍用原模型，直到各自结束。
+
+同一租户内，可用 `binding.Generation()` 和名称区分不同版本的缓存。版本号不代表调用权限。每次成功重载都重新统计候选耗时、失败次数和厂商握手耗时。旧会话在替换后结束，也只更新它所用版本的统计。
+
 ## 验证
 
 ```sh
