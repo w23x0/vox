@@ -342,3 +342,36 @@ func TestRevokedMembershipStopsDeliveryBeforeControlReply(t *testing.T) {
 		}
 	})
 }
+
+func TestReadySurvivesSilenceUntilFirstFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setupWithTimeout(t, 2*time.Minute)
+		topic := f.topic(routing.Info{Kind: routing.Text})
+		down, _ := f.reader(topic, f.b)
+		pub := f.publisher(topic, f.b)
+		e := f.agree(f.a, f.b, f.request(topic, f.b), f.offer(topic, pub))
+		synctest.Sleep(time.Minute)
+		up := f.open(f.a, pub)
+		f.must(up.Send(f.ctx, contract.Text("first")))
+		f.must(up.End(f.ctx))
+		f.check(down, contract.Text("first"))
+		f.end(down)
+		f.end(up)
+		f.ended(f.b, e.ID, "finished")
+	})
+}
+
+func TestSilentUploadStillExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := setupWithTimeout(t, 2*time.Minute)
+		topic := f.topic(routing.Info{Kind: routing.Text})
+		down, _ := f.reader(topic, f.b)
+		p := flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{f.b.ID()}}
+		pub, err := p.Issue(f.srv.Identity, f.a.ID(), time.Now().Add(45*time.Second))
+		f.must(err)
+		e := f.agree(f.a, f.b, f.request(topic, f.b), f.offer(topic, pub))
+		synctest.Sleep(46 * time.Second)
+		f.ended(f.b, e.ID, "offline")
+		f.linkError(down, node.ErrOffline)
+	})
+}

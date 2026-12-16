@@ -30,6 +30,11 @@ type setup struct {
 
 func newSetup(t *testing.T) *setup {
 	t.Helper()
+	return setupWithTimeout(t, 6*time.Second)
+}
+
+func setupWithTimeout(t *testing.T, timeout time.Duration) *setup {
+	t.Helper()
 	identity := func() *stream.Identity {
 		m, err := stream.NewIdentity()
 		if err != nil {
@@ -37,7 +42,7 @@ func newSetup(t *testing.T) *setup {
 		}
 		return m
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
 	f := &setup{t: t, ctx: ctx, a: identity(), b: identity(), c: identity(), d: identity(), rev: stream.NewRevocations(), members: make(map[string]*flowgw.Session), tokens: make(map[string]*stream.Token)}
 	f.srv = &nodegw.Server{Identity: identity(), Revoked: f.rev.Revoked}

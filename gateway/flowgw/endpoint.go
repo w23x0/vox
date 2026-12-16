@@ -79,6 +79,16 @@ func (ep *Endpoint) Scope() Permit {
 	return p
 }
 
+// OnChannel 将后续需求限定在已经选中的同一通道。加入共享时仍要对
+// 新接收者独立协商和验证凭证，不能回退到别的上行。
+func (ep *Endpoint) OnChannel(id string) (*Endpoint, error) {
+	o, ok := ep.data[id]
+	if !ok {
+		return nil, node.ErrDenied
+	}
+	return &Endpoint{session: ep.session, scope: ep.scope, data: map[string]node.DialOptions{id: o}}, nil
+}
+
 func (ep *Endpoint) Sending() bool {
 	return ep.scope.Topic.Source.Origin == ep.session.identity.ID()
 }

@@ -90,10 +90,11 @@ func (s *Server) activate(r *match) (bool, bool) {
 }
 
 // Ready 后、上行接入前，nodegw.Recheck 还看不到这张凭证。
-// 复用预留计时器复查，加入共享的需求不能延长原来的期限。
+// 双方都已确认，静默或暂停不等于离线。上行凭证到期、撤权或任一必需连接
+// 断开时释放，加入共享不延长凭证期限。等首帧期间不占用模型额度。
 func (s *Server) waitForUpload(g *group, caller node.Caller, grant *stream.Grant) {
-	wait := min(time.Until(grant.NotAfter), 30*time.Second)
-	deadline := time.Now().Add(wait)
+	deadline := grant.NotAfter
+	wait := time.Until(deadline)
 	if s.Check != nil {
 		wait = min(wait, 500*time.Millisecond)
 	}
