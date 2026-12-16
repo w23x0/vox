@@ -48,7 +48,14 @@ func loadTranslation(path string, s *captiongw.Server, log *slog.Logger) (*capti
 		return nil, nil, errors.New("无法加载代译模型，请检查模型配置和服务方密钥")
 	}
 	translator, err := captiongw.NewTranslator(s, ten, cfg.Policy, func(u captiongw.TranslationUsage) {
-		log.Info("translation", "profile", u.Profile, "payment", u.Payment, "audio_seconds", u.AudioSeconds, "reported", u.UsageReported, "usage", usageJSON(u.Usage))
+		args := []any{"profile", u.Profile, "payment", u.Payment, "audio_seconds", u.AudioSeconds, "reported", u.UsageReported, "usage", usageJSON(u.Usage)}
+		if u.Elapsed.First.Known() {
+			args = append(args, "model_first", u.Elapsed.First.Duration)
+		}
+		if u.Elapsed.Final.Known() {
+			args = append(args, "model_final", u.Elapsed.Final.Duration)
+		}
+		log.Info("translation", args...)
 	})
 	if err != nil {
 		e.Shutdown(context.Background())

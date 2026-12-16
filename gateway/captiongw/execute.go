@@ -145,11 +145,16 @@ func (a *Agreement) sendVoice(e Execution, ch routing.Hop) error {
 		}
 		opt.Tenant, opt.Profile = grant.Tenant, grant.Profile
 	}
+	o := node.DialOptions{Identity: a.identity, Token: a.token}
+	binding, err := opt.authorize(o)
+	if err != nil {
+		return err
+	}
 	conn, err := a.dial(e, ch)
 	if err != nil {
 		return err
 	}
-	link, err := OpenTranslation(a.ctx, conn, node.DialOptions{Identity: a.identity, Token: a.token}, opt)
+	link, err := openModelLink(a.ctx, conn, o, tr, binding, node.OpTranslate)
 	if err != nil {
 		return err
 	}
@@ -220,12 +225,12 @@ func (a *Agreement) producer(e Execution, model routing.Model) (produceCaptions,
 		if voice.Source != d.Source || voice.Frames == nil {
 			return nil, contract.ErrBadInput
 		}
-		m, ok := e.Models[model.Name]
-		if !ok || model.Payment != routing.Own || !m.Supports(d.Want.Language, voice.Format) {
+		binding, ok := e.Models[model.Name].bind(d.Want.Language, voice.Format)
+		if !ok || model.Payment != routing.Own {
 			return nil, node.ErrNoRoute
 		}
 		return func(ctx context.Context, out Display) error {
-			return TranslateLocal(ctx, voice, d.Want.Language, m, out)
+			return translateBound(ctx, voice, d.Want.Language, binding, out)
 		}, nil
 	}
 	existing := e.Existing[in.ID]

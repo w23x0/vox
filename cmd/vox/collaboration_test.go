@@ -286,6 +286,11 @@ func TestCollaborationCLI(t *testing.T) {
 				if count.Load() != 1 || strings.Count(logs.String(), "payment="+scenario) != 1 || (scenario == "delegated" && issued.Load() != 1) {
 					t.Fatal("wrong invocation count or billing")
 				}
+				for _, key := range []string{"model_first=", "model_final="} {
+					if strings.Count(logs.String(), key) != 1 {
+						t.Fatal("missing or duplicate timing field", key)
+					}
+				}
 			} else if count.Load() != 0 {
 				t.Fatal("model called in relay mode")
 			}

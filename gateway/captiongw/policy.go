@@ -9,6 +9,7 @@ import (
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/internal/timing"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
@@ -32,6 +33,7 @@ type TranslationUsage struct {
 	AudioSeconds  float64
 	Usage         contract.Usage
 	UsageReported bool
+	Elapsed       routing.Timing // 本次调用从首帧合法原声到可读译文的实测耗时
 }
 
 // Translator 与字幕中继共用同一个接收端登记表，保证同一路只能有一个发送端。
@@ -45,16 +47,17 @@ type Translator struct {
 	mu        sync.Mutex
 	active    int
 	used      map[stream.TokenID]*budget
-	latencies map[timingKey]modelSample
+	latencies timing.Cache[timingKey]
 }
 type modelKey struct {
 	profile string
 	payment routing.Payment
 }
 type modelConfig struct {
-	driver string
-	spec   contract.Spec
-	target *contract.TranslationTarget
+	binding engine.ProfileBinding
+	driver  string
+	spec    contract.Spec
+	target  *contract.TranslationTarget
 }
 type budget struct {
 	expires time.Time
@@ -79,11 +82,12 @@ func NewTranslator(server *Server, tenant *engine.Tenant, p TranslationPolicy, r
 	}
 	t := &Translator{server: server, tenant: tenant, policy: p, report: report, models: make(map[modelKey]modelConfig), used: make(map[stream.TokenID]*budget)}
 	for _, name := range p.Service {
-		pi, ok := tenant.Profile(name)
-		if !profileName.MatchString(name) || !ok || pi.Route != nil || pi.Spec == nil || !compatible(*pi.Spec) {
+		binding, ok := tenant.BindProfile(name)
+		pi := binding.Info()
+		if !profileName.MatchString(name) || !ok || pi.Spec == nil || !compatible(*pi.Spec) {
 			return nil, fmt.Errorf("服务方代译需要单个支持实时翻译的模型 %q", name)
 		}
-		t.models[modelKey{name, routing.Service}] = modelConfig{driver: pi.Driver, spec: *pi.Spec}
+		t.models[modelKey{name, routing.Service}] = modelConfig{binding: binding, driver: pi.Driver, spec: *pi.Spec}
 	}
 	for name, target := range p.Delegated {
 		d, err := target.Delegator()
@@ -104,7 +108,7 @@ func NewTranslator(server *Server, tenant *engine.Tenant, p TranslationPolicy, r
 
 func (t *Translator) model(tr Translation) (modelConfig, error) {
 	m, ok := t.models[modelKey{tr.Profile, tr.Payment}]
-	if !ok || !m.spec.LiveTranslate.CanTarget(tr.Language, true) {
+	if !ok || (tr.Payment == routing.Service && !m.binding.Valid()) || !m.spec.LiveTranslate.CanTarget(tr.Language, true) {
 		return modelConfig{}, node.ErrNoRoute
 	}
 	return m, nil
@@ -130,7 +134,7 @@ func (t *Translator) acquire(g *stream.Grant, rate int) (*budget, error) {
 		b = &budget{expires: g.NotAfter}
 		t.used[id] = b
 	}
-	if b.busy || b.calls >= t.policy.MaxCalls || b.samples >= int64(rate)*int64(t.policy.MaxAudioSeconds) {
+	if t.atLimit(b, rate) {
 		return nil, node.ErrLimit
 	}
 	t.active++
@@ -145,15 +149,24 @@ func (t *Translator) release(b *budget) {
 	t.active--
 }
 
-// available 只查看额度，不预扣。真正接收原声前还要原子地申请名额。
-func (t *Translator) available(id stream.TokenID, rate int) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	b := t.used[id]
-	return t.active < t.policy.MaxConcurrent && (b == nil || (!b.busy && b.calls < t.policy.MaxCalls && b.samples < int64(rate)*int64(t.policy.MaxAudioSeconds)))
+// 由持锁方调用。忙碌时用量只由运行中的调用读写，释放前不能读取。
+func (t *Translator) atLimit(b *budget, rate int) bool {
+	return b != nil && (b.busy || b.calls >= t.policy.MaxCalls || b.samples >= int64(rate)*int64(t.policy.MaxAudioSeconds))
 }
 
-// 分模型、额度来源和目标语言记录最近一次成功会话第一句的出字耗时。
+// 两种协商入口共用模型、额度和计时检查，不预扣。接收原声前再原子地申请名额。
+func (t *Translator) inspect(tr Translation, id stream.TokenID) (routing.Timing, bool, error) {
+	m, err := t.model(tr)
+	if err != nil {
+		return routing.Timing{}, false, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	limited := t.active >= t.policy.MaxConcurrent || t.atLimit(t.used[id], m.spec.AudioIn.Rate)
+	return t.latencies[tr.timingKey()].Current(), limited, nil
+}
+
+// 分模型、额度来源和目标语言记录最近一次交付的第一句译文耗时。
 // 此处仅是模型处理时间，不含收发链路，不存语句 ID、身份或正文。
 type timingKey struct {
 	modelKey
@@ -164,37 +177,8 @@ func (tr Translation) timingKey() timingKey {
 	return timingKey{modelKey{tr.Profile, tr.Payment}, tr.Language}
 }
 
-const modelSampleAge = 10 * time.Minute
-
-type modelSample struct {
-	at      time.Time
-	elapsed routing.Timing
-}
-
-func (t *Translator) observe(tr Translation, elapsed routing.Timing) {
-	if !elapsed.First.Known() || !elapsed.Valid() {
-		return
-	}
+func (t *Translator) observe(tr Translation, previous *timing.Sample, at time.Time, elapsed routing.Timing) *timing.Sample {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.latencies == nil {
-		t.latencies = make(map[timingKey]modelSample)
-	}
-	now := time.Now()
-	for key, v := range t.latencies {
-		if now.Sub(v.at) > modelSampleAge {
-			delete(t.latencies, key)
-		}
-	}
-	t.latencies[tr.timingKey()] = modelSample{at: now, elapsed: elapsed}
-}
-
-func (t *Translator) timing(tr Translation) routing.Timing {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	m := t.latencies[tr.timingKey()]
-	if time.Since(m.at) > modelSampleAge {
-		return routing.Timing{}
-	}
-	return m.elapsed
+	return t.latencies.Record(tr.timingKey(), previous, at, elapsed)
 }

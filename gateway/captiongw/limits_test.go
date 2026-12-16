@@ -31,6 +31,10 @@ func (m testModel) Run(ctx context.Context, c contract.Call) error {
 		return c.Out.Put(ctx, contract.Frame{Kind: contract.KindText, Codec: contract.CodecCaption, Data: b})
 	}
 	var n int64
+	if m == `"metered"` {
+		// 模拟取消或超额后，厂商才给出最终账单。
+		defer func() { c.Report(contract.Usage{InputTokens: n, Requests: 1}) }()
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -44,7 +48,9 @@ func (m testModel) Run(ctx context.Context, c contract.Call) error {
 				case `"reject"`:
 					return &contract.UpstreamError{Class: contract.UpstreamPermission, Message: "fake-vendor-body", Code: "fake-secret"}
 				}
-				c.Report(contract.Usage{InputTokens: n})
+				if m != `"metered"` {
+					c.Report(contract.Usage{InputTokens: n})
+				}
 				return emit(true)
 			}
 			n++

@@ -37,11 +37,17 @@ type LocalModel struct {
 
 // Supports 在协商前检查直连 profile 支持的语种和格式，不签发令牌或调用厂商。
 func (m LocalModel) Supports(language string, format contract.AudioFormat) bool {
+	_, ok := m.bind(language, format)
+	return ok
+}
+
+func (m LocalModel) bind(language string, format contract.AudioFormat) (engine.ProfileBinding, bool) {
 	if m.Tenant == nil || m.Profile == "" || !languageTag.MatchString(language) {
-		return false
+		return engine.ProfileBinding{}, false
 	}
-	pi, ok := m.Tenant.Profile(m.Profile)
-	return ok && pi.Route == nil && pi.Spec != nil && compatible(*pi.Spec) && *pi.Spec.AudioIn == format && pi.Spec.LiveTranslate.CanTarget(language, true)
+	b, ok := m.Tenant.BindProfile(m.Profile)
+	s := b.Info().Spec
+	return b, ok && s != nil && compatible(*s) && *s.AudioIn == format && s.LiveTranslate.CanTarget(language, true)
 }
 
 func translationParams(language string, ability *contract.LiveTranslate) json.RawMessage {
@@ -59,9 +65,14 @@ func TranslateLocal(ctx context.Context, voice Voice, language string, m LocalMo
 	if voice.Frames == nil || voice.Source.Session == "" || voice.Source.Track == "" || voice.Source.Origin == "" || display == nil {
 		return contract.ErrBadInput
 	}
-	if !m.Supports(language, voice.Format) {
+	binding, ok := m.bind(language, voice.Format)
+	if !ok {
 		return node.ErrNoRoute
 	}
+	return translateBound(ctx, voice, language, binding, display)
+}
+
+func translateBound(ctx context.Context, voice Voice, language string, binding engine.ProfileBinding, display Display) error {
 	var first []byte
 	select {
 	case <-ctx.Done():
@@ -71,12 +82,12 @@ func TranslateLocal(ctx context.Context, voice Voice, language string, m LocalMo
 	if !validPCM(first, voice.Format.Rate) {
 		return contract.ErrBadInput
 	}
-	pi, ok := m.Tenant.Profile(m.Profile)
-	if !ok || pi.Spec == nil || pi.Spec.LiveTranslate == nil {
+	pi := binding.Info()
+	params := translationParams(language, pi.Spec.LiveTranslate)
+	s, err := binding.Open(ctx, engine.OpenOptions{Profile: pi.Name, Mode: contract.Duplex, Params: params, ReliableAudio: true})
+	if err == engine.ErrUnknownProfile {
 		return node.ErrNoRoute
 	}
-	params := translationParams(language, pi.Spec.LiveTranslate)
-	s, err := m.Tenant.Open(ctx, engine.OpenOptions{Profile: m.Profile, Mode: contract.Duplex, Params: params, ReliableAudio: true})
 	if err != nil {
 		return err
 	}

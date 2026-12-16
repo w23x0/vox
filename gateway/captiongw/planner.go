@@ -157,12 +157,11 @@ func (p *Planner) capabilities(c node.Caller, route Route, supply Supply) (Servi
 			if err != nil || tr.Route != route {
 				continue
 			}
-			m, err := p.translator.model(tr)
+			elapsed, limited, err := p.translator.inspect(tr, g.IDs[0])
 			if err != nil {
 				continue
 			}
-			limited := !p.translator.available(g.IDs[0], m.spec.AudioIn.Rate)
-			so.Access[ch.ID] = Access{Profile: tr.Profile, Payment: tr.Payment, Elapsed: p.translator.timing(tr), AtLimit: limited}
+			so.Access[ch.ID] = Access{Profile: tr.Profile, Payment: tr.Payment, Elapsed: elapsed, AtLimit: limited}
 			if !limited {
 				ids[ch.ID] = g.IDs[0]
 			}

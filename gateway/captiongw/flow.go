@@ -31,11 +31,7 @@ func (t *Translator) Inspect(p flowgw.Permit, id stream.TokenID) (routing.Timing
 	if err != nil {
 		return routing.Timing{}, false, err
 	}
-	m, err := t.model(tr)
-	if err != nil {
-		return routing.Timing{}, false, err
-	}
-	return t.timing(tr), !t.available(id, m.spec.AudioIn.Rate), nil
+	return t.inspect(tr, id)
 }
 
 // ServeFlow 每次只为一条已批准的上行建立一次模型会话，沿用同一份配额和厂商授权检查。
@@ -95,5 +91,10 @@ func OpenFlowTranslation(ctx context.Context, conn stream.Conn, o node.DialOptio
 		conn.Close()
 		return nil, stream.ErrForbidden
 	}
-	return openModelLink(ctx, conn, o, TranslationOptions{Expected: tr, AllowVoice: true, Tenant: opt.Tenant, Profile: opt.Profile}, node.OpFlow)
+	binding, err := bindPayment(tr.Payment, opt.Tenant, opt.Profile)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return openModelLink(ctx, conn, o, tr, binding, node.OpFlow)
 }

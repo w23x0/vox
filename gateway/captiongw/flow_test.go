@@ -226,3 +226,52 @@ func TestLastListenerStopsSharedModel(t *testing.T) {
 		t.Fatal("orphaned model")
 	}
 }
+
+func TestSharedTranslationKeepsFinalUsageOnAbort(t *testing.T) {
+	for _, cause := range []string{"limit", "revoke"} {
+		t.Run(cause, func(t *testing.T) {
+			f := setup(t)
+			ten := fakeTenant(t, "metered")
+			g := f.group(ten, servicePolicy(), routing.Service)
+			g.subscribe(f.b, false)
+			g.subscribe(f.c, true)
+			a := g.link(captiongw.FlowOptions{Expected: g.up, AllowVoice: true})
+			if err := a.Send(f.ctx, make([]byte, 32000)); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []*stream.Identity{f.b, f.c} {
+				if c := g.read(id); c.Final {
+					t.Fatal("应先收到预览", c)
+				}
+			}
+			wantErr := node.ErrLimit
+			if cause == "limit" {
+				if err := a.Send(f.ctx, []byte{1, 2}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tok, err := stream.ParseToken(g.writer.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.rev.Revoke(tok.IDs()[0], tok.NotAfter())
+				if n := f.srv.Recheck(); n != 1 {
+					t.Fatal(n)
+				}
+				wantErr = stream.ErrRevoked
+			}
+			usage, err := a.Wait(f.ctx)
+			if !errors.Is(err, wantErr) || usage == nil || *usage != (contract.Usage{InputTokens: 1, Requests: 1}) {
+				t.Fatalf("用量或结束原因不符 %+v %v", usage, err)
+			}
+			for _, down := range g.subs {
+				if _, err := down.Recv(f.ctx); !errors.Is(err, node.ErrOffline) {
+					t.Fatal("接收方应只收到结束原因", err)
+				}
+			}
+			if len(ten.Sessions()) != 0 {
+				t.Fatal("模型未停止")
+			}
+		})
+	}
+}

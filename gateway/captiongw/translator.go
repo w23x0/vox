@@ -10,6 +10,7 @@ import (
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
+	"github.com/w23x0/Vox/internal/timing"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/queue"
 	"github.com/w23x0/Vox/routing"
@@ -141,14 +142,14 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 	c.budget.calls++
 	start := c.budget.samples
 	sess.Start()
-	var elapsed routing.Timing
+	var clock routing.CaptionTiming
 	output := make(chan error, 1)
 	outCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer sub.Close()
-		var sentence string
+		var sample *timing.Sample
 		for f := range sub.C() {
 			if f.Codec != contract.CodecCaption {
 				continue
@@ -169,16 +170,15 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 				output <- node.ErrOffline
 				return
 			}
-			if sentence == "" {
-				sentence = cap.ID
-			}
-			if cap.ID == sentence {
-				elapsed.Observe(cap, time.Since(started))
-			}
+			// 计时止于模型输出，交付成功后才供下一次协商使用。
+			at := time.Now()
 			f.Data, _ = json.Marshal(cap)
 			if err := c.deliver(outCtx, f); err != nil {
 				output <- node.ErrOffline
 				return
+			}
+			if clock.Observe(cap, at.Sub(started)) {
+				sample = c.owner.observe(c.tr, sample, at, clock.Timing())
 			}
 		}
 		if sub.Err() != nil {
@@ -199,12 +199,13 @@ func (c *translationCall) run(ctx context.Context, stop context.CancelCauseFunc)
 	if (err == nil || err == node.ErrNoRoute) && sess.Err() != nil && !errors.Is(sess.Err(), context.Canceled) {
 		err = modelError(sess.Err())
 	}
-	if err == nil {
-		c.owner.observe(c.tr, elapsed)
-	}
 	u, ok := sess.Usage()
 	if c.owner.report != nil {
-		c.owner.report(TranslationUsage{Profile: c.tr.Profile, Payment: c.tr.Payment, AudioSeconds: float64(c.budget.samples-start) / float64(c.model.spec.AudioIn.Rate), Usage: u, UsageReported: ok})
+		c.owner.report(TranslationUsage{
+			Profile: c.tr.Profile, Payment: c.tr.Payment, Elapsed: clock.Timing(),
+			AudioSeconds: float64(c.budget.samples-start) / float64(c.model.spec.AudioIn.Rate),
+			Usage:        u, UsageReported: ok,
+		})
 	}
 	if ok {
 		return &u, err
@@ -278,7 +279,7 @@ func (c *translationCall) open(ctx context.Context, delegated contract.Model) (*
 	if c.tr.Payment == routing.Delegated {
 		s, err = c.owner.tenant.OpenModel(ctx, engine.AdHocModel{Name: c.tr.Profile, Driver: c.model.driver, Model: delegated}, opt)
 	} else {
-		s, err = c.owner.tenant.Open(ctx, opt)
+		s, err = c.model.binding.Open(ctx, opt)
 	}
 	if err != nil {
 		return nil, node.ErrNoRoute
