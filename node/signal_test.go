@@ -70,6 +70,26 @@ func TestRendezvousRevocationAndExpiry(t *testing.T) {
 	}
 }
 
+// 模拟注册者已读到成功应答，但服务端还未从 Send 返回。
+type holdWelcome struct {
+	stream.Conn
+	release <-chan struct{}
+}
+
+func (c holdWelcome) Send(ctx context.Context, msg []byte) error {
+	if err := c.Conn.Send(ctx, msg); err != nil {
+		return err
+	}
+	if len(msg) > 0 && msg[0] == msgWelcome {
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 func TestRendezvousRevokesPendingOffer(t *testing.T) {
 	server, listener, token := talkPair(t, stream.RightSignal)
 	caller, err := stream.NewIdentity()
@@ -85,7 +105,8 @@ func TestRendezvousRevokesPendingOffer(t *testing.T) {
 	rev := stream.NewRevocations()
 	r := NewRendezvous(AcceptOptions{Identity: server, Revoked: rev.Revoked})
 	a, b := stream.Pipe()
-	go func() { _ = r.Serve(ctx, b) }()
+	release := make(chan struct{})
+	go func() { _ = r.Serve(ctx, holdWelcome{b, release}) }()
 	ready := make(chan bool)
 	reached := make(chan bool)
 	go func() {
@@ -100,6 +121,10 @@ func TestRendezvousRevokesPendingOffer(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("register timeout")
 	}
+	if !r.Online(listener.ID()) {
+		t.Fatal("注册方已收到成功应答，服务端还找不到它")
+	}
+	close(release)
 	sender, c := stream.Pipe()
 	go func() { _ = r.Serve(ctx, c) }()
 	done := make(chan error, 1)
@@ -109,6 +134,8 @@ func TestRendezvousRevokesPendingOffer(t *testing.T) {
 	}()
 	select {
 	case <-reached:
+	case err := <-done:
+		t.Fatalf("offer 未送达就已结束 %v", err)
 	case <-ctx.Done():
 		t.Fatal("offer timeout")
 	}

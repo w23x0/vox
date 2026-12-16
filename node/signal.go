@@ -53,7 +53,8 @@ type Rendezvous struct {
 type registration struct {
 	sc      *ServerConn
 	sendM   sync.Mutex
-	pending sync.Map // id → chan signalMsg
+	pending sync.Map      // id → chan signalMsg
+	ready   chan struct{} // 注册应答写完后才可在同一连接上转交 offer
 	done    chan struct{}
 }
 
@@ -128,11 +129,9 @@ func (r *Rendezvous) Serve(ctx context.Context, conn stream.Conn) error {
 
 func (r *Rendezvous) register(ctx context.Context, sc *ServerConn) error {
 	id := sc.Caller().ID
-	reg := &registration{sc: sc, done: make(chan struct{})}
-	if err := sc.Welcome(ctx, Welcome{}); err != nil {
-		sc.Close()
-		return err
-	}
+	// Accept 已核验身份和凭证。客户端可能在 Welcome 返回之前就收到
+	// 应答并发起连接，因此先登记，再在全局锁外写应答。
+	reg := &registration{sc: sc, ready: make(chan struct{}), done: make(chan struct{})}
 	r.mu.Lock()
 	old := r.nodes[id]
 	r.nodes[id] = reg // 同一台机器重新挂上来（比如网络切换）：新的顶替旧的
@@ -149,6 +148,10 @@ func (r *Rendezvous) register(ctx context.Context, sc *ServerConn) error {
 		close(reg.done)
 		sc.Close()
 	}()
+	if err := sc.Welcome(ctx, Welcome{}); err != nil {
+		return err
+	}
+	close(reg.ready)
 	for {
 		msg, err := sc.conn.Recv(ctx)
 		if err != nil {
@@ -184,6 +187,14 @@ func (r *Rendezvous) connect(ctx context.Context, sc *ServerConn) error {
 	if reg == nil {
 		sc.Reject(ErrOffline)
 		return ErrOffline
+	}
+	select {
+	case <-reg.ready:
+	case <-reg.done:
+		sc.Reject(ErrOffline)
+		return ErrOffline
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	if err := sc.Welcome(ctx, Welcome{}); err != nil {
 		return err
