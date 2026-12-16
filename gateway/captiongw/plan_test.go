@@ -531,3 +531,19 @@ func TestReceiverRevokedAfterVoteBeforeAudio(t *testing.T) {
 		t.Fatal("started after revocation")
 	}
 }
+
+func TestNoRouteKeepsVerifiedExclusions(t *testing.T) {
+	f := setup(t)
+	f.planning(true, nil, servicePolicy())
+	supply := f.supply("mic")
+	supply.Offer.Models = []captiongw.Local{local(5)}
+	f.uplink(&supply, "text", routing.Captions, f.issue(f.route, f.a).String())
+	var result routing.Decision
+	_, aerr, berr := f.negotiate(f.need(), supply, func(p captiongw.Proposal) bool {
+		result, _ = p.Decision()
+		return true
+	})
+	if !errors.Is(aerr, routing.ErrNoRoute) || !errors.Is(berr, routing.ErrNoRoute) || result.Index != -1 || len(result.Paths) == 0 || result.Paths[0].Excluded == "" {
+		t.Fatalf("missing verified no-route proposal %v %v %+v", aerr, berr, result)
+	}
+}

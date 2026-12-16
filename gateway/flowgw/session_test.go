@@ -361,3 +361,34 @@ func TestWithdrawBeforeReadingReady(t *testing.T) {
 	f.must(b.Cancel(f.ctx, id))
 	f.next(f.b, flowgw.Ended)
 }
+
+func TestFinishOnlyEndsTheAgreedDirectRequest(t *testing.T) {
+	f := newSetup(t)
+	topic := f.topic(routing.Info{Kind: routing.Text})
+	l, _ := f.reader(topic, f.c)
+	tok := f.publisher(topic, f.c)
+	through := f.agree(f.a, f.c, f.request(topic, f.c), f.offer(topic, tok))
+	a, b := f.member(f.a), f.member(f.b)
+	if err := a.Finish(f.ctx, through.ID); !errors.Is(err, node.ErrDenied) {
+		t.Fatal(err)
+	}
+	direct := flowgw.Channel{Peer: f.a.ID(), ID: "direct", Info: topic.Info}
+	req := f.request(topic, f.b)
+	req.Receive.Channels = []flowgw.Channel{direct}
+	direct.Peer = f.b.ID()
+	offer := flowgw.Supply{Send: flowgw.Resources{Inputs: []routing.Input{routing.Original(topic.Source, topic.Info)}, Channels: []flowgw.Channel{direct}}}
+	e := f.agree(f.a, f.b, req, offer)
+	f.must(a.Finish(f.ctx, e.ID))
+	f.must(b.Finish(f.ctx, e.ID))
+	for _, id := range []*stream.Identity{f.a, f.b} {
+		if end := f.next(id, flowgw.Ended); end.ID != e.ID || end.Reason != "finished" {
+			t.Fatal(end)
+		}
+	}
+	upload := f.open(f.a, tok)
+	last := contract.Text("last")
+	f.must(upload.Send(f.ctx, last))
+	f.must(upload.End(f.ctx))
+	f.check(l, last)
+	f.end(l)
+}

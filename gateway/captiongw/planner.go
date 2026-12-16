@@ -2,24 +2,21 @@ package captiongw
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"sync"
 	"time"
 
+	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
 )
 
-// Planner 只收发协商所需的字段，不转发原始 JSON 或任何内容帧。
+// Planner 将旧凭证及已登记的字幕端口适配到通用协商服务。
 type Planner struct {
 	server     *Server
 	relay      bool
 	translator *Translator
 	check      func(node.Caller, node.Request) error
-	mu         sync.Mutex
-	rounds     map[Pair]*round
+	sessions   flowgw.Server
 }
 
 type permission struct {
@@ -33,218 +30,54 @@ type permission struct {
 // check 传入 nodegw.Server.Check，与真正发数据时使用相同的撤销和接入规则。
 func NewPlanner(s *Server, relay bool, t *Translator, check func(node.Caller, node.Request) error) *Planner {
 	s.plans = make(map[Route]*permission)
-	return &Planner{server: s, relay: relay, translator: t, check: check, rounds: make(map[Pair]*round)}
+	return &Planner{server: s, relay: relay, translator: t, check: check}
 }
 
-type member struct {
-	caller node.Caller
-	conn   *node.TalkConn
-	in     chan json.RawMessage
-}
-type round struct {
-	ctx  context.Context
-	stop context.CancelCauseFunc
-	a, b *member
-}
-
-// Serve 接入 nodegw.Server.Plan。一份协商与两条连接同生共死，撤权、掉线均须重新协商。
+// Serve 只解释凭证范围。多端匹配、提案、否决、确认、断线及结束统一由会话处理。
 func (p *Planner) Serve(ctx context.Context, sc *node.ServerConn) error {
-	caller := sc.Caller()
-	pair, err := planFor(caller.Grant, caller.ID)
+	c := sc.Caller()
+	pair, err := planFor(c.Grant, c.ID)
 	if err != nil {
 		sc.Reject(err)
 		return err
 	}
-	defer sc.Close()
-	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = sc.Welcome(wait, node.Welcome{})
-	cancel()
+	return p.sessions.ServeScoped(ctx, sc, flowgw.Scope(pair), p.resolve)
+}
+
+func (p *Planner) resolve(c node.Caller, req flowgw.Request, offer flowgw.Supply) (flowgw.Service, flowgw.Reserve, error) {
+	server := stream.EncodeID(c.Grant.Addr.Owner)
+	proposal, err := fromFlow(req, offer.Send, flowgw.Service{ID: server})
 	if err != nil {
-		return err
+		return flowgw.Service{}, nil, err
 	}
-	me := &member{caller: caller, conn: sc.Talk(), in: make(chan json.RawMessage)}
-	p.mu.Lock()
-	r := p.rounds[pair]
-	if r == nil || r.ctx.Err() != nil {
-		base, stop := context.WithCancelCause(context.Background())
-		r = &round{ctx: base, stop: stop}
-		p.rounds[pair] = r
-	}
-	slot := &r.a
-	if caller.ID == pair.To {
-		slot = &r.b
-	}
-	if *slot != nil {
-		p.mu.Unlock()
-		me.conn.Reject(node.ErrDenied)
-		return node.ErrDenied
-	}
-	*slot = me
-	paired := r.a != nil && r.b != nil
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		if p.rounds[pair] == r {
-			delete(p.rounds, pair)
+	route := proposal.Route()
+	supply := Supply{Offer: proposal.Offer, Tokens: offer.Tokens}
+	service, dst, rights := p.capabilities(c, route, supply)
+	proposal.Service = service
+	// 表决时只占用所选端口，执行前再检查撤权和额度。
+	reserve := func(ctx context.Context, path routing.Path, lost func()) error {
+		h, ok := uplink(path, server)
+		if !ok {
+			return nil
 		}
-		p.mu.Unlock()
-	}()
-	go me.read(r)
-	if paired {
-		go func() {
-			w, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-			defer cancel()
-			if err := p.agree(w, pair, r); err != nil {
-				r.stop(err)
-			}
-		}()
-	}
-	// 只限制等同伴和协商的时间，达成一致后的期限由双方凭证和连接决定。
-	if !paired {
-		timer := time.AfterFunc(30*time.Second, func() {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			if r.a == nil || r.b == nil {
-				r.stop(node.ErrOffline)
-			}
-		})
-		defer timer.Stop()
-	}
-	select {
-	case <-ctx.Done():
-		r.stop(node.ErrOffline)
-	case <-r.ctx.Done():
-	}
-	err = context.Cause(r.ctx)
-	if err == io.EOF {
-		err = nil
-	}
-	if cause := context.Cause(ctx); cause != nil {
-		err = cause
-	}
-	end, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_ = me.conn.SendDone(end, err, nil)
-	return err
-}
-
-func (m *member) read(r *round) {
-	for {
-		msg, err := m.conn.Recv(context.Background())
-		if err != nil {
-			r.stop(node.ErrOffline)
-			return
-		}
-		if msg.JSON == nil || len(msg.JSON) > maxPlanMessage {
-			r.stop(node.ErrBadRequest)
-			return
-		}
-		select {
-		case m.in <- msg.JSON:
-		case <-r.ctx.Done():
-			return
-		}
-	}
-}
-
-func (m *member) recv(ctx context.Context, v any) error {
-	select {
-	case <-ctx.Done():
-		return node.ErrOffline
-	case raw := <-m.in:
-		if !strictJSON(raw, v) {
-			return node.ErrBadRequest
+		_, current, again := p.capabilities(c, route, supply)
+		id, ok := again[h.ID]
+		if !ok || current != dst || dst == nil || id != rights[h.ID] || !p.authorize(ctx, route, dst, id, lost) {
+			return node.ErrDenied
 		}
 		return nil
 	}
+	return proposal.service(), reserve, nil
 }
 
-func (p *Planner) agree(ctx context.Context, pair Pair, r *round) error {
-	server := stream.EncodeID(r.a.caller.Grant.Addr.Owner)
-	var need Need
-	if err := r.b.recv(ctx, &need); err != nil || !need.valid(pair, server) {
-		return node.ErrBadRequest
-	}
-	if err := r.a.conn.SendJSON(ctx, need.Language); err != nil {
-		return node.ErrOffline
-	}
-	var supply Supply
-	if err := r.a.recv(ctx, &supply); err != nil {
-		return err
-	}
-	proposal := Proposal{Pair: pair, Need: need, Offer: supply.Offer}
-	if !supply.Offer.valid(pair, server, need.Language) {
-		return node.ErrBadRequest
-	}
-	s, dst, rights := p.capabilities(r.a.caller, proposal.Route(), supply)
-	proposal.Service = s
-	for _, m := range []*member{r.a, r.b} {
-		if err := sendControl(ctx, m.conn, proposal); err != nil {
-			return err
-		}
-	}
-	d, err := proposal.Decision()
-	if err != nil {
-		return node.ErrNoRoute
-	}
-	path := d.Paths[d.Index].Path
-	choice := vote(proposal, path)
-	for _, m := range []*member{r.a, r.b} {
-		var vote string
-		if err := m.recv(ctx, &vote); err != nil || vote != choice {
-			return node.ErrDenied
-		}
-	}
-	if h, hasUplink := uplink(path, server); hasUplink {
-		// 表决期间接收端、撤权名单或额度可能变动，执行前再验证一次。
-		_, current, again := p.capabilities(r.a.caller, proposal.Route(), supply)
-		id, ok := again[h.ID]
-		if !ok || current != dst || dst == nil || id != rights[h.ID] {
-			return node.ErrDenied
-		}
-		if !p.authorize(proposal.Route(), r, dst, id) {
-			return node.ErrDenied
-		}
-	}
-	for _, m := range []*member{r.b, r.a} {
-		if err := m.conn.SendJSON(ctx, choice); err != nil {
-			return node.ErrOffline
-		}
-	}
-	// 字幕发送结束与接收端读完不一定同时发生。等两端各一次完成确认，再结束控制连接。
-	go func() {
-		var aDone, bDone bool
-		for !aDone || !bDone {
-			select {
-			case <-r.ctx.Done():
-				return
-			case raw := <-r.a.in:
-				if aDone || string(raw) != `"finished"` {
-					r.stop(node.ErrBadRequest)
-					return
-				}
-				aDone = true
-			case raw := <-r.b.in:
-				if bDone || string(raw) != `"finished"` {
-					r.stop(node.ErrBadRequest)
-					return
-				}
-				bDone = true
-			}
-		}
-		r.stop(io.EOF)
-	}()
-	return nil
-}
-
-func (p *Planner) authorize(route Route, r *round, dst *receiver, id stream.TokenID) bool {
+func (p *Planner) authorize(ctx context.Context, route Route, dst *receiver, id stream.TokenID, lost func()) bool {
 	s := p.server
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if dst.ctx.Err() != nil || dst.claimed || r.ctx.Err() != nil || s.waiting[route] != dst {
+	if dst.ctx.Err() != nil || dst.claimed || ctx.Err() != nil || s.waiting[route] != dst {
 		return false
 	}
-	permit := &permission{ctx: r.ctx, id: id, dst: dst}
+	permit := &permission{ctx: ctx, id: id, dst: dst}
 	s.plans[route] = permit
 	// 已经协商好、发声者尚未开始送数据时，接收端也可能被撤权或断线。
 	// 开始后由实际的数据连接回传结束原因，避免覆盖限额、上游拒绝等具体错误。
@@ -253,10 +86,10 @@ func (p *Planner) authorize(route Route, r *round, dst *receiver, id stream.Toke
 		pending := !dst.claimed && s.plans[route] == permit
 		s.mu.Unlock()
 		if pending {
-			r.stop(node.ErrOffline)
+			lost()
 		}
 	})
-	context.AfterFunc(r.ctx, func() {
+	context.AfterFunc(ctx, func() {
 		s.mu.Lock()
 		if s.plans[route] == permit {
 			delete(s.plans, route)

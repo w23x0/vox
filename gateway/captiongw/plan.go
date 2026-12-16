@@ -2,18 +2,15 @@ package captiongw
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/w23x0/Vox/contract"
+	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
@@ -63,7 +60,8 @@ type Agreement struct {
 	sender   bool
 	ctx      context.Context
 	stop     context.CancelCauseFunc
-	conn     *node.TalkConn
+	session  *flowgw.Session
+	id       string
 	identity *stream.Identity
 	token    string // 只留获选的数据凭证
 	used     atomic.Bool
@@ -72,39 +70,11 @@ type Agreement struct {
 func (a *Agreement) Proposal() Proposal       { return a.proposal.clone() }
 func (a *Agreement) Choice() string           { return a.path.ID() }
 func (a *Agreement) Context() context.Context { return a.ctx }
-func (a *Agreement) Close() error             { a.stop(context.Canceled); return a.conn.Close() }
+func (a *Agreement) Close() error             { a.stop(context.Canceled); return a.session.Close() }
 
 // Path 返回实际选中的输入和步骤副本。Choice 对应它的计时标识。
 func (a *Agreement) Path() routing.Path {
 	return routing.Path{Input: a.path.Input, Steps: slices.Clone(a.path.Steps)}
-}
-
-const maxPlanMessage = 16 << 10
-
-// vote 包含本次发言和双方看到的完整声明。不能用可跨句复用的计时标识来授权。
-func vote(p Proposal, path routing.Path) string {
-	raw, _ := json.Marshal(struct {
-		Proposal Proposal
-		Path     routing.Path
-	}{p, path})
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-func sendControl(ctx context.Context, c *node.TalkConn, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil || len(b) > maxPlanMessage {
-		return node.ErrBadRequest
-	}
-	return c.SendJSON(ctx, json.RawMessage(b))
-}
-
-func estimate(channels []Channel, server string, transport routing.Delay) {
-	for i, ch := range channels {
-		if ch.Peer == server && ch.Delay == (routing.Delay{}) {
-			channels[i].Delay = transport
-		}
-	}
 }
 
 func uplink(path routing.Path, server string) (routing.Hop, bool) {
@@ -141,22 +111,52 @@ func selectedToken(p Proposal, path routing.Path, supply Supply, id *stream.Iden
 	return o.Token, nil
 }
 
-func receiveControl(ctx context.Context, c *node.TalkConn, v any) error {
-	m, err := c.Recv(ctx)
-	if err != nil {
-		return err
+// 只向签发本次协商凭证的服务出示对应上行的权限。
+func (pair Pair) authorize(g *stream.Grant) flowgw.Authorize {
+	return func(o node.DialOptions, d routing.Demand, ch flowgw.Channel) (flowgw.Permit, error) {
+		t, err := stream.ParseToken(o.Token)
+		if err != nil || !t.Addr().Equal(g.Addr) {
+			return flowgw.Permit{}, stream.ErrForbidden
+		}
+		p := flowgw.Permit{Topic: flowgw.Topic{Source: d.Source, Info: d.Want}, Channel: ch.ID, Audience: []string{d.Receiver}}
+		route := pair.route(d.Want.Language)
+		switch ch.Info.Kind {
+		case routing.Captions:
+			if r, err := AuthorizedRoute(o); err != nil || r != route {
+				return flowgw.Permit{}, stream.ErrForbidden
+			}
+		case routing.Voice:
+			tr, err := AuthorizedTranslation(o)
+			if err != nil || tr.Route != route {
+				return flowgw.Permit{}, stream.ErrForbidden
+			}
+			p.Process = &flowgw.Transform{Input: ch.Info, Model: tr.Profile, Payment: tr.Payment}
+		default:
+			return flowgw.Permit{}, stream.ErrForbidden
+		}
+		return p, nil
 	}
-	if m.Done && m.Err != nil {
-		return m.Err
-	}
-	if len(m.JSON) > maxPlanMessage || !strictJSON(m.JSON, v) {
-		return node.ErrBadRequest
-	}
-	return nil
 }
 
-// Negotiate 只在显式连接后运行。任一方否决或无法选路时，两端都不会开始翻译。
-// 即使没有可用路线，Accept 也能取得完整提案并通过 Decision 查看排除原因。
+func planEnd(reason string) error {
+	switch reason {
+	case "no_route":
+		return routing.ErrNoRoute
+	case "cancelled", "denied", "unavailable":
+		return node.ErrDenied
+	case "timeout":
+		return context.DeadlineExceeded
+	case "busy":
+		return node.ErrLimit
+	case "too_large":
+		return node.ErrBadRequest
+	default:
+		return node.ErrOffline
+	}
+}
+
+// Negotiate 使用通用会话协议协商一次字幕订阅。任一方否决或无法选路时，
+// 两端都不会开始翻译。能组成提案时，Accept 也可通过 Decision 查看排除原因。
 func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Participant) (*Agreement, error) {
 	if o.Identity == nil {
 		conn.Close()
@@ -182,127 +182,123 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 		conn.Close()
 		return nil, node.ErrBadRequest
 	}
-	wait, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-	opened := time.Now()
-	call, err := node.Open(wait, conn, o, node.Request{Op: node.OpPlan})
-	transport := routing.Delay{}
-	if who.EstimateTransport {
-		transport = routing.Delay{Duration: time.Since(opened) / 2, Basis: routing.Estimated}
-	}
+	s, err := flowgw.JoinScoped(ctx, conn, o, flowgw.Scope(pair), pair.authorize(g))
 	if err != nil {
 		return nil, err
 	}
-	tc := call.Talk()
 	ok := false
 	defer func() {
 		if !ok {
-			tc.Close()
+			s.Close()
 		}
 	}()
+	if who.EstimateTransport {
+		s.EstimateTransport()
+	}
+	wait, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
 	server := stream.EncodeID(g.Addr.Owner)
-	var need Need
+	var id, lang string
 	var supply Supply
 	if sender {
-		if err = receiveControl(wait, tc, &need.Language); err != nil {
+		e, err := s.Recv(wait)
+		if err != nil {
 			return nil, err
 		}
-		if !validLanguage(need.Language) {
+		lang = e.Demand.Want.Language
+		if e.Kind != flowgw.Requested || !validLanguage(lang) || e.Demand.Want != target(lang) {
 			return nil, node.ErrBadRequest
 		}
-		local, err := who.Offer(need.Language)
+		id = e.ID
+		local, err := who.Offer(lang)
 		if err != nil {
 			return nil, err
 		}
 		supply.Offer = local.Offer.clone()
-		if !supply.Offer.valid(pair, server, need.Language) {
+		if !supply.Offer.valid(pair, server, lang) {
 			return nil, node.ErrBadRequest
 		}
-		estimate(supply.Offer.Channels, server, transport)
-		// 只将本次声明的上行凭证交给签发它的服务。直连和已撤下通道的凭证不出本机。
 		supply.Tokens = make(map[string]string)
 		for _, ch := range supply.Offer.Channels {
-			if ch.Peer != server || ch.Kind == routing.Voice && supply.Offer.Input.Info.Kind != routing.Voice {
-				continue
+			if ch.Peer == server && (ch.Kind != routing.Voice || supply.Offer.Input.Info.Kind == routing.Voice) {
+				supply.Tokens[ch.ID] = local.Tokens[ch.ID]
 			}
-			raw := local.Tokens[ch.ID]
-			if raw == "" {
-				continue
-			}
-			proof, e := stream.ParseToken(raw)
-			if e != nil || !proof.Addr().Equal(g.Addr) {
-				return nil, stream.ErrForbidden
-			}
-			supply.Tokens[ch.ID] = raw
 		}
-		if err = sendControl(wait, tc, supply); err != nil {
+		if err = s.Offer(wait, id, flowgw.Supply{Send: supply.Offer.send(lang), Tokens: supply.Tokens}); err != nil {
 			return nil, err
 		}
 	} else {
-		need = who.Need.clone()
-		need.Language = strings.ToLower(need.Language)
-		estimate(need.Channels, server, transport)
+		need := who.Need.clone()
+		lang = strings.ToLower(need.Language)
+		need.Language = lang
 		if !need.valid(pair, server) {
 			return nil, node.ErrBadRequest
 		}
-		if err = sendControl(wait, tc, need); err != nil {
-			return nil, err
-		}
-	}
-	var proposal Proposal
-	if err = receiveControl(wait, tc, &proposal); err != nil {
-		return nil, err
-	}
-	if !proposal.valid() || proposal.Pair != pair || proposal.Service.ID != server || proposal.Need.Language != need.Language ||
-		!sender && !reflect.DeepEqual(proposal.Need, need) || sender && !reflect.DeepEqual(proposal.Offer, supply.Offer) {
-		return nil, stream.ErrForbidden
-	}
-	decision, err := proposal.Decision()
-	permitted := who.Accept == nil || who.Accept(proposal.clone())
-	if err != nil {
-		// 等服务端把同一份提案交给另一端再关连接，否则先算完的一方
-		// 会让另一方误报「对端离线」，拿不到排除原因。
-		_, _ = tc.Recv(wait)
-		return nil, err
-	}
-	if !permitted {
-		_ = tc.SendJSON(wait, "decline")
-		return nil, node.ErrDenied
-	}
-	path := decision.Paths[decision.Index].Path
-	var token string
-	if sender {
-		token, err = selectedToken(proposal, path, supply, o.Identity)
+		id, err = s.Request(wait, need.request(pair))
 		if err != nil {
 			return nil, err
 		}
 	}
-	choice := vote(proposal, path)
-	if err = tc.SendJSON(wait, choice); err != nil {
+	e, err := s.Recv(wait)
+	if err != nil {
 		return nil, err
 	}
-	var confirmed string
-	if err = receiveControl(wait, tc, &confirmed); err != nil {
+	if e.ID != id || e.Kind != flowgw.Proposed && e.Kind != flowgw.Ended {
+		return nil, node.ErrBadRequest
+	}
+	if e.Proposal == nil {
+		return nil, planEnd(e.Reason)
+	}
+	proposal, err := fromFlow(e.Proposal.Request, e.Proposal.Send, e.Proposal.Service)
+	if err != nil || proposal.Pair != pair || proposal.Need.Language != lang {
+		return nil, stream.ErrForbidden
+	}
+	permitted := who.Accept == nil || who.Accept(proposal.clone())
+	if e.Kind == flowgw.Ended {
+		return nil, planEnd(e.Reason)
+	}
+	if !permitted {
+		_ = s.Cancel(wait, id)
+		return nil, node.ErrDenied
+	}
+	var token string
+	if sender {
+		token, err = selectedToken(proposal, e.Path, supply, o.Identity)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = s.Accept(wait, id); err != nil {
 		return nil, err
 	}
-	if confirmed != choice {
+	ready, err := s.Recv(wait)
+	if err != nil {
+		return nil, err
+	}
+	if ready.ID != id {
+		return nil, node.ErrBadRequest
+	}
+	if ready.Kind == flowgw.Ended {
+		return nil, planEnd(ready.Reason)
+	}
+	if ready.Kind != flowgw.Ready {
 		return nil, node.ErrDenied
 	}
 	live, stop := context.WithCancelCause(ctx)
-	result := &Agreement{proposal: proposal, path: path, sender: sender, ctx: live, stop: stop, conn: tc, identity: o.Identity, token: token}
+	result := &Agreement{proposal: proposal, path: ready.Path, sender: sender, ctx: live, stop: stop, session: s, id: id, identity: o.Identity, token: token}
 	ok = true
 	go func() {
-		defer tc.Close()
-		m, err := tc.Recv(live)
+		defer s.Close()
+		end, err := s.Recv(live)
 		switch {
 		case err != nil:
-			stop(node.ErrClosed)
-		case m.Done && m.Err == nil:
-			stop(io.EOF)
-		case m.Done && m.Err != nil:
-			stop(m.Err)
-		default:
+			stop(err)
+		case end.ID != id || end.Kind != flowgw.Ended:
 			stop(node.ErrBadRequest)
+		case end.Reason == "finished":
+			stop(io.EOF)
+		default:
+			stop(planEnd(end.Reason))
 		}
 	}()
 	return result, nil
@@ -313,7 +309,7 @@ var ErrExecuted = errors.New("这次协作已执行，不能重复翻译")
 // Finish 在两端都处理完最后一帧后再释放控制连接，避免先退出的一端打断对端收尾。
 // Run 成功时自动调用。手动控制数据连接时由两端分别调用，强制停止用 Close。
 func (a *Agreement) Finish() error {
-	if err := a.conn.SendJSON(a.ctx, "finished"); err != nil {
+	if err := a.session.Finish(a.ctx, a.id); err != nil {
 		return err
 	}
 	<-a.ctx.Done()

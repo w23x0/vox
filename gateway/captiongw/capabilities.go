@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/routing"
 	"github.com/w23x0/Vox/stream"
@@ -187,61 +188,116 @@ func (p Proposal) valid() bool {
 	return true
 }
 
-// Decision 将这次参与的端点转换为底座能力。协议只允许传输目标字幕和向获准
-// 的模型发送原声，各条可执行路径由底座组合。不会把对端发来的任意拓扑拿来执行。
+// 旧接口只公开原声与目标字幕。这里将已声明的端点和权限映射为通用资源，
+// 端点匹配、通道隔离、已有结果复用和比较耗时均由 flowgw 统一处理。
+func resources(at, lang string, models []Local, channels []Channel) flowgw.Resources {
+	var r flowgw.Resources
+	for _, m := range models {
+		r.Models = append(r.Models, routing.Model{At: at, Name: m.ID, Payment: routing.Own, Input: routing.Info{Kind: routing.Voice}, Output: target(lang),
+			Available: m.Available, Authorized: m.Authorized, Elapsed: m.Elapsed})
+	}
+	for _, ch := range channels {
+		info := target(lang)
+		if ch.Kind == routing.Voice {
+			info = routing.Info{Kind: routing.Voice}
+		}
+		r.Channels = append(r.Channels, flowgw.Channel{ID: ch.ID, Peer: ch.Peer, Info: info, Delay: ch.Delay})
+	}
+	return r
+}
+
+func (n Need) request(pair Pair) flowgw.Request {
+	r := resources(pair.To, n.Language, n.Models, n.Channels)
+	r.Inputs = n.Inputs
+	return flowgw.Request{Demand: routing.Demand{Source: routing.Source{Session: pair.Session, Origin: pair.From}, Receiver: pair.To, Want: target(n.Language)}, Receive: r, Observed: n.Observed}
+}
+
+func (o Offer) send(lang string) flowgw.Resources {
+	r := resources(o.Input.At, lang, o.Models, o.Channels)
+	r.Inputs = []routing.Input{o.Input}
+	return r
+}
+
+func (p Proposal) service() flowgw.Service {
+	s := flowgw.Service{ID: p.Service.ID, Outputs: make(map[string]routing.Info), Models: make(map[string]routing.Model)}
+	for id, a := range p.Service.Access {
+		s.Outputs[id] = target(p.Need.Language)
+		if a.Profile != "" {
+			s.Models[id] = routing.Model{At: s.ID, Via: id, Name: a.Profile, Payment: a.Payment, Input: routing.Info{Kind: routing.Voice}, Output: s.Outputs[id],
+				Available: true, Authorized: true, AtLimit: a.AtLimit, Elapsed: a.Elapsed}
+		}
+	}
+	for _, ch := range p.Need.Channels {
+		if ch.Peer == s.ID && p.Service.Receiving {
+			s.Subscriptions = append(s.Subscriptions, ch.ID)
+		}
+	}
+	return s
+}
+
+// Decision 适配原有 Go 接口，返回会话中各方核对的同一份路径。
 func (p Proposal) Decision() (routing.Decision, error) {
 	if !p.valid() {
 		return routing.Decision{Index: -1}, node.ErrBadRequest
 	}
-	d := p.Demand()
-	voice := routing.Info{Kind: routing.Voice}
-	n := routing.Network{Inputs: append(slices.Clone(p.Need.Inputs), p.Offer.Input)}
-	if slices.ContainsFunc(n.Inputs, func(in routing.Input) bool {
-		return in.Source == d.Source && in.Info == d.Want
-	}) {
-		// 有同源同语种译文时只比较交付方式，哪怕所有交付通道都没获准，也不重译。
-		n.Inputs = slices.DeleteFunc(n.Inputs, func(in routing.Input) bool { return in.Info != d.Want })
-	}
-	addLocal := func(at string, models []Local) {
-		for _, l := range models {
-			n.Models = append(n.Models, routing.Model{At: at, Name: l.ID, Payment: routing.Own, Input: voice, Output: d.Want,
-				Available: l.Available, Authorized: l.Authorized, Elapsed: l.Elapsed})
-		}
-	}
-	addLocal(p.Pair.From, p.Offer.Models)
-	addLocal(p.Pair.To, p.Need.Models)
+	req := p.Need.request(p.Pair)
+	req.Demand = p.Demand()
+	offer := p.Offer.send(p.Need.Language)
+	return (flowgw.Proposal{Request: req, Send: offer, Service: p.service()}).Decision()
+}
 
-	incoming := make(map[string]Channel)
-	for _, recv := range p.Need.Channels {
-		if recv.Peer == p.Service.ID {
-			h := routing.Hop{ID: recv.ID, From: recv.Peer, To: p.Pair.To, Supports: recv.Kind, Delay: recv.Delay}
-			if p.Service.Receiving {
-				h.Allowed = recv.Kind
-			}
-			n.Channels = append(n.Channels, h)
-		} else {
-			incoming[recv.ID] = recv
+// 检查对端声明的转换和通道都能由本接口完整表达，不能忽略未知步骤。
+func endpoints(r flowgw.Resources, lang string) ([]Local, []Channel, error) {
+	var models []Local
+	var channels []Channel
+	voice := routing.Info{Kind: routing.Voice}
+	for _, m := range r.Models {
+		if m.Input != voice || m.Output != target(lang) || m.Payment != routing.Own || m.Via != "" || m.AtLimit {
+			return nil, nil, node.ErrBadRequest
 		}
+		models = append(models, Local{ID: m.Name, Available: m.Available, Authorized: m.Authorized, Elapsed: m.Elapsed})
 	}
-	for _, send := range p.Offer.Channels {
-		h := routing.Hop{ID: send.ID, From: p.Pair.From, To: send.Peer, Supports: send.Kind, Delay: send.Delay}
-		if send.Peer == p.Pair.To {
-			recv, ok := incoming[send.ID]
-			if !ok || recv.Kind != send.Kind {
-				continue
-			}
-			h.Allowed = recv.Kind
-			if !h.Delay.Known() {
-				h.Delay = recv.Delay
-			}
-		} else if a, ok := p.Service.Access[send.ID]; ok {
-			h.Allowed = send.Kind
-			if send.Kind == routing.Voice {
-				n.Models = append(n.Models, routing.Model{At: send.Peer, Via: send.ID, Name: a.Profile, Payment: a.Payment,
-					Input: voice, Output: d.Want, Available: true, Authorized: true, AtLimit: a.AtLimit, Elapsed: a.Elapsed})
-			}
+	for _, ch := range r.Channels {
+		if ch.Info != voice && ch.Info != target(lang) {
+			return nil, nil, node.ErrBadRequest
 		}
-		n.Channels = append(n.Channels, h)
+		channels = append(channels, Channel{ID: ch.ID, Peer: ch.Peer, Kind: ch.Info.Kind, Delay: ch.Delay})
 	}
-	return n.Plan(d, p.Need.Observed)
+	return models, channels, nil
+}
+
+func fromFlow(req flowgw.Request, send flowgw.Resources, service flowgw.Service) (Proposal, error) {
+	d := req.Demand
+	if len(send.Inputs) != 1 || d.Want.Kind != routing.Captions || d.Source != send.Inputs[0].Source {
+		return Proposal{}, node.ErrBadRequest
+	}
+	p := Proposal{
+		Pair:    Pair{Session: d.Source.Session, From: d.Source.Origin, To: d.Receiver},
+		Need:    Need{Language: d.Want.Language, Inputs: req.Receive.Inputs, Observed: req.Observed},
+		Offer:   Offer{Input: send.Inputs[0]},
+		Service: Service{ID: service.ID, Receiving: len(service.Subscriptions) > 0, Access: make(map[string]Access)},
+	}
+	var err error
+	p.Need.Models, p.Need.Channels, err = endpoints(req.Receive, p.Need.Language)
+	if err != nil {
+		return Proposal{}, err
+	}
+	p.Offer.Models, p.Offer.Channels, err = endpoints(send, p.Need.Language)
+	if err != nil {
+		return Proposal{}, err
+	}
+	for id, out := range service.Outputs {
+		if out != d.Want {
+			return Proposal{}, node.ErrBadRequest
+		}
+		m, ok := service.Models[id]
+		if ok && (!m.Authorized || !m.Available || m.Input != (routing.Info{Kind: routing.Voice})) {
+			return Proposal{}, node.ErrBadRequest
+		}
+		p.Service.Access[id] = Access{Profile: m.Name, Payment: m.Payment, Elapsed: m.Elapsed, AtLimit: m.AtLimit}
+	}
+	if !p.valid() {
+		return Proposal{}, node.ErrBadRequest
+	}
+	return p, nil
 }

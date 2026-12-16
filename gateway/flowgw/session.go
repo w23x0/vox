@@ -106,6 +106,8 @@ type Session struct {
 	identity   *stream.Identity
 	server     string
 	membership Membership
+	scope      Scope
+	authorize  Authorize
 	conn       *node.TalkConn
 	unlink     func() bool
 	mu         sync.Mutex
@@ -126,11 +128,19 @@ func Join(ctx context.Context, c stream.Conn, o node.DialOptions) (*Session, err
 		c.Close()
 		return nil, err
 	}
-	call, err := node.Open(ctx, c, o, node.Request{Op: node.OpSession})
+	return join(ctx, c, o, g, m, Scope{}, nil)
+}
+
+func join(ctx context.Context, c stream.Conn, o node.DialOptions, g *stream.Grant, m Membership, scope Scope, authorize Authorize) (*Session, error) {
+	op := node.OpSession
+	if authorize != nil {
+		op = node.OpPlan
+	}
+	call, err := node.Open(ctx, c, o, node.Request{Op: op})
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{identity: o.Identity, server: stream.EncodeID(g.Addr.Owner), membership: m, conn: call.Talk(), requests: make(map[string]*localRequest), roundTrip: call.HandshakeRTT()}
+	s := &Session{identity: o.Identity, server: stream.EncodeID(g.Addr.Owner), membership: m, scope: scope, authorize: authorize, conn: call.Talk(), requests: make(map[string]*localRequest), roundTrip: call.HandshakeRTT()}
 	s.unlink = context.AfterFunc(ctx, func() { s.conn.Close() })
 	return s, nil
 }
@@ -161,7 +171,7 @@ func (s *Session) Request(ctx context.Context, r Request) (string, error) {
 		return "", err
 	}
 	d := r.Demand
-	if !r.valid(s.server) || d.Source.Session != s.membership.Session || d.Receiver != s.identity.ID() || !slices.Contains(s.membership.Peers, d.Source.Origin) {
+	if !r.validRequest(s.server, s.scope) || d.Source.Session != s.membership.Session || d.Receiver != s.identity.ID() || !slices.Contains(s.membership.Peers, d.Source.Origin) {
 		return "", stream.ErrForbidden
 	}
 	id := rand.Text()
@@ -184,12 +194,15 @@ func (s *Session) Request(ctx context.Context, r Request) (string, error) {
 func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 	s.mu.Lock()
 	r := s.requests[id]
-	if r == nil || r.cancelled || r.need != nil || r.offer != nil || !offer.Send.valid(r.d, s.server, true) {
+	if r == nil || r.cancelled || r.need != nil || r.offer != nil {
 		s.mu.Unlock()
 		return node.ErrBadRequest
 	}
-	d := r.d
+	d, ok := bindSource(r.d, offer.Send)
 	s.mu.Unlock()
+	if !ok || !offer.Send.valid(d, s.server, true) {
+		return node.ErrBadRequest
+	}
 	pub := s.resources(offer.Send)
 	clean := Supply{Send: pub, Tokens: make(map[string]string)}
 	permits := make(map[string]Permit)
@@ -199,11 +212,17 @@ func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 			continue
 		}
 		o := node.DialOptions{Identity: s.identity, Token: raw}
-		g, err := verify(o, stream.RightFlow)
-		if err != nil || stream.EncodeID(g.Addr.Owner) != s.server {
-			return stream.ErrForbidden
+		var p Permit
+		var err error
+		if s.authorize != nil {
+			p, err = s.authorize(o, d, ch)
+		} else {
+			g, verifyErr := verify(o, stream.RightFlow)
+			if verifyErr != nil || stream.EncodeID(g.Addr.Owner) != s.server {
+				return stream.ErrForbidden
+			}
+			p, err = permit(g)
 		}
-		p, err := permit(g)
 		if err != nil || !p.matches(d, ch) {
 			return stream.ErrForbidden
 		}
@@ -223,6 +242,7 @@ func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 		s.mu.Unlock()
 		return node.ErrDenied
 	}
+	r.d = d
 	r.offer = &pub
 	r.permits = permits
 	s.mu.Unlock()
@@ -251,6 +271,25 @@ func (s *Session) Accept(ctx context.Context, id string) error {
 	return send(ctx, s.conn, message{Op: "accept", ID: id, Vote: vote})
 }
 
+// Finish 用于双方自行收发数据的订阅。双方都完成后通过 Ended 释放本次需求。
+// 经过本服务的 flow 数据连接由实际交付结束，控制消息不能提前截断。
+func (s *Session) Finish(ctx context.Context, id string) error {
+	s.mu.Lock()
+	r := s.requests[id]
+	ok := r != nil && r.ready && !r.cancelled
+	if ok && s.authorize == nil {
+		ok = !slices.ContainsFunc(r.path.Steps, func(step routing.Step) bool {
+			h, ok := step.(routing.Hop)
+			return ok && h.To == s.server
+		})
+	}
+	s.mu.Unlock()
+	if !ok {
+		return node.ErrDenied
+	}
+	return send(ctx, s.conn, message{Op: "finish", ID: id})
+}
+
 // Cancel 可拒绝提案或撤回已经确认的需求，不关闭会话里的其他订阅。
 func (s *Session) Cancel(ctx context.Context, id string) error {
 	if !name.MatchString(id) {
@@ -269,11 +308,14 @@ func (s *Session) Cancel(ctx context.Context, id string) error {
 }
 
 func (r *localRequest) check(p Proposal) bool {
-	if p.Request.Demand != r.d {
+	d, ok := bindSource(r.d, p.Send)
+	if !ok || p.Request.Demand != d {
 		return false
 	}
 	if r.need != nil {
-		return reflect.DeepEqual(p.Request, *r.need)
+		need := *r.need
+		need.Demand = d
+		return reflect.DeepEqual(p.Request, need)
 	}
 	if r.offer == nil || !reflect.DeepEqual(p.Send, *r.offer) {
 		return false
@@ -315,7 +357,7 @@ func (s *Session) receive(m message) (Event, error) {
 	e := Event{Kind: m.Op, ID: m.ID}
 	if m.Op == Requested {
 		d := m.Demand
-		if r != nil || d == nil || d.Source.Origin != s.identity.ID() || d.Source.Session != s.membership.Session || !validSource(d.Source) || kind(d.Want) == 0 || !slices.Contains(s.membership.Peers, d.Receiver) {
+		if r != nil || d == nil || d.Source.Origin != s.identity.ID() || d.Source.Session != s.membership.Session || !s.scope.validDemand(*d) || kind(d.Want) == 0 || !slices.Contains(s.membership.Peers, d.Receiver) {
 			return Event{}, stream.ErrForbidden
 		}
 		s.requests[m.ID] = &localRequest{d: *d}
@@ -340,6 +382,8 @@ func (s *Session) receive(m message) (Event, error) {
 		if err != nil {
 			return Event{}, errors.Join(stream.ErrForbidden, err)
 		}
+		r.d = p.Request.Demand
+		e.Demand = r.d
 		r.path = decision.Paths[decision.Index].Path
 		r.hash = digest(m.ID, *p, r.path)
 		e.Proposal = p
@@ -350,6 +394,17 @@ func (s *Session) receive(m message) (Event, error) {
 		r.ready = true
 		e.Shared = m.Shared
 	case Ended:
+		// 无路可走时也允许两端查阅已核对的声明和逐条排除原因。
+		if p := m.Proposal; p != nil && !r.cancelled {
+			if m.Reason != "no_route" || r.hash != "" || p.Service.ID != s.server || !r.check(*p) {
+				return Event{}, stream.ErrForbidden
+			}
+			if _, err := p.Decision(); !errors.Is(err, routing.ErrNoRoute) {
+				return Event{}, stream.ErrForbidden
+			}
+			e.Proposal = p
+			e.Demand = p.Request.Demand
+		}
 		e.Reason = m.Reason
 		delete(s.requests, m.ID)
 		return e, nil

@@ -60,7 +60,7 @@ func (a Resources) valid(d routing.Demand, server string, sending bool) bool {
 	}
 	seen := make(map[string]bool)
 	for _, in := range a.Inputs {
-		if in.At != me || in.Source != d.Source || !name.MatchString(in.ID) || seen[in.ID] || kind(in.Info) == 0 || !in.Elapsed.Valid() {
+		if in.At != me || d.Source.Track != "" && in.Source != d.Source || !name.MatchString(in.ID) || seen[in.ID] || kind(in.Info) == 0 || !in.Elapsed.Valid() {
 			return false
 		}
 		seen[in.ID] = true
@@ -155,10 +155,16 @@ func (p Proposal) Decision() (routing.Decision, error) {
 	// 每条服务上行的权限独立。其他模型和通道不能成为它的后续步骤。
 	for _, up := range p.Send.Channels {
 		out, ok := s.Outputs[up.ID]
-		if !ok || up.Peer != s.ID {
+		if up.Peer != s.ID {
 			continue
 		}
-		via := routing.Network{Models: slices.Clone(n.Models), Channels: []routing.Hop{hop(up, d.Source.Origin, s.ID)}}
+		incoming := hop(up, d.Source.Origin, s.ID)
+		if !ok {
+			// 不推断任何服务端处理。纯转发也需明示授权，保留拒绝原因供诊断。
+			out = up.Info
+			incoming.Allowed = 0
+		}
+		via := routing.Network{Models: slices.Clone(n.Models), Channels: []routing.Hop{incoming}}
 		for _, in := range n.Inputs {
 			if in.At == d.Source.Origin {
 				via.Inputs = append(via.Inputs, in)
@@ -168,8 +174,12 @@ func (p Proposal) Decision() (routing.Decision, error) {
 			via.Models = append(via.Models, m)
 		}
 		for _, down := range b.Channels {
-			if down.Peer == s.ID && down.Info == out && slices.Contains(s.Subscriptions, down.ID) {
-				via.Channels = append(via.Channels, hop(down, s.ID, d.Receiver))
+			if down.Peer == s.ID && down.Info == out {
+				h := hop(down, s.ID, d.Receiver)
+				if !slices.Contains(s.Subscriptions, down.ID) {
+					h.Allowed = 0
+				}
+				via.Channels = append(via.Channels, h)
 			}
 		}
 		if len(via.Channels) == 1 {

@@ -2,6 +2,7 @@ package flowgw
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +32,10 @@ type Server struct {
 	groups  map[stream.TokenID]*group
 }
 
-type seat struct{ session, id string }
+type seat struct {
+	session, id string
+	scope       Scope
+}
 
 type member struct {
 	key      seat
@@ -41,6 +45,8 @@ type member struct {
 	stop     context.CancelCauseFunc
 	out      chan message
 	requests map[string]*match
+	resolve  Resolve
+	pending  *message
 }
 
 // 每位成员只保留涉及自己的需求。响应一份需求不影响同一会话内的其他收发。
@@ -50,6 +56,10 @@ type match struct {
 	request              Request
 	hash                 string
 	acceptedA, acceptedB bool
+	finishedA, finishedB bool
+	reserve              Reserve
+	release              context.CancelFunc
+	path                 routing.Path
 	timer                *time.Timer
 	up                   *stream.Grant
 	down                 *reader
@@ -73,9 +83,14 @@ func (s *Server) ServeSession(ctx context.Context, sc *node.ServerConn) error {
 		sc.Reject(err)
 		return err
 	}
+	return s.serve(ctx, sc, who, Scope{}, nil)
+}
+
+func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership, scope Scope, resolve Resolve) error {
+	c := sc.Caller()
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	m := &member{key: seat{who.Session, c.ID}, who: who, caller: c, ctx: ctx, stop: stop, out: make(chan message, 64), requests: make(map[string]*match)}
+	m := &member{key: seat{who.Session, c.ID, scope}, resolve: resolve, who: who, caller: c, ctx: ctx, stop: stop, out: make(chan message, 64), requests: make(map[string]*match)}
 	s.mu.Lock()
 	if s.members == nil {
 		s.members = make(map[seat]*member)
@@ -86,32 +101,59 @@ func (s *Server) ServeSession(ctx context.Context, sc *node.ServerConn) error {
 		return node.ErrDenied
 	}
 	s.members[m.key] = m
+	if resolve != nil && c.ID == scope.From {
+		// 凭证只绑定一对端点时，允许订阅方先上线。
+		if dst := s.members[seat{who.Session, scope.To, scope}]; dst != nil && dst.pending != nil {
+			request := *dst.pending
+			dst.pending = nil
+			if err := s.handle(dst, request); err != nil {
+				dst.stop(err)
+			}
+		}
+	}
 	s.mu.Unlock()
 	defer sc.Close()
 	defer func() {
 		s.mu.Lock()
-		delete(s.members, m.key)
+		if s.members[m.key] == m {
+			delete(s.members, m.key)
+		}
 		for _, r := range m.requests {
 			s.end(r, "offline")
 		}
 		s.mu.Unlock()
 	}()
 	handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = sc.Welcome(handshake, node.Welcome{})
+	err := sc.Welcome(handshake, node.Welcome{})
 	cancel()
 	if err != nil {
 		return err
 	}
 	conn := sc.Talk()
+	if resolve != nil {
+		// 单次定向协商的两端都可能先到。限制空等时间，避免长期占用席位。
+		expiry := time.AfterFunc(30*time.Second, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.members[m.key] == m && len(m.requests) == 0 {
+				stop(context.DeadlineExceeded)
+			}
+		})
+		defer expiry.Stop()
+	}
 	go func() {
 		for {
 			msg, err := read(context.Background(), conn)
 			if err != nil {
-				stop(node.ErrClosed)
+				if errors.Is(err, node.ErrBadRequest) {
+					stop(node.ErrBadRequest)
+				} else {
+					stop(node.ErrClosed)
+				}
 				return
 			}
 			s.mu.Lock()
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && s.members[m.key] == m {
 				err = s.handle(m, msg)
 			}
 			s.mu.Unlock()
@@ -140,6 +182,9 @@ func (s *Server) ServeSession(ctx context.Context, sc *node.ServerConn) error {
 				stop(err)
 				return err
 			}
+			if resolve != nil && msg.Op == Ended {
+				return nil
+			}
 		}
 	}
 }
@@ -149,14 +194,21 @@ func (s *Server) handle(m *member, msg message) error {
 	server := stream.EncodeID(m.caller.Grant.Addr.Owner)
 	r := m.requests[msg.ID]
 	if msg.Op == "request" {
-		if msg.Need == nil || r != nil || !msg.Need.valid(server) {
+		if msg.Need == nil || r != nil || !msg.Need.validRequest(server, m.key.scope) {
 			return node.ErrBadRequest
 		}
 		d := msg.Need.Demand
 		if d.Receiver != m.key.id || d.Source.Session != m.key.session || !slices.Contains(m.who.Peers, d.Source.Origin) {
 			return stream.ErrForbidden
 		}
-		a := s.members[seat{m.key.session, d.Source.Origin}]
+		if m.resolve != nil && (len(m.requests) != 0 || m.pending != nil) {
+			return node.ErrDenied
+		}
+		a := s.members[seat{m.key.session, d.Source.Origin, m.key.scope}]
+		if a == nil && m.resolve != nil {
+			m.pending = &msg
+			return nil
+		}
 		if a == nil || a.ctx.Err() != nil || !slices.Contains(a.who.Peers, m.key.id) {
 			m.emit(message{Op: Ended, ID: msg.ID, Reason: "offline"})
 			return nil
@@ -186,12 +238,25 @@ func (s *Server) handle(m *member, msg message) error {
 	}
 	// 正好撞上另一端离开时，迟到的确认或取消不应中断其他需求。
 	if r == nil {
+		if msg.Op == "cancel" && m.pending != nil && m.pending.ID == msg.ID {
+			m.pending = nil
+			m.emit(message{Op: Ended, ID: msg.ID, Reason: "cancelled"})
+		}
 		return nil
 	}
 	switch msg.Op {
 	case "offer":
-		if m != r.a || r.hash != "" || msg.Supply == nil || !msg.Supply.Send.valid(r.request.Demand, server, true) {
+		if m != r.a || r.hash != "" || msg.Supply == nil {
 			return node.ErrBadRequest
+		}
+		d, ok := bindSource(r.request.Demand, msg.Supply.Send)
+		if !ok || !msg.Supply.Send.valid(d, server, true) {
+			return node.ErrBadRequest
+		}
+		r.request.Demand = d
+		if !r.request.valid(server) {
+			s.end(r, "no_route")
+			return nil
 		}
 		s.propose(r, *msg.Supply, server)
 	case "accept":
@@ -206,13 +271,25 @@ func (s *Server) handle(m *member, msg message) error {
 		}
 		if r.acceptedA && r.acceptedB {
 			r.timer.Stop()
-			shared, ok := s.activate(r)
+			shared, ok := s.start(r)
 			if !ok {
 				s.end(r, "unavailable")
 				return nil
 			}
 			r.b.emit(message{Op: Ready, ID: r.id, Vote: r.hash})
 			r.a.emit(message{Op: Ready, ID: r.id, Vote: r.hash, Shared: shared})
+		}
+	case "finish":
+		if !r.acceptedA || !r.acceptedB || r.group != nil {
+			return node.ErrDenied
+		}
+		if m == r.a {
+			r.finishedA = true
+		} else {
+			r.finishedB = true
+		}
+		if r.finishedA && r.finishedB {
+			s.end(r, "finished")
 		}
 	case "cancel":
 		s.end(r, "cancelled")
@@ -223,14 +300,25 @@ func (s *Server) handle(m *member, msg message) error {
 }
 
 func (s *Server) end(r *match, reason string) {
+	s.complete(r, message{Op: Ended, ID: r.id, Reason: reason})
+}
+
+func (s *Server) complete(r *match, msg message) {
 	if r.a.requests[r.id] != r {
 		return
 	}
 	r.timer.Stop()
 	delete(r.a.requests, r.id)
 	delete(r.b.requests, r.id)
+	if r.release != nil {
+		r.release()
+	}
 	s.detach(r)
-	msg := message{Op: Ended, ID: r.id, Reason: reason}
+	if r.a.resolve != nil {
+		// 同一对端点可以在收到结束通知后立即重新连接。
+		delete(s.members, r.a.key)
+		delete(s.members, r.b.key)
+	}
 	r.a.emit(msg)
 	r.b.emit(msg)
 }
@@ -260,7 +348,7 @@ func (s *Server) inspect(c node.Caller, token string, d routing.Demand, ch Chann
 	return g, p
 }
 
-func (s *Server) propose(r *match, supply Supply, server string) {
+func (s *Server) resources(r *match, supply Supply, server string) (Service, map[string]*stream.Grant) {
 	d := r.request.Demand
 	svc := Service{ID: server, Outputs: make(map[string]routing.Info), Models: make(map[string]routing.Model)}
 	rights := make(map[string]*stream.Grant)
@@ -300,30 +388,76 @@ func (s *Server) propose(r *match, supply Supply, server string) {
 			svc.Subscriptions = append(svc.Subscriptions, ch.ID)
 		}
 	}
+	return svc, rights
+}
+
+func (s *Server) start(r *match) (bool, bool) {
+	if r.a.ctx.Err() != nil || r.b.ctx.Err() != nil {
+		return false, false
+	}
+	if r.reserve == nil {
+		return s.activate(r)
+	}
+	ctx, release := context.WithCancel(r.a.ctx)
+	r.release = release
+	lost := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.end(r, "offline")
+	}
+	err := r.reserve(ctx, r.path, lost)
+	r.reserve = nil
+	return false, err == nil
+}
+
+func (s *Server) propose(r *match, supply Supply, server string) {
+	var svc Service
+	var rights map[string]*stream.Grant
+	if r.a.resolve != nil {
+		var err error
+		svc, r.reserve, err = r.a.resolve(r.a.caller, r.request, supply)
+		if err != nil || r.reserve == nil || svc.ID != server {
+			s.end(r, "denied")
+			return
+		}
+	} else {
+		svc, rights = s.resources(r, supply, server)
+	}
 	p := Proposal{Request: r.request, Send: supply.Send, Service: svc}
 	decision, err := p.Decision()
+	if errors.Is(err, routing.ErrNoRoute) {
+		msg := message{Op: Ended, ID: r.id, Reason: "no_route", Proposal: &p}
+		if _, err := encodeControl(msg); err == nil {
+			s.complete(r, msg)
+			return
+		}
+	}
 	if err != nil {
 		s.end(r, "no_route")
 		return
 	}
 	path := decision.Paths[decision.Index].Path
-	for i, step := range path.Steps {
-		h, ok := step.(routing.Hop)
-		if !ok {
-			continue
+	r.path = path
+	if r.reserve == nil {
+		d := r.request.Demand
+		for i, step := range path.Steps {
+			h, ok := step.(routing.Hop)
+			if !ok {
+				continue
+			}
+			if h.To == server {
+				r.up = rights[h.ID]
+			}
+			if h.From == server {
+				r.down = s.readers[port{Topic{d.Source, h.Only}, d.Receiver, h.ID}]
+				// 相同起点、处理步骤和同一授权才能共享。接收端各自的下行和显示不参与。
+				r.prefix = routing.Path{Input: path.Input, Steps: path.Steps[:i]}.ID()
+			}
 		}
-		if h.To == server {
-			r.up = rights[h.ID]
+		if (r.up == nil) != (r.down == nil) {
+			s.end(r, "denied")
+			return
 		}
-		if h.From == server {
-			r.down = s.readers[port{Topic{d.Source, h.Only}, d.Receiver, h.ID}]
-			// 相同起点、处理步骤和同一授权才能共享。接收端各自的下行和显示不参与。
-			r.prefix = routing.Path{Input: path.Input, Steps: path.Steps[:i]}.ID()
-		}
-	}
-	if (r.up == nil) != (r.down == nil) {
-		s.end(r, "denied")
-		return
 	}
 	r.hash = digest(r.id, p, path)
 	msg := message{Op: Proposed, ID: r.id, Proposal: &p}
