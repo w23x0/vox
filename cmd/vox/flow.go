@@ -168,10 +168,6 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 	if !sender {
 		return o.receive(ctx, client, ep)
 	}
-	var elapsed routing.Timing
-	if p.Input().Kind != routing.Captions {
-		elapsed = routing.Original(p.Topic.Source, p.Input()).Elapsed
-	}
 	fmt.Fprintln(os.Stderr, "已加入会话，等待接收需求")
 	events := make(chan flowgw.Event)
 	lost := make(chan error, 1)
@@ -201,32 +197,29 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 		case err := <-finished:
 			return err
 		case e := <-events:
+			var err error
 			switch e.Kind {
 			case flowgw.Requested:
-				x, err := ep.Offer(ctx, e, elapsed)
-				if errors.Is(err, node.ErrDenied) {
-					if err = client.Cancel(ctx, e.ID); err != nil {
-						return err
-					}
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				pending[e.ID] = x
+				// flow 的帧和代译的 PCM 都来自标准输入，无法确认原始产生时刻。
+				// 前段耗时留为未知，上行耗时仍由会话单独估算。
+				pending[e.ID], err = ep.Offer(ctx, e, routing.Timing{})
 			case flowgw.Proposed:
-				if err := pending[e.ID].Accept(ctx, e); err != nil {
-					return err
-				}
+				err = pending[e.ID].Accept(ctx, e)
 			case flowgw.Ready:
-				selection, err := pending[e.ID].Ready(e)
+				var selection flowgw.Selection
+				selection, err = pending[e.ID].Ready(e)
+				delete(pending, e.ID)
 				if err != nil {
-					return err
+					break
+				}
+				if selection.AtReceiver {
+					// 该接收者在本机完成，不占用上行，也不计入等待发送的人数。
+					err = client.Finish(ctx, e.ID)
+					break
 				}
 				if selection.Data != o.data {
 					return node.ErrDenied
 				}
-				delete(pending, e.ID)
 				active[e.ID] = true
 				if finished == nil && len(active) >= o.waitFor {
 					fmt.Fprintln(os.Stderr, "协商通过，开始发送")
@@ -245,6 +238,13 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 				if e.Reason != "finished" {
 					fmt.Fprintln(os.Stderr, "需求结束", flowEndReason(e))
 				}
+			}
+			// Recv 可能已读到对方撤回的 Ended。单项协商被拒不能中断其他接收者。
+			if errors.Is(err, node.ErrDenied) {
+				err = client.Cancel(ctx, e.ID)
+			}
+			if err != nil {
+				return err
 			}
 		}
 	}

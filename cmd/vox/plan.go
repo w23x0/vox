@@ -55,10 +55,10 @@ func (p *planFlags) start(ctx context.Context, url string, data node.DialOptions
 				return captiongw.Supply{}, errors.New("接收方需要的语种与凭证不符")
 			}
 			source := routing.Source{Session: r.Session, Origin: r.From, Track: p.track}
-			input := routing.Original(source, routing.Info{Kind: routing.Voice})
+			// -track 只能标识来源，无法确定标准输入的原声或字幕此前耗时。
+			input := routing.Input{ID: source.Track, At: source.Origin, Source: source, Info: routing.Info{Kind: content}}
 			if content == routing.Captions {
-				input.Info = routing.Info{Kind: routing.Captions, Language: lang}
-				input.Elapsed = routing.Timing{}
+				input.Info.Language = lang
 			}
 			supply := captiongw.Supply{
 				Offer:  captiongw.Offer{Input: input, Channels: []captiongw.Channel{{ID: "uplink", Peer: server, Kind: content}}},
