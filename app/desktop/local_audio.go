@@ -167,7 +167,8 @@ func (c *Core) releaseAudio(key captureKey) error {
 
 // processAudio 把所选设备或已有流接入本机处理。已有流由原提供方持有，
 // 只有请求自己取得的采集才随请求释放。
-func (c *Core) processAudio(program string, stream uint64, rate int, t localTransform) (*localResult, error) {
+func (c *Core) processAudio(program string, stream uint64, t localTransform) (*localResult, error) {
+	rate := t.inputRate
 	var src *audioSource
 	if program != "" {
 		var err error
@@ -187,10 +188,6 @@ func (c *Core) processAudio(program string, stream uint64, rate int, t localTran
 	if input == nil || input.Kind != "voice" || input.Rate != rate {
 		err = fmt.Errorf("请提供采样率为 %d Hz 的声音", rate)
 	} else {
-		// 自动识别源语种的转换也按输入的实际语种选路，指定过的语种不能改。
-		if t.model.Input.Language == "" {
-			t.model.Input.Language = input.Language
-		}
 		result, err = h.resolve(input, t.model.Output, t)
 	}
 	if err == nil && src != nil {

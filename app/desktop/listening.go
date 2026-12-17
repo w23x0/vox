@@ -11,11 +11,12 @@ import (
 )
 
 type ListenOptions struct {
-	Program  string `json:"program,omitempty"`
-	Stream   uint64 `json:"stream,omitempty"`
-	Profile  string `json:"profile"`
-	Language string `json:"language"`
-	Playback bool   `json:"playback"`
+	UsePersonalLanguage bool   `json:"usePersonalLanguage,omitempty"`
+	Program             string `json:"program,omitempty"`
+	Stream              uint64 `json:"stream,omitempty"`
+	Profile             string `json:"profile"`
+	Language            string `json:"language"`
+	Playback            bool   `json:"playback"`
 }
 type Listening struct {
 	ID      uint64             `json:"id,omitempty"` // 需求编号，多份需求可以得到同一个 Output
@@ -124,10 +125,23 @@ func (c *Core) requestListening(o ListenOptions) (Listening, error) {
 		return Listening{}, errors.New("请只选一路程序或已有声音")
 	}
 	o.Language = strings.ToLower(strings.TrimSpace(o.Language))
+	if o.UsePersonalLanguage {
+		if o.Language != "" {
+			return Listening{}, errors.New("不能同时指定固定语种和个人目标语种")
+		}
+		c.plugins.mu.Lock()
+		o.Language = c.plugins.personalLanguage
+		// 状态返回已获准的确切选项，可原样再次使用。
+		o.UsePersonalLanguage = false
+		c.plugins.mu.Unlock()
+		if o.Language == "" {
+			return Listening{}, errNoPersonalLanguage
+		}
+	}
 	if !plugin.Language(o.Language) || o.Language == "" {
 		return Listening{}, errors.New("请填写目标语种")
 	}
-	t, rate, err := c.translation(o)
+	t, err := c.translation(o.Profile, o.Language, o.Playback)
 	if err != nil {
 		return Listening{}, err
 	}
@@ -138,7 +152,7 @@ func (c *Core) requestListening(o ListenOptions) (Listening, error) {
 		return Listening{}, errors.New("Vox 正在退出")
 	}
 
-	result, err := c.processAudio(o.Program, o.Stream, rate, t)
+	result, err := c.processAudio(o.Program, o.Stream, t)
 	if err != nil {
 		return Listening{}, err
 	}

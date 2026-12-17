@@ -523,7 +523,7 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 	// 相同输入上两次过往的分段样本。跨节点协商应选择第二项，接收者能
 	// 看到真实的分段和估算，却看不到这两个本机 profile。
 	for name, delay := range map[string]int{"private-slow": 75, "live": 15} {
-		transform, _, err := c.translation(ListenOptions{Profile: name, Language: "zh"})
+		transform, err := c.translation(name, "zh", false)
 		mustPlugin(t, err)
 		a.h.mu.Lock()
 		transform.origin = a.h.streams[source]

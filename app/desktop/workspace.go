@@ -10,12 +10,13 @@ import (
 )
 
 type Workspace struct {
-	Revision   uint64          `json:"revision"`
-	Paused     bool            `json:"paused"`
-	Problem    string          `json:"problem,omitempty"`
-	Plugins    []PluginState   `json:"plugins"`
-	Streams    []StreamInfo    `json:"streams"`
-	Processors []ProcessorInfo `json:"processors,omitempty"`
+	PersonalLanguage string          `json:"personalLanguage,omitempty"`
+	Revision         uint64          `json:"revision"`
+	Paused           bool            `json:"paused"`
+	Problem          string          `json:"problem,omitempty"`
+	Plugins          []PluginState   `json:"plugins"`
+	Streams          []StreamInfo    `json:"streams"`
+	Processors       []ProcessorInfo `json:"processors,omitempty"`
 }
 type PluginState struct {
 	Manifest plugin.Manifest   `json:"manifest"`
@@ -44,7 +45,7 @@ func manifestSnapshot(m plugin.Manifest) plugin.Manifest {
 func (h *pluginHost) snapshot() Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	w := Workspace{Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}, Processors: slices.Clone(h.processors)}
+	w := Workspace{PersonalLanguage: h.personalLanguage, Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}, Processors: slices.Clone(h.processors)}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
 		st := PluginState{Manifest: manifestSnapshot(p.manifest), Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
@@ -113,6 +114,14 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 				return c.planOutput(b)
 			}
 			err = c.bindOutput(b)
+		}
+	case "setPersonalLanguage":
+		var p struct{ Language *string }
+		if err = decode(params, &p); err == nil {
+			if p.Language == nil {
+				return nil, errors.New("请指定个人目标语种，清空时传空字符串")
+			}
+			err = h.setPersonalLanguage(*p.Language)
 		}
 	case "pauseSending":
 		var p struct{ Paused *bool }

@@ -280,13 +280,13 @@ func TestListeningRejectsChangedConfiguration(t *testing.T) {
 	device := &testSource{}
 	c.recorder = device
 	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
-	tr, rate, err := c.translation(ListenOptions{Profile: "live", Language: "zh", Playback: true})
+	tr, err := c.translation("live", "zh", true)
 	mustPlugin(t, err)
 	before := listenTestCalls.Load()
 	// 模拟选定模型后重建渠道，即便 profile 名称与声明未变也要重新获得授权。
 	replacement := *c.built.Load()
 	c.built.Store(&replacement)
-	if _, err := c.processAudio("game", 0, rate, tr); err == nil {
+	if _, err := c.processAudio("game", 0, tr); err == nil {
 		t.Fatal("改配置后仍使用旧的模型授权")
 	}
 	// 候选已失效，只需归还本次采集，连播放器也不应打开。
@@ -306,7 +306,7 @@ func TestReplacementDoesNotAdoptLiveProcessing(t *testing.T) {
 		source := h.openStream(StreamInfo{Kind: "voice", Rate: 16000}, routing.Source{Session: "s", Origin: "a", Track: "mic"})
 		r := textReceiver(t, h, "sender", plugin.Private)
 		r.p.manifest.Outputs[0].Kind = "captions"
-		tr, _, err := c.translation(ListenOptions{Profile: "live", Language: "zh"})
+		tr, err := c.translation("live", "zh", false)
 		mustPlugin(t, err)
 		old := requestLocal(t, h, source, tr.model.Output, tr)
 		h.mu.Lock()
@@ -345,7 +345,7 @@ func TestReplacementDoesNotAdoptLiveProcessing(t *testing.T) {
 		if msg := (<-r.out).msg; msg.Op != "end" || r.requests["read"].result != nil || r.requests["read"].problem == "" || old.steps[0].users != 1 || len(c.tenant.Sessions()) != 1 {
 			t.Fatal("复用了旧授权或中断已有处理", msg)
 		}
-		replacement, _, err := c.translation(ListenOptions{Profile: "live", Language: "zh"})
+		replacement, err := c.translation("live", "zh", false)
 		mustPlugin(t, err)
 		next, option := prepare(replacement)
 		if next.Choice == stale.Choice || option.Elapsed != (routing.Timing{}) {

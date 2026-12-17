@@ -19,6 +19,7 @@ const localNode = "desktop"
 type localTransform struct {
 	model      routing.Model
 	origin     *liveStream
+	autoSource bool // 自动识别输入语种的处理可以接收已注明语种的同类型输入
 	inputRate  int
 	name       string // 结果的显示名
 	rate       int    // 声音结果的采样率
@@ -100,6 +101,9 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 	byModel := make(map[routing.Model]localTransform, len(allowed))
 	for _, t := range allowed {
 		t.origin = input
+		if t.autoSource && t.model.Input.Kind == in.Info.Kind && t.model.Input.Language == "" {
+			t.model.Input.Language = in.Info.Language
+		}
 		t.model.Elapsed = h.timings.estimate(t)
 		m := t.model
 		if m.At != localNode || m.Via != "" || m.Payment != routing.Own || t.open == nil ||

@@ -29,7 +29,8 @@ func startDemandPlugin(t *testing.T) demandFixture {
 		"inputs":[{"id":"audio","name":"原声","kind":"voice","rate":16000,"received":true}],
 		"outputs":[
 			{"id":"read","name":"中文译文","kind":"captions","language":"zh","scope":"private"},
-			{"id":"other","name":"其他译文","kind":"captions","scope":"private"}
+			{"id":"other","name":"其他译文","kind":"captions","scope":"private"},
+            {"id":"personal","name":"给自己看","kind":"captions","scope":"local"}
 		],
 		"views":[{"id":"log","name":"收件记录"}]
 	}`
@@ -53,6 +54,10 @@ for raw in sys.stdin:
         event = msg["value"]
         if event == "change":
             send("subscribe", id="read", port="other", language="en")
+        elif event == "personal":
+            send("subscribe", id="read", port="personal", usePersonalLanguage=True, stream=tracks["left"])
+        elif event == "conflict":
+            send("subscribe", id="read", usePersonalLanguage=True)
         elif event == "withdraw":
             send("unsubscribe", id="read")
         elif event == "authorize":
@@ -111,7 +116,7 @@ func (d demandFixture) wait(t *testing.T, check func(PluginState) bool) PluginSt
 }
 
 func TestPluginDemandRejectsInvalidSubscribe(t *testing.T) {
-	for _, event := range []string{"authorize", "unopened", "rate", "timing"} {
+	for _, event := range []string{"authorize", "unopened", "rate", "timing", "conflict"} {
 		t.Run(event, func(t *testing.T) {
 			before := listenTestCalls.Load()
 			d := startDemandPlugin(t)
@@ -309,4 +314,68 @@ func TestPluginDemandIntegration(t *testing.T) {
 	_, session = approve(p.Requests[0], right)
 	enabledPlugin(t, h, id, false)
 	released(session, nil)
+}
+
+// 用独立插件验证从请求个人语种到宿主预检、授权、复用与释放的全过程。
+func TestPersonalLanguageSubscription(t *testing.T) {
+	d := startDemandPlugin(t)
+	c, h := d.core, d.core.plugins
+	p := d.wait(t, func(p PluginState) bool { return len(p.Requests) == 1 })
+	fixed := p.Requests[0]
+	set := func(language string) RequestInfo {
+		t.Helper()
+		raw, err := json.Marshal(map[string]string{"language": language})
+		mustPlugin(t, err)
+		w, err := c.Call("setPersonalLanguage", raw)
+		mustPlugin(t, err)
+		return getPlugin(w.(Workspace), d.id).Requests[0]
+	}
+	if after := set("en"); after.Language != "zh" || after.Revision != fixed.Revision {
+		t.Fatal("改动了固定语种需求", after)
+	}
+	set("")
+	pluginEvent(t, h, d.id, "personal")
+	p = d.wait(t, func(p PluginState) bool { return len(p.Requests) == 1 && p.Requests[0].UsePersonalLanguage })
+	req := p.Requests[0]
+	b := outputBinding{ID: d.id, Port: req.Port.ID, Revision: req.Revision, Stream: req.Input, Profiles: []string{"live"}}
+	if err := c.bindOutput(b); err != errNoPersonalLanguage {
+		t.Fatalf("未设置时错误为 %v", err)
+	}
+	en := set(" EN ")
+	if en.Language != "en" || en.Revision == req.Revision || en.Input != req.Input || en.Stream != 0 {
+		t.Fatal(en)
+	}
+	b.Revision = en.Revision
+	if p := previewBinding(t, c, b); p.Index < 0 || p.Paths[p.Index].Steps[0].Output.Language != "en" {
+		t.Fatal(p)
+	}
+	zh := set("zh")
+	if err := c.bindOutput(b); err == nil || len(c.tenant.Sessions()) != 0 {
+		t.Fatal("旧版本启动了另一种处理")
+	}
+	b.Revision = zh.Revision
+	mustPlugin(t, c.bindOutput(b))
+	bound := getPlugin(h.snapshot(), d.id).Requests[0]
+	if bound.Stream == 0 || bound.Language != "zh" {
+		t.Fatal(bound)
+	}
+	state, err := c.requestListening(ListenOptions{Profile: "live", Stream: req.Input, UsePersonalLanguage: true})
+	mustPlugin(t, err)
+	if state.Output != bound.Stream || state.Options.Language != "zh" || len(c.tenant.Sessions()) != 1 {
+		t.Fatal("两个入口没有复用同一语种的获准处理", state)
+	}
+	after := set("en")
+	if after.Stream != bound.Stream || after.Revision != bound.Revision || after.Language != "zh" {
+		t.Fatal("已有处理应继续使用原授权", after)
+	}
+	mustPlugin(t, c.bindOutput(outputBinding{ID: d.id, Port: req.Port.ID, Revision: after.Revision}))
+	free := getPlugin(h.snapshot(), d.id).Requests[0]
+	if free.Stream != 0 || free.Language != "en" || free.Revision == after.Revision {
+		t.Fatal(free)
+	}
+	_, err = c.listeningState(state.ID, true)
+	mustPlugin(t, err)
+	if len(c.tenant.Sessions()) != 0 {
+		t.Fatal("会话未释放")
+	}
 }

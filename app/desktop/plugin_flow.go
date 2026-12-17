@@ -40,6 +40,7 @@ type captionLine struct {
 type subscription struct {
 	port             plugin.Port
 	language, target string
+	personal         bool
 	revision, stream uint64
 	rate             int
 	required         *liveStream     // 进程只可引用自己 open 的输入
@@ -67,23 +68,24 @@ type StreamInfo struct {
 	Microphone bool   `json:"microphone,omitempty"`
 }
 type RequestInfo struct {
-	Port      plugin.Port `json:"port"`
-	Language  string      `json:"language,omitempty"`
-	Target    string      `json:"target"`
-	Revision  uint64      `json:"revision"`
-	Stream    uint64      `json:"stream"`
-	Input     uint64      `json:"input,omitempty"`
-	Rate      int         `json:"rate,omitempty"`
-	LocalOnly bool        `json:"localOnly,omitempty"`
-	Session   string      `json:"session,omitempty"`
-	Source    string      `json:"source,omitempty"`
-	Track     string      `json:"track,omitempty"`
-	Speaker   string      `json:"speaker,omitempty"`
-	Utterance string      `json:"utterance,omitempty"`
-	Pending   bool        `json:"pending,omitempty"`
-	Reason    string      `json:"reason,omitempty"`
-	Path      *OutputPath `json:"path,omitempty"`
-	Problem   string      `json:"problem,omitempty"`
+	UsePersonalLanguage bool        `json:"usePersonalLanguage,omitempty"`
+	Port                plugin.Port `json:"port"`
+	Language            string      `json:"language,omitempty"`
+	Target              string      `json:"target"`
+	Revision            uint64      `json:"revision"`
+	Stream              uint64      `json:"stream"`
+	Input               uint64      `json:"input,omitempty"`
+	Rate                int         `json:"rate,omitempty"`
+	LocalOnly           bool        `json:"localOnly,omitempty"`
+	Session             string      `json:"session,omitempty"`
+	Source              string      `json:"source,omitempty"`
+	Track               string      `json:"track,omitempty"`
+	Speaker             string      `json:"speaker,omitempty"`
+	Utterance           string      `json:"utterance,omitempty"`
+	Pending             bool        `json:"pending,omitempty"`
+	Reason              string      `json:"reason,omitempty"`
+	Path                *OutputPath `json:"path,omitempty"`
+	Problem             string      `json:"problem,omitempty"`
 }
 
 func (h *pluginHost) number() uint64 { h.next++; return h.next }
@@ -134,6 +136,9 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 	if m.Elapsed != nil && (m.Op != "open" || !m.Elapsed.Valid()) {
 		return errors.New("只能在打开来源时提供有效的输入耗时")
 	}
+	if m.UsePersonalLanguage && m.Op != "subscribe" {
+		return errors.New("只有订阅能请求个人目标语种")
+	}
 	if m.LocalOnly && m.Op != "subscribe" {
 		return errors.New("只能在订阅时指定结果仅留在本机")
 	}
@@ -174,6 +179,12 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if err != nil {
 				return err
 			}
+			if m.UsePersonalLanguage {
+				if lang != "" {
+					return errors.New("不能同时指定固定语种和个人目标语种")
+				}
+				lang = h.personalLanguage
+			}
 			target := m.Target
 			if target == "" {
 				target = p.Name
@@ -188,7 +199,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if (m.LocalOnly || m.Negotiation != "") && !plugin.ID(m.Negotiation) {
 				return errors.New("无效的协商标识")
 			}
-			sub := &subscription{port: p, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation}
+			sub := &subscription{port: p, personal: m.UsePersonalLanguage, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation}
 			if m.LocalOnly {
 				src, valid := messageSource(m)
 				if !valid || strings.TrimSpace(src.Session) == "" || strings.TrimSpace(src.Origin) == "" || strings.TrimSpace(src.Track) == "" {

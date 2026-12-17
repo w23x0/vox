@@ -58,27 +58,28 @@ type Setting struct {
 // Message 的方向由 Op 约定。Open/Data/Close 由进程提交，Stream 是进程内
 // 单调递增的流编号。Vox 向进程交付时另编流号，永不传来源插件的标识。
 type Message struct {
-	Port        string            `json:"port,omitempty"` // 可用同一声明开多路，ID 标识实例
-	Op          string            `json:"op"`
-	ID          string            `json:"id,omitempty"`
-	Stream      uint64            `json:"stream,omitempty"`
-	Language    string            `json:"language,omitempty"`
-	Session     string            `json:"session,omitempty"`
-	Source      string            `json:"source,omitempty"`
-	Speaker     string            `json:"speaker,omitempty"`
-	Track       string            `json:"track,omitempty"`
-	Utterance   string            `json:"utterance,omitempty"`
-	Rate        int               `json:"rate,omitempty"`
-	Elapsed     *routing.Timing   `json:"elapsed,omitempty"` // 仅 open 可报告到达本机前的耗时
-	Target      string            `json:"target,omitempty"`
-	Value       json.RawMessage   `json:"value,omitempty"`
-	Settings    map[string]string `json:"settings,omitempty"`
-	Paused      bool              `json:"paused,omitempty"`
-	Status      string            `json:"status,omitempty"`
-	Negotiation string            `json:"negotiation,omitempty"`
-	LocalOnly   bool              `json:"localOnly,omitempty"` // 协商订阅只在宿主保留结果，进程不接收正文
-	Revision    uint64            `json:"revision,omitempty"`
-	Choice      string            `json:"choice,omitempty"`
+	UsePersonalLanguage bool              `json:"usePersonalLanguage,omitempty"` // 仅 subscribe 可请求按本机个人目标语种处理
+	Port                string            `json:"port,omitempty"`                // 可用同一声明开多路，ID 标识实例
+	Op                  string            `json:"op"`
+	ID                  string            `json:"id,omitempty"`
+	Stream              uint64            `json:"stream,omitempty"`
+	Language            string            `json:"language,omitempty"`
+	Session             string            `json:"session,omitempty"`
+	Source              string            `json:"source,omitempty"`
+	Speaker             string            `json:"speaker,omitempty"`
+	Track               string            `json:"track,omitempty"`
+	Utterance           string            `json:"utterance,omitempty"`
+	Rate                int               `json:"rate,omitempty"`
+	Elapsed             *routing.Timing   `json:"elapsed,omitempty"` // 仅 open 可报告到达本机前的耗时
+	Target              string            `json:"target,omitempty"`
+	Value               json.RawMessage   `json:"value,omitempty"`
+	Settings            map[string]string `json:"settings,omitempty"`
+	Paused              bool              `json:"paused,omitempty"`
+	Status              string            `json:"status,omitempty"`
+	Negotiation         string            `json:"negotiation,omitempty"`
+	LocalOnly           bool              `json:"localOnly,omitempty"` // 协商订阅只在宿主保留结果，进程不接收正文
+	Revision            uint64            `json:"revision,omitempty"`
+	Choice              string            `json:"choice,omitempty"`
 }
 
 // Candidates 是宿主对一次协商订阅给出的匿名候选。没有处理选项时只允许

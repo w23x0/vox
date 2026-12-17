@@ -29,34 +29,34 @@ func translationModel(profile, label, why string, spec *contract.Spec) (Translat
 }
 
 // 只声明本次指定的直连模型和个人额度，不展开候选路线。译音需要额外的明确选择。
-func (c *Core) translation(o ListenOptions) (localTransform, int, error) {
+func (c *Core) translation(profile, language string, playback bool) (localTransform, error) {
 	config := c.current()
-	binding, ok := c.tenant.BindProfile(o.Profile)
+	binding, ok := c.tenant.BindProfile(profile)
 	if !ok {
-		return localTransform{}, 0, errors.New("请先配置可用的本机实时翻译模型和密钥")
+		return localTransform{}, errors.New("请先配置可用的本机实时翻译模型和密钥")
 	}
 	pi := binding.Info()
-	m, ok := translationModel(o.Profile, "", "", pi.Spec)
-	if !ok || !m.Ability.CanTarget(o.Language, !o.Playback) {
-		return localTransform{}, 0, errors.New("模型不支持所选语种或输出方式")
+	m, ok := translationModel(profile, "", "", pi.Spec)
+	if !ok || !m.Ability.CanTarget(language, !playback) {
+		return localTransform{}, errors.New("模型不支持所选语种或输出方式")
 	}
 	sys, hasAudio := c.recorder.(listenAudio)
-	if o.Playback && (!hasAudio || !m.Playback) {
-		return localTransform{}, 0, errors.New("无法播放这个模型的译音")
+	if playback && (!hasAudio || !m.Playback) {
+		return localTransform{}, errors.New("无法播放这个模型的译音")
 	}
 	transform := localTransform{
-		model: routing.Model{At: localNode, Name: o.Profile, Payment: routing.Own, Authorized: true, Available: true,
-			Input: routing.Info{Kind: routing.Voice}, Output: routing.Info{Kind: routing.Captions, Language: o.Language}},
+		model: routing.Model{At: localNode, Name: profile, Payment: routing.Own, Authorized: true, Available: true,
+			Input: routing.Info{Kind: routing.Voice}, Output: routing.Info{Kind: routing.Captions, Language: language}},
 		generation: binding.Generation(), current: func() bool { return c.built.Load() == config && binding.Valid() },
-		name: "译文", config: config, variant: "captions", inputRate: m.Rate,
+		name: "译文", autoSource: true, config: config, variant: "captions", inputRate: m.Rate,
 	}
-	if o.Playback {
+	if playback {
 		transform.variant = "captions+playback"
 	}
 	transform.open = func(ctx context.Context, input <-chan contract.Frame, emit func(contract.Frame) error) (localRun, error) {
 		ctx, stop := context.WithCancelCause(ctx)
 		var player listenPlayer
-		if o.Playback {
+		if playback {
 			var err error
 			player, err = sys.ListenPlayer(pi.Spec.AudioOut.Rate)
 			if err != nil {
@@ -71,7 +71,7 @@ func (c *Core) translation(o ListenOptions) (localTransform, int, error) {
 				player.Close()
 			}
 		}
-		raw := pipeline.TranslationParams("", o.Language, o.Playback, &m.Ability)
+		raw := pipeline.TranslationParams("", language, playback, &m.Ability)
 		// 与文件、设备输入共用同一套背压和收尾处理。宿主只开放本次获准的输出。
 		captions := pipeline.To(routing.Captions, pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error { return emit(f) }))
 		captions.Role = contract.CaptionTarget
@@ -80,7 +80,7 @@ func (c *Core) translation(o ListenOptions) (localTransform, int, error) {
 			plan.Outputs = append(plan.Outputs, pipeline.To(routing.Voice, pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error { player.Write(f.Data); return nil })))
 		}
 		plan.Process.Open = func(ctx context.Context, _ routing.Content, reliable bool) (*engine.Session, error) {
-			return c.openLocalSession(ctx, config, binding, engine.OpenOptions{Profile: o.Profile, Mode: contract.Duplex, Params: raw, ReliableAudio: reliable})
+			return c.openLocalSession(ctx, config, binding, engine.OpenOptions{Profile: profile, Mode: contract.Duplex, Params: raw, ReliableAudio: reliable})
 		}
 		pipe, err := pipeline.StartPlan(ctx, plan)
 		if err != nil {
@@ -99,7 +99,7 @@ func (c *Core) translation(o ListenOptions) (localTransform, int, error) {
 			return nil
 		}, nil
 	}
-	return transform, m.Rate, nil
+	return transform, nil
 }
 
 // 授权绑定配置快照。渠道重建时，同名 profile 也可能已更换模型或额度。

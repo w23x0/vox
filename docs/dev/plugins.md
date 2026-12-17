@@ -22,10 +22,23 @@ Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程�
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
 | `planOutput` | 使用和 `bindOutput` 相同的参数，`stream` 必须非零。只检查指定输入和能力，返回 [OutputPlan](../../app/desktop/output_plan.go) |
 | `bindOutput` | `id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`。`stream` 填获准的本次输入流编号，填 0 撤销。允许加工时另传 `profiles` 或 `processors` |
+| `setPersonalLanguage` | 传 `{"language":"zh"}` 设置个人目标语种，空字符串清除。读取 `workspace.personalLanguage` 查看当前设置 |
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
 | `viewData` | 传入本次的 `id`、`instance`、`view`，读取该视图的快照 |
 | `viewSource` | 在这三个字段外传 `stream` 和 `enabled`，授权或撤销本机读取 |
 | `viewEvent` | 在这三个字段外传 `value`，只把事件交给视图所属的进程 |
+
+### 按个人目标语种请求结果
+
+个人目标语种由宿主保存在本机，与语音输入的识别提示分开。希望按用户选择显示字幕时，插件在未固定语种的输出端口上显式请求使用该设置。
+
+```json
+{"op":"subscribe","id":"reader","stream":71,"usePersonalLanguage":true,"target":"本机阅读"}
+```
+
+- `usePersonalLanguage` 只能用于订阅，不能再指定 `language` 或使用已限定语种的端口。原有固定语种、未指定语种的请求行为不变。该选项需要新版宿主。
+- 未设置时，需求仍可见，预检和授权会提示先设置。改动偏好会刷新尚未授权请求的 `language` 和 `revision`。请从工作区重新读取版本。单独设置语种不会开启处理、连接服务器或授权发送。
+- 已授权（含等待协商确认）的需求保持获准的语种，撤回后再按当前偏好选择。宿主调用 `listen` 时也可用 `"usePersonalLanguage":true` 代替 `language`，返回的选项记录实际语种。
 
 ### 绑定前检查
 
@@ -80,7 +93,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 
 用 `collaborationMic` 的 `enabled` 控制协作麦克风。开启只在本机创建一路声音。停止会撤回该次采集关联的绑定，按键听写独立工作。
 
-`listen` 要求在 `program` 和已选声音的 `stream` 编号中指定一项，并提供 `profile` 和 `language`。需要播放译音时显式传 `playback: true`。当前只接受本机已配置的直连模型，已有声音的采样率必须与模型相符。
+`listen` 要求在 `program` 和已选声音的 `stream` 编号中指定一项，并提供 `profile` 与目标语种（`language` 或 `usePersonalLanguage`）。需要播放译音时显式传 `playback: true`。当前只接受本机已配置的直连模型，已有声音的采样率必须与模型相符。
 
 `listen` 返回的 `id` 标识本次请求，`output` 标识交付的流。相同输入实例、模型、额度、配置和输出要求可共用处理，分别取得请求编号。用 `listening` 和 `stopListening` 传 `{"id":12}` 查询或停止指定请求。只有一个请求时可以省略编号。最后一份处理请求结束后释放模型，读取已有结果的订阅不会延长计费。两个插件即使声明相同来源和音轨，也不会自动合并。
 

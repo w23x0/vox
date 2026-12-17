@@ -20,8 +20,9 @@ type pluginConfig struct {
 	Values  map[string]string `json:"values"`
 }
 type pluginFile struct {
-	Paused  bool                    `json:"paused"`
-	Plugins map[string]pluginConfig `json:"plugins"`
+	PersonalLanguage string                  `json:"personalLanguage,omitempty"`
+	Paused           bool                    `json:"paused"`
+	Plugins          map[string]pluginConfig `json:"plugins"`
 }
 
 // 只打开清单允许的单层文件。校验实际打开的文件，避免检查后被替换成目录外的链接。
@@ -116,12 +117,12 @@ func (h *pluginHost) load() {
 		return
 	}
 	var f pluginFile
-	if err != nil || len(b) > 4<<20 || plugin.Decode(b, &f) != nil || f.Plugins == nil {
+	if err != nil || len(b) > 4<<20 || plugin.Decode(b, &f) != nil || f.Plugins == nil || !plugin.Language(f.PersonalLanguage) {
 		h.problem = "插件配置无法读取，已停止加载并保留原文件"
 		h.paused = true
 		return
 	}
-	h.paused = f.Paused
+	h.paused, h.personalLanguage = f.Paused, f.PersonalLanguage
 	for id, c := range f.Plugins {
 		if !plugin.ID(id) {
 			h.problem = "插件配置标识无效，已停止加载并保留原文件"
@@ -157,7 +158,7 @@ func (h *pluginHost) save() error {
 	if h.problem != "" {
 		return errors.New(h.problem)
 	}
-	f := pluginFile{h.paused, make(map[string]pluginConfig)}
+	f := pluginFile{Paused: h.paused, PersonalLanguage: h.personalLanguage, Plugins: make(map[string]pluginConfig)}
 	for k, p := range h.plugins {
 		f.Plugins[k] = p.config
 	}

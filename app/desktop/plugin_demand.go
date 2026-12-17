@@ -44,7 +44,7 @@ type outputBinding struct {
 }
 
 func (s *subscription) info() RequestInfo {
-	i := RequestInfo{Port: s.port, Language: s.language, Target: s.target, Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate}
+	i := RequestInfo{UsePersonalLanguage: s.personal, Port: s.port, Language: s.language, Target: s.target, Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate}
 	if src := s.localSource; src != nil {
 		i.LocalOnly, i.Port.Scope = true, plugin.Local
 		i.Session, i.Source, i.Track = src.Session, src.Origin, src.Track
@@ -80,6 +80,9 @@ func (h *pluginHost) lookupBinding(b outputBinding) (*process, *subscription, *l
 	if b.Stream != 0 {
 		if s == nil || s.closed {
 			return nil, nil, nil, errors.New("这一路内容已结束")
+		}
+		if sub.personal && sub.language == "" {
+			return nil, nil, nil, errNoPersonalLanguage
 		}
 		if sub.required != nil && sub.required != s {
 			return nil, nil, nil, errors.New("输入与插件本次请求不符")
@@ -118,7 +121,7 @@ func (c *Core) outputTransforms(b outputBinding) (outputTransforms, error) {
 	}
 	h := c.plugins
 	h.mu.Lock()
-	_, sub, input, err := h.lookupBinding(b)
+	_, sub, _, err := h.lookupBinding(b)
 	if err != nil {
 		h.mu.Unlock()
 		return result, err
@@ -145,13 +148,10 @@ func (c *Core) outputTransforms(b outputBinding) (outputTransforms, error) {
 		if lang == "" {
 			return result, errors.New("使用翻译模型需要明确目标语种")
 		}
-		t, _, err := c.translation(ListenOptions{Profile: profile, Language: lang})
+		t, err := c.translation(profile, lang, false)
 		if err != nil {
 			result.unavailable = append(result.unavailable, UnavailableProfile{Profile: profile, Problem: err.Error()})
 			continue
-		}
-		if input.Kind == "voice" {
-			t.model.Input.Language = input.Language
 		}
 		result.allowed = append(result.allowed, t)
 	}
@@ -176,6 +176,9 @@ func (h *pluginHost) unbind(r *process, sub *subscription) []*localProcess {
 	result, old := sub.result, sub.stream
 	// 先清除引用。释放最后一份使用权可能递归撤回依赖该结果的其他订阅。
 	sub.pending, sub.result, sub.stream = nil, nil, 0
+	if sub.personal {
+		sub.language = h.personalLanguage
+	}
 	sub.revision = h.number()
 	if sub.localSource != nil {
 		old = 0 // 进程从未接收过这一路，不向它公开本机结果编号。
@@ -248,6 +251,10 @@ func (h *pluginHost) bind(id, port string, revision, stream uint64, allowed ...l
 
 func (h *pluginHost) attachOutput(r *process, sub *subscription, result *localResult) {
 	sub.pending = nil
+	if sub.personal {
+		// 替换旧绑定时 unbind 可能已经读到新偏好。本次授权仍对应实际选中的语种。
+		sub.language = result.stream.Language
+	}
 	sub.result, sub.stream, sub.revision, sub.problem = result, result.stream.ID, h.number(), ""
 	if sub.port.Scope == plugin.Local {
 		for _, line := range result.stream.lines {

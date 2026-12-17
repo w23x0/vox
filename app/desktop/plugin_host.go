@@ -22,6 +22,7 @@ type pluginHost struct {
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	closed, paused        bool
+	personalLanguage      string
 	epoch, next, revision uint64
 	problem               string
 	plugins               map[string]*installed
