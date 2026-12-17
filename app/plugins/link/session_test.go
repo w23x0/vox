@@ -196,17 +196,12 @@ func (c *client) flow(file string, p flowgw.Permit) *stream.Token {
 	return tok
 }
 
-func (c *client) begin(action string, peers ...string) {
+func (c *client) connect(peers ...string) panelState {
 	c.t.Helper()
 	m, err := (flowgw.Membership{Session: "meeting", Peers: peers}).Issue(c.room.server, c.id, time.Now().Add(time.Hour))
 	must(c.t, err)
 	must(c.t, os.WriteFile(filepath.Join(c.dir, "room.session"), []byte(m.String()), 0600))
-	c.event(action)
-}
-
-func (c *client) connect(peers ...string) panelState {
-	c.t.Helper()
-	c.begin("connect", peers...)
+	c.event("connect")
 	for {
 		p := c.panel()
 		if p.Phase == "connected" {
@@ -215,53 +210,6 @@ func (c *client) connect(peers ...string) panelState {
 		if p.Phase != "connecting" {
 			c.t.Fatalf("连接异常 %s", p.Message)
 		}
-	}
-}
-
-func TestLocalReceiverKeepsExistingUpload(t *testing.T) {
-	r := newRoom(t)
-	a, b, c := r.start(t), r.start(t), r.start(t)
-	topic := textTopic(a, "same")
-	a.flow("send", flowgw.Permit{Topic: topic, Channel: "up", Audience: []string{b.id, c.id}})
-	for _, u := range []*client{b, c} {
-		u.flow("recv", flowgw.Permit{Topic: topic, Channel: "down"})
-	}
-	a.connect(b.id, c.id)
-	b.connect(a.id)
-	old := a.next("subscribe")
-	raw, err := json.Marshal(plugin.Candidates{Input: "picture", Info: routing.Info{Kind: routing.Image}, Options: []plugin.Option{{ID: "read"}}})
-	must(t, err)
-	a.send(plugin.Message{Op: "candidates", ID: old.ID, Revision: 7, Value: raw})
-	a.next("activate")
-	b.next("open")
-	a.deliver(old.ID, 1, "before")
-	b.next("data")
-
-	// C 已有同源文字，无需接入 A 给 B 的处理或收到任何正文。
-	c.begin("connectWithLocal", a.id)
-	local := c.next("subscribe")
-	if !local.LocalOnly || local.Source != a.id || local.Track != topic.Source.Track || local.Session != topic.Source.Session {
-		t.Fatal("未限定本机候选的来源", local)
-	}
-	c.offerText(local)
-	pending := a.next("subscribe")
-	a.send(plugin.Message{Op: "candidates", ID: pending.ID, Revision: 8, Value: raw})
-	if got := c.next("activate"); got.ID != local.ID || got.Choice != local.Negotiation {
-		t.Fatal("未使用 C 的已有结果", got)
-	}
-	if got := a.next("unsubscribe"); got.ID != pending.ID {
-		t.Fatal("不应为 C 更换或重启 A 的处理", got)
-	}
-	if row := a.panel().Transfers[0]; row.ID != old.ID || !slices.Equal(row.Ready, []string{b.id}) {
-		t.Fatal("原有订阅或接收名单改变", row)
-	}
-	a.deliver(old.ID, 1, "after")
-	if string(b.next("data").Value) != `"after"` || r.uploads.Load() != 1 {
-		t.Fatal("原有上行受到了影响")
-	}
-	c.send(plugin.Message{Op: "end", ID: local.ID})
-	if c.next("unsubscribe").ID != local.ID {
-		t.Fatal("未释放本机处理")
 	}
 }
 

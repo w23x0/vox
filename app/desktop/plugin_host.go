@@ -269,7 +269,7 @@ func (h *pluginHost) write(r *process, w io.WriteCloser) {
 			if s := d.sub; s != nil {
 				allowed = allowed && r.requests[s.port.ID] == s && s.revision == d.revision && s.stream == d.stream
 				if d.msg.Op == "deliver" {
-					allowed = allowed && h.canDeliver(s, d.epoch)
+					allowed = allowed && (s.port.Scope == plugin.Local || !h.paused && h.epoch == d.epoch)
 				}
 			}
 			h.mu.Unlock()

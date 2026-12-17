@@ -45,11 +45,6 @@ type outputBinding struct {
 
 func (s *subscription) info() RequestInfo {
 	i := RequestInfo{UsePersonalLanguage: s.personal, Port: s.port, Language: s.language, Target: s.target, Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate}
-	if src := s.localSource; src != nil {
-		i.LocalOnly, i.Port.Scope = true, plugin.Local
-		i.Session, i.Source, i.Track = src.Session, src.Origin, src.Track
-		i.Speaker, i.Utterance = src.Speaker, src.Utterance
-	}
 	if s.required != nil {
 		i.Input = s.required.ID
 	}
@@ -86,9 +81,6 @@ func (h *pluginHost) lookupBinding(b outputBinding) (*process, *subscription, *l
 		}
 		if sub.required != nil && sub.required != s {
 			return nil, nil, nil, errors.New("输入与插件本次请求不符")
-		}
-		if sub.localSource != nil && *sub.localSource != s.source {
-			return nil, nil, nil, errors.New("所选输入与仅本机订阅要求的来源不符")
 		}
 	}
 	return r, sub, s, nil
@@ -180,9 +172,6 @@ func (h *pluginHost) unbind(r *process, sub *subscription) []*localProcess {
 		sub.language = h.personalLanguage
 	}
 	sub.revision = h.number()
-	if sub.localSource != nil {
-		old = 0 // 进程从未接收过这一路，不向它公开本机结果编号。
-	}
 	h.queue(r, delivery{msg: plugin.Message{Op: "end", ID: sub.port.ID, Stream: old}})
 	if result != nil {
 		return result.detachLocked()

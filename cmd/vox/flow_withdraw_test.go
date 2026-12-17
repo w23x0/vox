@@ -23,7 +23,7 @@ import (
 	"github.com/w23x0/Vox/stream/streamws"
 )
 
-func TestFlowPublisherAtReceiver(t *testing.T) {
+func TestFlowPublisherSurvivesWithdrawal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	must := func(err error) {
@@ -40,7 +40,7 @@ func TestFlowPublisherAtReceiver(t *testing.T) {
 	dir := t.TempDir()
 	sender, err := stream.LoadOrCreateIdentity(filepath.Join(dir, "sender.id"))
 	must(err)
-	server, left, right, local := identity(), identity(), identity(), identity()
+	server, left, right, other := identity(), identity(), identity(), identity()
 	var uploads atomic.Int32
 	n := &nodegw.Server{Identity: server}
 	g := &flowgw.Server{Relay: true, Check: n.Check}
@@ -66,7 +66,7 @@ func TestFlowPublisherAtReceiver(t *testing.T) {
 		must(err)
 		return tok.String()
 	}
-	peers := []string{left.ID(), right.ID(), local.ID()}
+	peers := []string{left.ID(), right.ID(), other.ID()}
 	must(os.WriteFile(filepath.Join(dir, "sender.session"), []byte(member(sender, peers...)), 0600))
 	must(os.WriteFile(filepath.Join(dir, "sender.flow"), []byte(permit(sender, "up", peers...)), 0600))
 	binary, err := os.Executable()
@@ -131,49 +131,26 @@ func TestFlowPublisherAtReceiver(t *testing.T) {
 		return pick.Link
 	}
 
-	s, ep := join(local)
-	localRequest := func(withdrawAt string) {
+	s, ep := join(other)
+	withdraw := func(at string) {
 		t.Helper()
-		// 本机已有获准的同源结果，下行耗时未知。两条路径都参与协商。
-		d := routing.Delay{Basis: routing.Measured, Duration: time.Millisecond}
-		x, err := ep.RequestCandidates(ctx, dial, topic.Source, routing.LocalCandidates{
-			Input: "copy", Info: topic.Info, Elapsed: routing.Timing{First: d, Final: d},
-		})
+		x, err := ep.Request(ctx, dial)
 		must(err)
 		defer x.Close()
 		proposal := next(s, flowgw.Proposed)
-		if !x.AtReceiver(proposal) {
-			t.Fatal("提案未选中接收端本机结果")
-		}
-		if withdrawAt != flowgw.Proposed {
+		if at == flowgw.Ready {
 			must(x.Accept(ctx, proposal))
 		}
-		if withdrawAt != "" {
-			must(s.Cancel(ctx, x.ID()))
-			if e := next(s, flowgw.Ended); e.ID != x.ID() || e.Reason != "cancelled" {
-				t.Fatal("本机需求撤回失败", e.Reason)
-			}
-			return
-		}
-		pick, err := x.Ready(next(s, flowgw.Ready))
-		must(err)
-		if !pick.AtReceiver || pick.Choice != "copy" || pick.Link != nil {
-			t.Fatal("未选中接收端本机结果")
-		}
-		must(s.Finish(ctx, x.ID()))
-		if e := next(s, flowgw.Ended); e.ID != x.ID() || e.Reason != "finished" {
-			t.Fatal("本机选择未正常结束", e.Reason)
+		must(s.Cancel(ctx, x.ID()))
+		if e := next(s, flowgw.Ended); e.ID != x.ID() || e.Reason != "cancelled" {
+			t.Fatal("需求撤回失败", e.Reason)
 		}
 	}
 
-	localRequest("")
-	if uploads.Load() != 0 {
-		t.Fatal("纯本机选择触发了上行")
-	}
 	a := subscribe(left)
-	localRequest("")
+	withdraw(flowgw.Proposed)
 	if uploads.Load() != 0 {
-		t.Fatal("本机选择计入了 -wait-for")
+		t.Fatal("撤回的需求计入了 -wait-for")
 	}
 	b := subscribe(right)
 	send := func(text string) {
@@ -189,9 +166,8 @@ func TestFlowPublisherAtReceiver(t *testing.T) {
 	}
 	send("before")
 	// 提案到达时或确认刚发出时撤回，都不能打断正在共享的上行。
-	localRequest(flowgw.Proposed)
-	localRequest(flowgw.Ready)
-	localRequest("")
+	withdraw(flowgw.Proposed)
+	withdraw(flowgw.Ready)
 	send("after")
 	must(stdin.Close())
 	for _, l := range []*flowgw.Link{a, b} {

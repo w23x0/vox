@@ -32,9 +32,6 @@ type Request struct {
 	Demand   routing.Demand
 	Receive  Resources
 	Observed routing.Samples
-	// CompareLocal 让接收端获准的本机处理参与持续流的延迟比较。
-	// 不授予新的处理或传输权限。单句已有结果仍直接交付。
-	CompareLocal bool `json:",omitempty"`
 }
 
 // Supply 的凭证按上行通道 ID 索引，只有签发者核验。其他参加者只见到获准的能力。
@@ -193,20 +190,14 @@ func (p Proposal) Decision() (routing.Decision, error) {
 		paths = append(paths, extra...)
 	}
 	if slices.ContainsFunc(n.Inputs, func(in routing.Input) bool { return in.Info == d.Want }) {
-		return chooseWithExisting(p.Request, paths)
+		return chooseWithExisting(d, paths, p.Request.Observed)
 	}
 	return routing.Choose(d, paths, p.Request.Observed)
 }
 
-// 只在接收端明确提交了持续流比较请求，且本机尚无所需结果时比较。
-func (r Request) compareLocalStream() bool {
-	return r.CompareLocal && r.Demand.Source.Utterance == "" &&
-		!slices.ContainsFunc(r.Receive.Inputs, func(in routing.Input) bool { return in.Info == r.Demand.Want })
-}
-
-// 各输入共用原来的枚举上限。已有结果只按原样交付，不能因交付失败改传原声。
-func chooseWithExisting(req Request, paths []routing.Path) (routing.Decision, error) {
-	d, observed := req.Demand, req.Observed
+// 各输入共用原来的枚举上限。已有结果只按原样交付，交付无路时才考虑
+// 其他输入。原声可在本机处理，不能因交付失败改走原声传输。
+func chooseWithExisting(d routing.Demand, paths []routing.Path, observed routing.Samples) (routing.Decision, error) {
 	var delivery []routing.Path
 	eligible := paths[:0]
 	for _, path := range paths {
@@ -228,16 +219,6 @@ func chooseWithExisting(req Request, paths []routing.Path) (routing.Decision, er
 	if len(delivery) > 0 {
 		choice, err := routing.Choose(d, delivery, observed)
 		if err == nil {
-			// 对持续流，发布端能提供目标格式不代表接收端已经拿到后续内容。
-			// 只额外比较接收端自己持有的输入，不改变发布端的上行和处理范围。
-			if req.compareLocalStream() {
-				compare := slices.DeleteFunc(eligible, func(p routing.Path) bool {
-					return p.Input.At != d.Receiver && p.Input.Info != d.Want
-				})
-				if len(compare) > len(delivery) {
-					return routing.Choose(d, compare, observed)
-				}
-			}
 			choice.Reason = "优先交付已有结果，" + choice.Reason
 			return choice, nil
 		}

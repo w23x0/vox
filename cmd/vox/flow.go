@@ -212,11 +212,6 @@ func (o flowOptions) run(ctx context.Context, publish func(context.Context, stre
 				if err != nil {
 					break
 				}
-				if selection.AtReceiver {
-					// 该接收者在本机完成，不占用上行，也不计入等待发送的人数。
-					err = client.Finish(ctx, e.ID)
-					break
-				}
 				if selection.Data != o.data {
 					return node.ErrDenied
 				}

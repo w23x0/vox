@@ -37,19 +37,13 @@ Go 接入用 [flowgw](../../gateway/flowgw)。`Join` 建立控制连接。接收
 
 使用服务端数据通道时，`Session.Endpoints` 接受本次明确选定的凭证。每个插件实例、服务和会话分别调用。接收方调用 `Endpoint.Request` 登记候选下行并提交一项需求。发布方用 `Endpoints.Match` 匹配 `Requested`，调用 `Endpoint.Offer` 提交相同范围内的上行。不同受众、模型或付款方同时匹配时，返回 `ErrAmbiguousPermit`。同一范围的通道 ID 也不能重复指向不同凭证。
 
-接收方已经取得同源副本并得到本机使用授权时，可调用 `Endpoint.RequestCandidates(ctx, dial, source, candidates)`。传入实际输入的完整 `routing.Source` 和宿主批准的匿名候选。会话、来源节点、轨道、说话人、发言标识都要与凭证一致。输入耗时包含副本到达本机以前的传输。底座把本机处理与网络路径放入同一提案。下行均无法登记时，已连接的协商会话仍可选择独立获准的本机路径。
-
 持有宿主批准的[匿名候选](../../routing/local.go)时，发布方调用 `Endpoint.OfferCandidates(ctx, event, candidates, shared)`。首次提交时 `shared` 传空串。`Exchange.Match(event)` 核对提案并返回通道和选中别名。新增接收者时仍需取得新的授权，用 `OnChannel` 限定原通道，`shared` 填原别名。每个候选代表完整的本机处理，分段耗时不包含输入已有的耗时。只有确认 `Ready` 后才能让宿主执行。
 
 直接管理本机输入和模型的程序可用 `Endpoint.OfferLocal(ctx, event, inputs, models)` 逐项声明。输入使用需求中的 `Source`，输入和模型的 `At` 填来源节点。模型使用本机的 `routing.Own` 额度和本次协商内的别名。凭证限定上行允许传出的信息。例如允许本机原声转字幕、只向服务传字幕时，上行仍然只能发送字幕。不要在声明里写配置名称、密钥或本地路径。
 
 `Proposed` 事件的 `Path` 记录选中的输入和有序步骤，`SelectionReason` 和 `Timing` 是本端复算的理由与合计。`Exchange.Channel` 在发布方核对本机处理后的首段上行，在接收方核对末段下行。双方核对提案后调用 `Exchange.Accept`，收到 `Ready` 再用 `Exchange.Ready` 取得选中的发布凭证或接收连接。加入已有共享上行时可用 `Endpoint.OnChannel(id)` 限定已获选的同一通道，仍需为新接收者独立协商。用完关闭交付的连接和 `Exchange`。
 
-若 `Exchange.AtReceiver(event)` 为真，整条路径在接收端本机完成，通道名为空。双方仍需确认。核实 `Ready` 后，`Selection.AtReceiver` 为真，只有接收方得到 `Choice`，双方都没有数据连接或发布凭证。发布方释放待用订阅并调用 `Session.Finish`，接收方完成后也调用 `Finish`。中途撤回使用 `Session.Cancel`。只有一方完成时协商仍有效。
-
-同一次 `Proposal` 可以包括同源的结果和原始输入副本。默认优先交付现成结果。无法交付时，可以使用独立获准的其他处理，不会自动改为上传原声。
-
-对整条流发起 `RequestCandidates` 时，若 `Source.Utterance` 为空且接收方提交了获准的处理，底座会设置 `Request.CompareLocal`。即使发布方已经在输出目标格式，接收端的处理也会参与端到端延迟比较。针对已标识的单次发言，或接收端已经持有所需结果时，仍优先直接交付。普通请求省略此字段。启用比较前，请同步升级两端和服务端，三方都要复算并核对同一份提案。
+同一次 `Proposal` 可以包括同一来源的已有结果和原始输入副本。若现成结果能原样交付，优先使用它，避免再次调用模型。若结果无法交付，才考虑本次已经获准的其他处理。例如发布者的译文无法转发时，接收者仍能用自己已有的原声副本和自己已批准的模型。这个选择不会自动改为上传原声。三方都要复算，涉及这种选择时请一起升级协商端和服务端，消息格式保持不变。
 
 `Ended` 的 `Reason` 保留原始原因码。对于 `no_route`，本机核对提案并确认无路后，`SelectionReason` 会区分无法连成完整路径与已有候选全部被排除，并按声明顺序最多列出三类不同原因。查看逐项记录可用 `event.Proposal.Decision()`，在返回 `routing.ErrNoRoute` 时读取 `Paths[i].Excluded`。没有提案或没有经过核对时不要从远端文字推断具体原因。
 
@@ -202,8 +196,6 @@ B 用 `Display` 分发快照。未选中的连接仍归调用方管理。所选�
 ## 关联来源和记录时间
 
 `vox flow` 和 `vox translate` 的标准输入可能经过转发或加工，协商时保留未知的前段耗时。已知的传输和处理时间仍分别记录。通过 Go 接口提供确切原始输入时可用 `routing.Original`。JSON 耗时中指定了 `Basis` 为 `measured` 或 `estimated` 时，必须同时提供非空的 `Duration`（纳秒）。明确填 `0` 表示已知零。无法计时时省略该项。
-
-接收端在本机完成的需求不会触发命令行发布方上传，也不计入等待上传的接收人数。发布方继续等待其他实际需要传输的请求，直到退出或传输结束。
 
 `routing.Source` 记录会话、原始来源、音轨以及已知的说话人和发言标识。同源副本沿用同一份 `Source`，用不同的 `Input.ID` 和 `At` 标明取得方式和所在节点。`SameUtterance` 要求原始发言标识存在且来源完全一致。混合音轨保留自己的标识，两个模型偶然相同的字幕编号不能用来关联发言。
 

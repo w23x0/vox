@@ -77,7 +77,6 @@ type Message struct {
 	Paused              bool              `json:"paused,omitempty"`
 	Status              string            `json:"status,omitempty"`
 	Negotiation         string            `json:"negotiation,omitempty"`
-	LocalOnly           bool              `json:"localOnly,omitempty"` // 协商订阅只在宿主保留结果，进程不接收正文
 	Revision            uint64            `json:"revision,omitempty"`
 	Choice              string            `json:"choice,omitempty"`
 }

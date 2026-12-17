@@ -46,7 +46,6 @@ type flowState struct {
 	Payment   routing.Payment `json:"payment,omitempty"`
 	Sending   bool            `json:"sending"`
 	Active    bool            `json:"active"`
-	LocalOnly bool            `json:"localOnly,omitempty"`
 	Track     string          `json:"track"`
 	Kind      string          `json:"kind"`
 	Language  string          `json:"language,omitempty"`
@@ -119,8 +118,7 @@ func run(input io.Reader, output io.Writer) error {
 		if !ok {
 			return nil
 		}
-		action := command(m)
-		if action != "connect" && action != "connectWithLocal" {
+		if command(m) != "connect" {
 			continue
 		}
 		conf, e := load(first.Settings, id)
@@ -128,7 +126,6 @@ func run(input io.Reader, output io.Writer) error {
 			state = e.Error()
 			continue
 		}
-		conf.compare = action == "connectWithLocal"
 		send.panel(panelState{Phase: "connecting", Server: conf.address})
 		state = conf.serve(ctx, in, send, &serial)
 	}
@@ -139,7 +136,6 @@ type config struct {
 	session node.DialOptions
 	grants  []node.DialOptions
 	rate    int
-	compare bool
 }
 
 func token(path string, id *stream.Identity) (node.DialOptions, *stream.Token, error) {
