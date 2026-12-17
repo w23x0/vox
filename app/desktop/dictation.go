@@ -49,8 +49,7 @@ var ErrMicrophoneGone = errors.New("选的麦克风现在不在，请更换设�
 // 录音来源。
 const (
 	SourceHotkey = "hotkey"
-	SourceWindow = "window" // 界面上的按钮：这时焦点在 Vox 窗口自己身上，不自动粘贴
-	SourceTray   = "tray"   // 托盘菜单：焦点还在用户原来的窗口上，照设置粘贴
+	SourceWindow = "window" // 命令或界面按钮：焦点不在用户要输入的地方，不自动粘贴
 )
 
 // Microphones 是界面上选麦克风用的设备列表。
@@ -87,7 +86,7 @@ const (
 // vadThreshold 是一帧（20 ms）均方值的门限：−45 dBFS。
 var vadThreshold = math.Pow(32768*math.Pow(10, -45.0/20), 2)
 
-// DictationStatus 是语音输入的实时状态，界面和托盘按它显示。
+// DictationStatus 是语音输入的实时状态，界面按它显示。
 type DictationStatus struct {
 	State   string           `json:"state"`             // idle / recording / transcribing
 	Source  string           `json:"source,omitempty"`  // 正在录的这段是热键还是界面按钮开始的
@@ -615,7 +614,7 @@ func micName(id string) string {
 }
 
 // hotkeyReleased 处理热键松开：正在录的是按住说话开始的那段就结束它；其他情况（按一下开始的用法、
-// 从窗口或托盘开始的录音）不管。
+// 从命令或界面开始的录音）不管。
 func (c *Core) hotkeyReleased() {
 	c.dict.mu.Lock()
 	r := c.dict.rec

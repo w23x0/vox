@@ -858,29 +858,6 @@ func TestMicrophoneChoice(t *testing.T) {
 	}
 }
 
-// 托盘开始的录音：照设置粘贴（焦点还在用户的窗口上）；托盘里再点开始不会另起一段。
-func TestTrayRecording(t *testing.T) {
-	noPortal(t)
-	h := newHarness(t)
-	before := h.core.Dictation().Last
-	if _, err := h.core.Call("record", json.RawMessage(`{"action":"start","source":"tray"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if s := h.core.Dictation(); s.State != "recording" || s.Source != SourceTray {
-		t.Fatalf("托盘开始：%+v", s)
-	}
-	h.core.Call("record", json.RawMessage(`{"action":"start","source":"tray"}`))
-	time.Sleep(400 * time.Millisecond)
-	h.core.Call("record", json.RawMessage(`{"action":"stop","source":"tray"}`))
-	r := h.waitResult(before)
-	if r.Message != "已粘贴（ydotool）" || h.rec.count() != 1 {
-		t.Fatalf("托盘录音：%+v（打开设备 %d 次）", r, h.rec.count())
-	}
-	if _, err := h.core.Call("record", json.RawMessage(`{"action":"start","source":"hotkey"}`)); err == nil {
-		t.Fatal("界面不能冒充热键来源")
-	}
-}
-
 // 历史条数上限：多出来的旧记录删掉，读不懂的行不算条数、原样留在原处；调小上限时立刻生效。
 func TestHistoryLimit(t *testing.T) {
 	noPortal(t)

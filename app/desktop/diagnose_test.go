@@ -40,9 +40,6 @@ func TestDiagnose(t *testing.T) {
 	if c := checkOf(d, "剪贴板 / 粘贴"); c.Status != "ok" {
 		t.Fatalf("工具：%+v", c)
 	}
-	if c := checkOf(d, "托盘"); c.Status != "warn" {
-		t.Fatalf("托盘：%+v", c)
-	}
 
 	h.rec.set(func(f *fakeRecorder) { f.mics = []audio.Device{{ID: "m1", Name: "内置麦克风", Default: true}} })
 	h.call("updateSettings", map[string]string{"microphone": "gone"})

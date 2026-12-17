@@ -148,8 +148,8 @@ func TestAutoStopRace(t *testing.T) {
 	}
 }
 
-// 仅在开启保留、有录音且空闲时允许重试。结果只复制，失败时通知。
-func TestTrayRetry(t *testing.T) {
+// 仅在开启保留、有录音且空闲时允许重试。结果只复制。
+func TestRetryKeptAudio(t *testing.T) {
 	noPortal(t)
 	h := newHarness(t)
 	if h.core.dictationStatus().Retryable {
@@ -175,26 +175,23 @@ func TestTrayRetry(t *testing.T) {
 	h.up.set(func(u *upstream) { u.reply = nil })
 	h.tools.take()
 	before := h.core.Dictation().Last
-	h.call("retry", map[string]string{"source": "tray"})
+	h.call("retry", nil)
 	if h.core.dictationStatus().Retryable {
 		t.Fatal("识别中不能再重新识别")
 	}
 	r := h.waitResult(before)
 	if !r.OK || !strings.Contains(r.Message, "不自动粘贴") {
-		t.Fatalf("托盘重新识别：%+v", r)
+		t.Fatalf("重新识别：%+v", r)
 	}
 	if got := h.tools.take(); len(got) != 1 || !strings.HasPrefix(got[0], "wl-copy:") {
 		t.Fatalf("只复制：%v", got)
 	}
-	// 关闭保留录音后再重试，应当报错并发通知。
+	// 关闭保留录音后再重试，应当报错。
 	h.call("updateSettings", map[string]bool{"keepAudio": false})
 	if h.core.dictationStatus().Retryable {
 		t.Fatal("关掉保留后不能重新识别")
 	}
-	if err := h.callErr("retry", map[string]string{"source": "tray"}); err == nil {
-		t.Fatal("没有保留的录音时应当报错")
-	}
-	if n := h.notifications(); len(n) == 0 || !strings.Contains(n[len(n)-1], "保留最近一段录音") {
-		t.Fatalf("托盘重新识别失败应当通知：%v", n)
+	if err := h.callErr("retry", nil); err == nil || !strings.Contains(err.Error(), "保留最近一段录音") {
+		t.Fatal("没有保留的录音时应当报错", err)
 	}
 }

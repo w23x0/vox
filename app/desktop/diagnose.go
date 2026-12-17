@@ -18,7 +18,7 @@ import (
 	"github.com/w23x0/Vox/transcribe"
 )
 
-// 自检：和 dictate doctor 用途相近，但只看桌面客户端用得到的几项（设置、识别模型和密钥、麦克风、全局热键、剪贴板 / 粘贴、托盘），
+// 自检：和 dictate doctor 用途相近，但只看桌面客户端用得到的几项（设置、识别模型和密钥、麦克风、全局热键、剪贴板 / 粘贴），
 // 都用已有的状态，不录音、不调识别服务、不碰剪贴板，每项给一句能照着做的提示。
 //
 // 识别通路测试（TestModel）需要显式调用，会发一段合成的 1 秒正弦音（不是用户录音）给选的识别模型，
@@ -124,11 +124,6 @@ func (c *Core) Diagnose() Diagnosis {
 		add("剪贴板 / 粘贴", "ok", tools, "")
 	}
 
-	if c.Tray() {
-		add("托盘", "ok", "检测到托盘服务", "")
-	} else {
-		add("托盘", "warn", "未检测到可用的托盘服务", "请检查桌面面板是否支持 StatusNotifierItem")
-	}
 	return d
 }
 

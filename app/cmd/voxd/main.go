@@ -77,7 +77,6 @@ func serve() error {
 	defer core.Close()
 	ctx, quit := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer quit()
-	core.WatchTray(ctx, nil)
 	core.Start()
 	go inst.Serve(func(method string, params json.RawMessage) (any, error) {
 		if method == "quit" {

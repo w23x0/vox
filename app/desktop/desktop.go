@@ -49,7 +49,6 @@ type Core struct {
 	kept      *keptAudio
 	autostart Autostart
 	started   time.Time
-	tray      atomic.Bool
 
 	recorder Recorder
 	output   Output
@@ -219,25 +218,11 @@ func (c *Core) Close() {
 // SetWindowOpen 由外壳在开窗、关窗时调用：窗口关着时语音输入失败会发桌面通知。
 func (c *Core) SetWindowOpen(open bool) { c.windowOpen.Store(open) }
 
-// WatchTray 盯着会话总线上的托盘服务，托盘可用性变化时更新 Tray() 并调用 changed（可为 nil）。
-// 先同步查一次再返回；ctx 结束时停止。没有会话总线时当作没有托盘。
-func (c *Core) WatchTray(ctx context.Context, changed func(bool)) {
-	watchTray(ctx, func(ok bool) {
-		if c.tray.Swap(ok) != ok && changed != nil {
-			changed(ok)
-		}
-	})
-}
-
-// Tray 报告现在有没有能显示托盘图标的面板。
-func (c *Core) Tray() bool { return c.tray.Load() }
-
 // State 是桌面服务的状态，不含密钥。
 type State struct {
 	Shell         string             `json:"shell"`
 	PID           int                `json:"pid"`
 	Started       time.Time          `json:"started"`
-	Tray          bool               `json:"tray"`
 	Autostart     AutostartState     `json:"autostart"`
 	Channels      ChannelsState      `json:"channels"`
 	Protocols     []channel.Protocol `json:"protocols"`
@@ -255,7 +240,7 @@ type State struct {
 // State 读取当前状态。
 func (c *Core) State() State {
 	b := c.current()
-	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started, Tray: c.Tray(),
+	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
 		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
 		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.dictationStatus(), HistoryPath: c.history.path,
 		KeptAudio: c.kept.info(), KeptAudioDir: c.kept.dir}
@@ -339,7 +324,7 @@ func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
 		}
 	}
 	c.emit("changed", nil)
-	c.dictationChanged() // 托盘的「重新识别上一段」跟着保留录音的开关变
+	c.dictationChanged() // 能不能重新识别上一段，跟着保留录音的开关变
 	return st, err
 }
 
@@ -456,22 +441,14 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 	case "record":
 		var p struct {
 			Action string `json:"action"`
-			Source string `json:"source"` // window（缺省，界面按钮）或 tray（托盘菜单）
 		}
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		switch p.Source {
-		case "":
-			p.Source = SourceWindow
-		case SourceWindow, SourceTray:
-		default:
-			return nil, fmt.Errorf("record 的 source 只能是 window / tray，收到 %q", p.Source)
-		}
 		switch p.Action {
 		case "start":
 			// 失败原因已经记在语音输入状态里，界面按状态显示
-			_ = c.StartRecording(p.Source)
+			_ = c.StartRecording(SourceWindow)
 		case "stop":
 			c.StopRecording()
 		case "cancel":
@@ -481,23 +458,10 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		}
 		return c.dictationStatus(), nil
 	case "retry":
-		var p struct {
-			Source string `json:"source"`
-		}
-		if err := decode(params, &p); err != nil {
+		if err := decode(params, &struct{}{}); err != nil {
 			return nil, err
 		}
-		switch p.Source {
-		case "":
-			p.Source = SourceWindow
-		case SourceWindow, SourceTray:
-		default:
-			return nil, fmt.Errorf("retry 的 source 只能是 window / tray，收到 %q", p.Source)
-		}
-		if err := c.Retry(p.Source); err != nil {
-			if p.Source == SourceTray {
-				c.fail(err) // 托盘没有地方显示返回的错误：记进状态，窗口关着时发通知
-			}
+		if err := c.Retry(SourceWindow); err != nil {
 			return nil, err
 		}
 		return c.dictationStatus(), nil
