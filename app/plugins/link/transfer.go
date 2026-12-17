@@ -242,13 +242,32 @@ func (x *connection) drop(t *transfer) {
 	}
 }
 
-// connection 视图可发送 {"stop":"flow-3"}，附带 receiver 时仅撤回该成员。
-func (x *connection) stopEvent(m plugin.Message) {
+// 事件只处理当前视图中的具体端口。重选、撤权或重连后不复用旧端口号。
+func (x *connection) transferEvent(m plugin.Message) {
 	var action struct {
 		Stop     string `json:"stop"`
 		Receiver string `json:"receiver"`
+		Receive  string `json:"receive"`
 	}
-	if m.ID != "connection" || plugin.Decode(m.Value, &action) != nil || action.Stop == "" {
+	if m.ID != "connection" || plugin.Decode(m.Value, &action) != nil {
+		return
+	}
+	if action.Receive != "" {
+		// 只允许显式选择尚未提交本机候选的接收项。拒绝或停止订阅不等于申请下行。
+		if action.Stop != "" || action.Receiver != "" {
+			return
+		}
+		for _, t := range x.links {
+			if t.port == action.Receive && !t.ep.Sending() && t.subscription() && t.revision == 0 && !t.active {
+				x.drop(t)
+				x.requestNetwork(t.ep)
+				x.update()
+				return
+			}
+		}
+		return
+	}
+	if action.Stop == "" {
 		return
 	}
 	for _, t := range x.links {

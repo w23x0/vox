@@ -124,7 +124,7 @@ func (c config) serve(ctx context.Context, in <-chan plugin.Message, send emit, 
 					x.subscribe()
 					x.update()
 				default:
-					x.stopEvent(m)
+					x.transferEvent(m)
 				}
 			case "candidates":
 				for _, t := range x.links {
@@ -198,13 +198,17 @@ func (x *connection) subscribe() {
 			x.bind(t)
 			continue
 		}
-		ex, err := ep.Request(x.ctx, x.dial)
-		if err != nil {
-			x.fail(ep, "", "没有可用的接收通道，请检查网络和授权。")
-			continue
-		}
-		x.requests[ex.ID()] = &request{ep: ep, exchange: ex}
+		x.requestNetwork(ep)
 	}
+}
+
+func (x *connection) requestNetwork(ep *flowgw.Endpoint) {
+	ex, err := ep.Request(x.ctx, x.dial)
+	if err != nil {
+		x.fail(ep, "", "没有可用的接收通道，请检查网络和授权。")
+		return
+	}
+	x.requests[ex.ID()] = &request{ep: ep, exchange: ex}
 }
 
 func (x *connection) dial(ctx context.Context) (stream.Conn, error) {
