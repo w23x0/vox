@@ -165,6 +165,7 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ internal/fakeportal/  测试用的 GlobalShortcuts 服务
   ├─ cmd/voxpipe/   命令行流水线
   ├─ cmd/voxd/      常驻程序：语音输入和插件，用命令控制
+  ├─ ui/            Electron 窗口。目前只有外观和示例内容，还没有接 voxd
   ├─ plugin/        插件清单和 JSON 行协议
   └─ plugins/       字幕便笺、OSC 聊天框和协作连接的进程实现
 ```
