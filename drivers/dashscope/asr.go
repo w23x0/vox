@@ -248,6 +248,10 @@ func (m *asrModel) Run(ctx context.Context, c contract.Call) error {
 	case asrFiletrans:
 		text, err = m.filetrans(ctx, c, wav, p)
 	}
+	// 录音里没人说话时，服务用错误而不是空文字回答（真测 qwen-audio-3.1-asr-flash 如此）。
+	if err != nil && strings.Contains(err.Error(), "ASR_RESPONSE_HAVE_NO_WORDS") {
+		text, err = "", nil
+	}
 	if err != nil {
 		return err
 	}

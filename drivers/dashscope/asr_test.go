@@ -486,3 +486,25 @@ func TestASRBadInput(t *testing.T) {
 		t.Fatal("enable_itn on realtime must be rejected")
 	}
 }
+
+// 2026-12-17 真测：只有正弦音的录音，服务回 HTTP 400 和这个错误码，不是空文字。
+func TestASRNoWordsIsEmptyText(t *testing.T) {
+	reply := `{"request_id":"r","code":"CLIENT_ERROR","message":"ASR_RESPONSE_HAVE_NO_WORDS"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, reply)
+	}))
+	defer srv.Close()
+	c, sink, _ := pcmCall(contract.Unary, `{}`, 200)
+	if err := asrFor(t, "qwen-audio-3.1-asr-flash", srv.URL).Run(context.Background(), c); err != nil {
+		t.Fatal("没人说话不应算失败", err)
+	}
+	if got := onlyText(t, sink); got != "" {
+		t.Fatalf("应为空文字，实际 %q", got)
+	}
+	reply = `{"request_id":"r","code":"CLIENT_ERROR","message":"OTHER"}`
+	c, _, _ = pcmCall(contract.Unary, `{}`, 200)
+	if err := asrFor(t, "qwen-audio-3.1-asr-flash", srv.URL).Run(context.Background(), c); err == nil {
+		t.Fatal("其他错误仍应报出来")
+	}
+}
