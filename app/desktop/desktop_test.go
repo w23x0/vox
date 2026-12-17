@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func newCore(t *testing.T) (*Core, string) {
@@ -138,13 +137,24 @@ func TestClaim(t *testing.T) {
 	if _, err := Claim(dir); !errors.Is(err, ErrRunning) {
 		t.Fatal("第二个实例应当得到 ErrRunning：", err)
 	}
-	select {
-	case <-first.Activations():
-	case <-time.After(2 * time.Second):
-		t.Fatal("第一个实例没收到叫出窗口的请求")
+	go first.Serve(func(method string, params json.RawMessage) (any, error) {
+		if method != "echo" {
+			return nil, errors.New("不支持 " + method)
+		}
+		return params, nil
+	})
+	var got map[string]string
+	if err := Request(dir, "echo", map[string]string{"text": "你好"}, &got); err != nil || got["text"] != "你好" {
+		t.Fatal("常驻的实例没有回应", got, err)
+	}
+	if err := Request(dir, "other", nil, nil); err == nil || !strings.Contains(err.Error(), "不支持") {
+		t.Fatal("错误没有传回", err)
 	}
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if err := Request(dir, "echo", nil, nil); !errors.Is(err, ErrNotRunning) {
+		t.Fatal("退出后应报没有在运行", err)
 	}
 	again, err := Claim(dir)
 	if err != nil {

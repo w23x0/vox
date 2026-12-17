@@ -12,6 +12,8 @@ Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程�
 
 ## 从 Go 宿主调用
 
+不写 Go 也可以用常驻程序 [`voxd`](../../app/cmd/voxd/main.go)。它把下表的方法原样开放给命令行，例如 `voxd call enablePlugin '{"id":"vox.osc","enabled":true}'`。
+
 用 `desktop.New(desktop.Options{})` 创建核心，注册 `OnEvent` 后调用 `Start`，退出时调用 `Close`。`Start` 会探测全局热键服务并启动已启用的插件。`Core.Call(method, params)` 接受方法名和 JSON 参数。完整调用示例见 [TestEmbeddedPluginSnapshots](../../app/desktop/plugin_views_test.go)。
 
 | 方法 | 参数及行为 |

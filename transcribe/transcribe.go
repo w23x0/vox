@@ -14,8 +14,8 @@
 //
 // 热词、说话人分离、文本规范化这些 driver 支持的参数这里不开放；客户端真用到了再加。
 //
-// 验证：只用本地假的百炼服务测过（transcribe_test.go）。真调用 qwen-audio-3.1-asr-flash 的入口是
-// TestLiveWAV（VOX_LIVE_DASHSCOPE=1 才跑），这个接口本身**还没有真测过**。
+// 验证：2026-12-17 经 TestLiveWAV（VOX_LIVE_DASHSCOPE=1 才跑）真调过 qwen-audio-3.1-asr-flash，
+// 一段 1 秒多的英文录音识别正确。其他模型只用本地假的百炼服务测过。
 package transcribe
 
 import (

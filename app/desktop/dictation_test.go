@@ -485,7 +485,7 @@ func TestDictationFlow(t *testing.T) {
 	// 从窗口按钮开始的录音不自动粘贴（焦点在 Vox 自己身上）。
 	h.call("updateSettings", map[string]any{"output": "paste", "stripPunctuation": true, "sentenceBreak": true})
 	r = h.say(SourceWindow, 400*time.Millisecond)
-	if r.Text != "你好 世界" || !strings.HasPrefix(r.Message, "已复制到剪贴板（从 Vox 窗口里开始") {
+	if r.Text != "你好 世界" || !strings.HasPrefix(r.Message, "已复制到剪贴板（不是用热键开始") {
 		t.Fatalf("窗口录音：%+v", r)
 	}
 	if got := h.tools.take(); len(got) != 1 {

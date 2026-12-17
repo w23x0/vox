@@ -4,32 +4,46 @@ package desktop
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 )
 
 // 单实例：运行目录里一把 flock 锁 + 一个 unix 套接字。
 //
-// 拿到锁的进程就是常驻的那个，在套接字上等「叫出窗口」的请求。后起的进程拿不到锁，就连套接字发
-// activate，对方回 ok 后自己退出。锁由内核在进程退出（包括崩溃、被杀）时自动释放，所以不会有残留的锁；
-// 残留的套接字文件在下一个拿到锁的进程监听前删掉。锁文件以 O_CLOEXEC 打开（Go 的缺省），
-// 外壳起的子进程（WebKit、Chromium 的辅助进程）不会继承这把锁。
+// 拿到锁的进程就是常驻的那个。后起的进程拿不到锁，用 Request 经套接字请它做事：一个连接一个请求，
+// 请求和回复各是一行 JSON。能连上的只有同一个用户（目录权限 0700）。锁由内核在进程退出（包括崩溃、被杀）
+// 时自动释放，所以不会有残留的锁；残留的套接字文件在下一个拿到锁的进程监听前删掉。锁文件以 O_CLOEXEC
+// 打开（Go 的缺省），插件等子进程不会继承这把锁。
 
-// ErrRunning 表示已经有一个 Vox 在常驻，并且已经叫它把窗口拿出来了。
-var ErrRunning = errors.New("desktop: Vox 已经在运行")
+// ErrRunning 表示已经有一个 Vox 在常驻，ErrNotRunning 表示没有。
+var (
+	ErrRunning    = errors.New("desktop: Vox 已经在运行")
+	ErrNotRunning = errors.New("desktop: Vox 没有在运行")
+)
+
+const maxRequest = 4 << 20
 
 // Instance 是拿到单实例锁的进程。
 type Instance struct {
-	lock     *os.File
-	ln       net.Listener
-	sock     string
-	activate chan struct{}
+	lock *os.File
+	ln   net.Listener
+	sock string
+}
+
+type instanceRequest struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+type instanceReply struct {
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // RuntimeDir 是锁和套接字所在的目录：$XDG_RUNTIME_DIR/vox；没有时用系统临时目录下的 vox-<uid>。
@@ -40,7 +54,7 @@ func RuntimeDir() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("vox-%d", os.Getuid()))
 }
 
-// Claim 在 dir 里抢单实例锁。抢到返回 Instance；已有常驻的 Vox 时叫它开窗口，返回 ErrRunning。
+// Claim 在 dir 里抢单实例锁。抢到返回 Instance，接着要调用 Serve；已有常驻的 Vox 时返回 ErrRunning。
 func Claim(dir string) (*Instance, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -64,7 +78,7 @@ func Claim(dir string) (*Instance, error) {
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, err
 		}
-		return nil, activate(sock)
+		return nil, ErrRunning
 	}
 	os.Remove(sock)
 	ln, err := net.Listen("unix", sock)
@@ -72,15 +86,11 @@ func Claim(dir string) (*Instance, error) {
 		f.Close()
 		return nil, err
 	}
-	in := &Instance{lock: f, ln: ln, sock: sock, activate: make(chan struct{}, 1)}
-	go in.serve()
-	return in, nil
+	return &Instance{lock: f, ln: ln, sock: sock}, nil
 }
 
-// Activations 在别的进程请求叫出窗口时收到一个值（来不及处理的请求合并成一个）。
-func (in *Instance) Activations() <-chan struct{} { return in.activate }
-
-func (in *Instance) serve() {
+// Serve 处理别的进程发来的请求，直到 Close。call 会被并发调用。
+func (in *Instance) Serve(call func(method string, params json.RawMessage) (any, error)) {
 	for {
 		c, err := in.ln.Accept()
 		if err != nil {
@@ -88,18 +98,53 @@ func (in *Instance) serve() {
 		}
 		go func() {
 			defer c.Close()
-			c.SetDeadline(time.Now().Add(2 * time.Second))
-			line, err := bufio.NewReader(c).ReadString('\n')
-			if err != nil || strings.TrimSpace(line) != "activate" {
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			var r instanceRequest
+			if json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&r) != nil {
 				return
 			}
-			select {
-			case in.activate <- struct{}{}:
-			default:
+			// 处理时间不设上限：启用热键要等用户在桌面的对话框里选键。
+			var reply instanceReply
+			v, err := call(r.Method, r.Params)
+			if err == nil {
+				reply.Result, err = json.Marshal(v)
 			}
-			c.Write([]byte("ok\n"))
+			if err != nil {
+				reply = instanceReply{Error: err.Error()}
+			}
+			json.NewEncoder(c).Encode(reply)
 		}()
 	}
+}
+
+// Request 请 dir 里常驻的那个进程执行一个方法，result 可为 nil。没有常驻的 Vox 时返回 ErrNotRunning。
+func Request(dir, method string, params, result any) error {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	c, err := net.DialTimeout("unix", filepath.Join(dir, "desktop.sock"), time.Second)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+			return ErrNotRunning
+		}
+		return err
+	}
+	defer c.Close()
+	if err := json.NewEncoder(c).Encode(instanceRequest{Method: method, Params: raw}); err != nil {
+		return err
+	}
+	var reply instanceReply
+	if err := json.NewDecoder(bufio.NewReader(c)).Decode(&reply); err != nil {
+		return errors.New("desktop: 常驻的 Vox 没有给出结果，可能已经退出")
+	}
+	if reply.Error != "" {
+		return errors.New(reply.Error)
+	}
+	if result == nil {
+		return nil
+	}
+	return json.Unmarshal(reply.Result, result)
 }
 
 // Close 停止监听、删掉套接字、放开锁。
@@ -107,28 +152,4 @@ func (in *Instance) Close() error {
 	in.ln.Close()
 	os.Remove(in.sock)
 	return in.lock.Close() // 关掉文件即放开 flock
-}
-
-// activate 请求常驻的那个进程开窗口。对方可能刚拿到锁还没开始监听，所以重试一小会儿。
-func activate(sock string) error {
-	var last error
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		c, err := net.DialTimeout("unix", sock, time.Second)
-		if err != nil {
-			last = err
-			continue
-		}
-		c.SetDeadline(time.Now().Add(2 * time.Second))
-		_, err = c.Write([]byte("activate\n"))
-		var line string
-		if err == nil {
-			line, err = bufio.NewReader(c).ReadString('\n')
-		}
-		c.Close()
-		if err == nil && strings.TrimSpace(line) == "ok" {
-			return ErrRunning
-		}
-		last = err
-	}
-	return fmt.Errorf("desktop: 另一个 Vox 占着单实例锁但没有响应: %v", last)
 }

@@ -750,7 +750,7 @@ func (c *Core) process(j *job) {
 	case mode == OutputPaste && j.retry:
 		mode, note = OutputClipboard, "（重新识别的结果不自动粘贴，免得粘到别的窗口）"
 	case mode == OutputPaste && j.source == SourceWindow:
-		mode, note = OutputClipboard, "（从 Vox 窗口里开始的录音不自动粘贴，免得粘进 Vox 自己）"
+		mode, note = OutputClipboard, "（不是用热键开始的录音不自动粘贴，免得粘错窗口）"
 	}
 	if j.keepErr != "" {
 		note += "（没能保留这段录音：" + j.keepErr + "）"

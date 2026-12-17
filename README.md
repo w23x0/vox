@@ -9,7 +9,7 @@
 ## 架构概览
 
 - **底座库**：模型会话、帧、多租户、网关、节点之间的连接。不碰硬件，进程内调用和网络接口一致。别的程序经兼容接口（OpenAI / Anthropic 格式）调它。
-- **[`app/`](app/README.md)** 是独立的 Go 模块，提供设备接入、热键、处理与交付、插件宿主及命令行工具 `voxpipe`。外部程序和服务由各自的插件接入。当前没有图形客户端。
+- **[`app/`](app/README.md)** 是独立的 Go 模块，提供设备接入、热键、处理与交付、插件宿主及命令行工具 `voxpipe`。外部程序和服务由各自的插件接入。当前没有图形客户端，日常使用靠常驻的命令行程序 `voxd`。
 
 ---
 
@@ -33,14 +33,14 @@
 | 阿里云（`dashscope`） | **真测过**：OpenAI 兼容文本、`qwen3.8-livetranslate` 实时翻译、`qwen-audio-3.1-asr-flash` 整段识别（手动提交；分说话人只用单人音频试过）。其余识别模型、只出文字的翻译模式、短期令牌仅对照文档。账号只用免费额度（2026-12-11）：`qwen3.5-livetranslate` 额度已用完，`qwen3-asr-flash`（含 `-realtime`）报 `Arrearage` |
 | OpenAI（`openai`）/ Gemini（`gemini`） | 实时对话、实时翻译、识别、短期令牌**都仅对照文档 / SDK，未真测** |
 | `echo` | 内置调试驱动，不需要密钥 |
-| 整段录音识别（`transcribe`） | 只用本地假的百炼服务和单测验过；经它真调 `qwen-audio-3.1-asr-flash` **还没做**（入口 `TestLiveWAV`，默认跳过） |
+| 整段录音识别（`transcribe`） | **真测过** `qwen-audio-3.1-asr-flash`（2026-12-17，一段系统自带的短英文人声，入口 `TestLiveWAV`，默认跳过）。其他模型只用本地假服务验过 |
 | 边说边出字（`transcribe.Stream`） | 只用本地假模型、本地假的百炼实时识别服务（WebSocket，事件形状照文档）和隔离沙盒验过；**没连过真的实时识别服务**（`qwen3-asr` 系账号欠费） |
 | 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条 |
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
 | 节点之间（`talk`） | 已用测试模型和本机回环验证发送端自行调用或转发已有文字、接收端拒绝代调与原声。未验证跨设备 NAT 穿透 |
 | [多人协作](docs/dev/collaboration.md) | 同一会话可按来源收发文字、字幕、语音和图片，多个获准听者可共享一次代译。本机验证了听者独立处理、双方协商、回环 WebRTC 直连、授权中继及代译。命令行分进程验证了字幕中继、服务方额度代译和用户临时授权代译。百炼与 Gemini 使用模拟服务，协作连接插件已用本地服务验证字幕中继和三端共享一次服务方代译，尚未验证公网或真实厂商授权 |
 | `app/` 音频与 `voxpipe` | 依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio。音频在无头沙盒里测过 |
-| `app/desktop` | 通过本地模拟设备和模型验证录音、识别、重试、暂停外发、独立撤权和共享翻译。未验证真实桌面、物理麦克风或第三方应用 |
+| `app/desktop`、`voxd` | 通过本地模拟设备和模型验证录音、识别、重试、暂停外发、独立撤权和共享翻译。`voxd` 在隔离目录里验证了启动、命令、装插件和退出，并真连过一次阿里云。未验证真实桌面上的热键、粘贴、物理麦克风或第三方应用 |
 
 ### 已知限制
 
@@ -103,7 +103,20 @@ set -a; . ../.env; set +a
 ./bin/voxpipe -speak -to en           # 默认麦克风 → 虚拟麦克风
 ```
 
-### 3. 本机服务和插件
+### 3. voxd（语音输入和插件）
+
+常驻在后台，按热键说话，文字进当前窗口。需要 Linux，桌面要支持 GlobalShortcuts portal（KDE、Hyprland 等）。
+
+```sh
+cd app && go build -o ~/.local/bin/voxd ./cmd/voxd
+voxd                                  # 常驻，以下命令在另一个终端运行
+voxd key                              # 粘贴阿里云百炼的密钥，不会显示
+voxd set model=dashscope/qwen-audio-3.1-asr-flash
+voxd hotkey on                        # 在桌面弹出的窗口里选按键
+voxd status                           # voxd help 列出全部命令
+```
+
+### 4. 插件验证
 
 在仓库根目录运行以下命令，使用临时配置、本地回环和模拟模型验证字幕分发与多人协作。插件测试需要 Python 3。
 
@@ -151,6 +164,7 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ desktop/       Go 桌面服务、语音输入、实时翻译和插件宿主
   ├─ internal/fakeportal/  测试用的 GlobalShortcuts 服务
   ├─ cmd/voxpipe/   命令行流水线
+  ├─ cmd/voxd/      常驻程序：语音输入和插件，用命令控制
   ├─ plugin/        插件清单和 JSON 行协议
   └─ plugins/       字幕便笺、OSC 聊天框和协作连接的进程实现
 ```
