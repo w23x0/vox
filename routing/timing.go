@@ -1,6 +1,9 @@
 package routing
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +22,28 @@ const (
 type Delay struct {
 	Duration time.Duration
 	Basis    Basis
+}
+
+// UnmarshalJSON 用指针区分显式零和缺失或为 null 的 Duration。
+// 自定义解码时，外层的 DisallowUnknownFields 不会传入这里。
+func (d *Delay) UnmarshalJSON(data []byte) error {
+	var v struct {
+		Duration *time.Duration
+		Basis    Basis
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return err
+	}
+	delay := Delay{Basis: v.Basis}
+	if v.Duration != nil {
+		delay.Duration = *v.Duration
+	} else if v.Basis != "" {
+		return errors.New("声明计时依据时必须提供非空的 Duration")
+	}
+	*d = delay
+	return nil
 }
 
 func (d Delay) Known() bool { return d.Basis == Measured || d.Basis == Estimated }
