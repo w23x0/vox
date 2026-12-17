@@ -28,8 +28,17 @@ func translationModel(profile, label, why string, spec *contract.Spec) (Translat
 	return TranslationModel{Profile: profile, Label: label, Rate: spec.AudioIn.Rate, Playback: pipeline.MonoPCM16(spec.AudioOut), Ability: *spec.LiveTranslate, Unavailable: why}, true
 }
 
-// 只声明本次指定的直连模型和个人额度，不展开候选路线。译音需要额外的明确选择。
-func (c *Core) translation(profile, language string, playback bool) (localTransform, error) {
+// 同一个实时翻译模型可以按需要产出的类别打开。译音会让模型多生成声音，
+// 只有需求确实要语音，或用户选择直接播放时才开启。
+const (
+	translateCaptions = "captions"
+	translateVoice    = "voice"
+	translatePlayback = "captions+playback"
+)
+
+// 只声明本次指定的直连模型和个人额度，不展开候选路线。
+func (c *Core) translation(profile, language, variant string) (localTransform, error) {
+	playback, spoken := variant == translatePlayback, variant != translateCaptions
 	config := c.current()
 	binding, ok := c.tenant.BindProfile(profile)
 	if !ok {
@@ -37,21 +46,39 @@ func (c *Core) translation(profile, language string, playback bool) (localTransf
 	}
 	pi := binding.Info()
 	m, ok := translationModel(profile, "", "", pi.Spec)
-	if !ok || !m.Ability.CanTarget(language, !playback) {
+	if !ok || !m.Ability.CanTarget(language, !spoken) {
 		return localTransform{}, errors.New("模型不支持所选语种或输出方式")
 	}
 	sys, hasAudio := c.recorder.(listenAudio)
-	if playback && (!hasAudio || !m.Playback) {
+	if spoken && !m.Playback {
+		return localTransform{}, errors.New("这个模型不能生成译音")
+	}
+	if playback && !hasAudio {
 		return localTransform{}, errors.New("无法播放这个模型的译音")
 	}
-	transform := localTransform{
+	captions := localTransform{
 		model: routing.Model{At: localNode, Name: profile, Payment: routing.Own, Authorized: true, Available: true,
 			Input: routing.Info{Kind: routing.Voice}, Output: routing.Info{Kind: routing.Captions, Language: language}},
 		generation: binding.Generation(), current: func() bool { return c.built.Load() == config && binding.Valid() },
-		name: "译文", autoSource: true, config: config, variant: "captions", inputRate: m.Rate,
+		name: "译文", autoSource: true, config: config, variant: translateCaptions, inputRate: m.Rate,
 	}
-	if playback {
-		transform.variant = "captions+playback"
+	// 不能只出文字的模型总会生成译音，已经付过费的声音也可以直接供别的需求使用。
+	audio := spoken || m.Playback && !m.Ability.TextOnly && m.Ability.CanTarget(language, false)
+	var voice localTransform
+	if audio {
+		voice = captions
+		voice.name, voice.variant, voice.rate = "译音", translateVoice, pi.Spec.AudioOut.Rate
+		voice.model.Output.Kind = routing.Voice
+	}
+	transform := captions
+	if variant == translateVoice {
+		transform = voice
+		transform.also = []localTransform{captions}
+	} else {
+		transform.variant = variant
+		if audio {
+			transform.also = []localTransform{voice}
+		}
 	}
 	transform.open = func(ctx context.Context, input <-chan contract.Frame, emit func(contract.Frame) error) (localRun, error) {
 		ctx, stop := context.WithCancelCause(ctx)
@@ -71,11 +98,20 @@ func (c *Core) translation(profile, language string, playback bool) (localTransf
 				player.Close()
 			}
 		}
-		raw := pipeline.TranslationParams("", language, playback, &m.Ability)
+		raw := pipeline.TranslationParams("", language, spoken, &m.Ability)
 		// 与文件、设备输入共用同一套背压和收尾处理。宿主只开放本次获准的输出。
-		captions := pipeline.To(routing.Captions, pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error { return emit(f) }))
+		deliver := pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error {
+			if len(f.Data) == 0 {
+				return nil // 空的声音帧没有内容可交付，不能当成处理出错
+			}
+			return emit(f)
+		})
+		captions := pipeline.To(routing.Captions, deliver)
 		captions.Role = contract.CaptionTarget
 		plan := pipeline.Plan{Input: pipeline.Frames(m.Rate, input), Outputs: []pipeline.Output{captions}}
+		if audio {
+			plan.Outputs = append(plan.Outputs, pipeline.To(routing.Voice, deliver))
+		}
 		if player != nil {
 			plan.Outputs = append(plan.Outputs, pipeline.To(routing.Voice, pipeline.SinkFunc(func(_ context.Context, f contract.Frame) error { player.Write(f.Data); return nil })))
 		}

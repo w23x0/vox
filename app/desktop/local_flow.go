@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -28,6 +29,7 @@ type localTransform struct {
 	generation uint64      // 同名模型重新打开后不能沿用旧调用
 	current    func() bool // 候选等待确认时配置可能已经改变
 	open       func(context.Context, <-chan contract.Frame, func(contract.Frame) error) (localRun, error)
+	also       []localTransform // 同一次调用还会产生的其他类别，各自成流，只用其产出说明
 }
 
 type localRun func() error
@@ -53,15 +55,24 @@ type processKey struct {
 }
 
 type localProcess struct {
-	key           processKey
-	timing        localTiming
-	input, output *liveStream
-	users         int
-	ctx           context.Context
-	stop          context.CancelCauseFunc
-	frames        chan contract.Frame
-	ready, done   chan struct{}
-	openErr       error // ready 关闭后读取
+	input       *liveStream
+	outputs     []*processOutput // 第一项是发起这次调用的需求，其余来自 localTransform.also
+	users       int
+	ctx         context.Context
+	stop        context.CancelCauseFunc
+	frames      chan contract.Frame
+	ready, done chan struct{}
+	openErr     error // ready 关闭后读取
+}
+
+// 一次调用可产出多类信息，例如译文和译音。每类单独成流、计时和授权，
+// 只有被选中的那一类会交付。
+type processOutput struct {
+	*localProcess
+	transform localTransform
+	key       processKey
+	timing    localTiming
+	stream    *liveStream
 }
 
 // 一份需求拥有其路径上每次处理的一份使用权。直接绑定现成流时路径为空，
@@ -72,7 +83,7 @@ type localResult struct {
 	stream        *liveStream
 	input         *liveStream
 	reason        string
-	steps         []*localProcess
+	steps         []*processOutput
 	exposed       bool
 	releaseSource func()
 	once          sync.Once
@@ -100,10 +111,7 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 	net := routing.Network{Inputs: []routing.Input{in}}
 	byModel := make(map[routing.Model]localTransform, len(allowed))
 	for _, t := range allowed {
-		t.origin = input
-		if t.autoSource && t.model.Input.Kind == in.Info.Kind && t.model.Input.Language == "" {
-			t.model.Input.Language = in.Info.Language
-		}
+		t = t.from(input, in.Info)
 		t.model.Elapsed = h.timings.estimate(t)
 		m := t.model
 		if m.At != localNode || m.Via != "" || m.Payment != routing.Own || t.open == nil ||
@@ -135,7 +143,7 @@ func (h *pluginHost) prepare(input *liveStream, want routing.Info, wantRate int,
 			rate = t.rate
 			if src != nil {
 				if proc := src.processing[t.key()]; proc != nil && proc.ctx.Err() == nil {
-					src = proc.output
+					src = proc.stream
 				} else {
 					src = nil
 				}
@@ -181,7 +189,7 @@ func (h *pluginHost) activate(plan *localPlan, index int, reason string) (*local
 		}
 	}
 	result := &localResult{id: h.number(), host: h, stream: plan.input, input: plan.input, reason: reason}
-	var previous *localProcess
+	var previous *processOutput
 	for _, step := range plan.decision.Paths[index].Steps {
 		// Network 没有通道，所有步骤均来自上面的明确声明。
 		t := plan.byModel[step.(routing.Model)]
@@ -190,21 +198,43 @@ func (h *pluginHost) activate(plan *localPlan, index int, reason string) (*local
 		p := s.processing[key]
 		if p == nil {
 			ctx, stop := context.WithCancelCause(h.ctx)
-			out := h.newStream(StreamInfo{Name: s.Name + " · " + t.name, Kind: plugin.KindName(key.want.Kind),
-				Language: key.want.Language, Rate: key.rate, Session: s.Session, Source: s.Source, Received: s.Received}, s.source)
-			p = &localProcess{key: key, input: s, output: out, ctx: ctx, stop: stop,
+			proc := &localProcess{input: s, ctx: ctx, stop: stop,
 				frames: make(chan contract.Frame, 100), ready: make(chan struct{}), done: make(chan struct{})}
-			out.producer = p
-			s.processing[key] = p
+			for _, t := range append([]localTransform{t}, t.also...) {
+				o := &processOutput{localProcess: proc, transform: t, key: t.key()}
+				o.stream = h.newStream(StreamInfo{Name: s.Name + " · " + t.name, Kind: plugin.KindName(o.key.want.Kind),
+					Language: o.key.want.Language, Rate: o.key.rate, Session: s.Session, Source: s.Source, Received: s.Received}, s.source)
+				o.stream.producer = o
+				proc.outputs = append(proc.outputs, o)
+				// 附带的产出不顶替已经单独运行的同类处理。
+				if s.processing[o.key] == nil {
+					s.processing[o.key] = o
+				}
+			}
+			p = proc.outputs[0]
 			upstream := previous
-			h.workers.Go(func() { h.runProcess(p, upstream, t) })
+			h.workers.Go(func() { h.runProcess(proc, upstream, t) })
 		}
 		p.users++
 		result.steps = append(result.steps, p)
-		result.stream = p.output
+		result.stream = p.stream
 		previous = p
 	}
 	return result, nil
+}
+
+// 绑定到本次输入。附带的产出来自同一次调用，输入条件相同。
+func (t localTransform) from(input *liveStream, info routing.Info) localTransform {
+	t.origin = input
+	if t.autoSource && t.model.Input.Kind == info.Kind && t.model.Input.Language == "" {
+		t.model.Input.Language = info.Language
+	}
+	also := make([]localTransform, len(t.also))
+	for i, a := range t.also {
+		also[i] = a.from(input, info)
+	}
+	t.also = also
+	return t
 }
 
 func (t localTransform) key() processKey {
@@ -273,8 +303,8 @@ func (r *localResult) detachLocked() []*localProcess {
 		p := r.steps[i]
 		p.users--
 		if p.users == 0 {
-			h.endProcess(p, context.Canceled)
-			wait = append(wait, p)
+			h.endProcess(p.localProcess, context.Canceled)
+			wait = append(wait, p.localProcess)
 		}
 	}
 	return wait
@@ -300,15 +330,21 @@ func (r *localResult) release() {
 }
 
 func (h *pluginHost) endProcess(p *localProcess, cause error) {
-	if p.input.processing[p.key] != p {
+	if first := p.outputs[0]; p.input.processing[first.key] != first {
 		return
 	}
-	delete(p.input.processing, p.key)
+	for _, o := range p.outputs {
+		if p.input.processing[o.key] == o {
+			delete(p.input.processing, o.key)
+		}
+	}
 	p.stop(cause)
-	h.endStream(p.output, cause)
+	for _, o := range p.outputs {
+		h.endStream(o.stream, cause)
+	}
 }
 
-func (h *pluginHost) runProcess(p, upstream *localProcess, t localTransform) {
+func (h *pluginHost) runProcess(p *localProcess, upstream *processOutput, t localTransform) {
 	var run localRun
 	var err error
 	if upstream != nil {
@@ -324,18 +360,20 @@ func (h *pluginHost) runProcess(p, upstream *localProcess, t localTransform) {
 	}
 	if err == nil {
 		run, err = t.open(p.ctx, p.frames, func(f contract.Frame) error {
-			if !matchesStream(p.output.Kind, f) {
+			i := slices.IndexFunc(p.outputs, func(o *processOutput) bool { return matchesStream(o.stream.Kind, f) })
+			if i < 0 {
 				return errors.New("本机处理返回了未获准的内容类型")
 			}
+			out := p.outputs[i]
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			if p.ctx.Err() != nil {
 				return context.Cause(p.ctx)
 			}
-			if h.timings.observe(t, &p.timing, f) {
+			if h.timings.observe(out.transform, &out.timing, f) {
 				h.signal()
 			}
-			h.publish(p.output, f)
+			h.publish(out.stream, f)
 			return nil
 		})
 	}

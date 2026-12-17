@@ -94,7 +94,11 @@ func (c *Core) bindOutput(b outputBinding) error {
 	if len(candidates.allowed) == 0 && len(candidates.unavailable) > 0 {
 		return errors.New(candidates.unavailable[0].Problem)
 	}
-	return c.plugins.bind(b.ID, b.Port, b.Revision, b.Stream, candidates.allowed...)
+	err = c.plugins.bind(b.ID, b.Port, b.Revision, b.Stream, candidates.allowed...)
+	if errors.Is(err, routing.ErrNoRoute) && len(candidates.unavailable) > 0 {
+		return errors.New(candidates.unavailable[0].Problem)
+	}
+	return err
 }
 
 type outputTransforms struct {
@@ -118,7 +122,7 @@ func (c *Core) outputTransforms(b outputBinding) (outputTransforms, error) {
 		h.mu.Unlock()
 		return result, err
 	}
-	lang := sub.language
+	lang, spoken := sub.language, sub.port.Kind == plugin.KindName(routing.Voice)
 	h.mu.Unlock()
 
 	// 读取配置、检查模型均在宿主锁外，开会话前另行复核配置快照。
@@ -140,12 +144,23 @@ func (c *Core) outputTransforms(b outputBinding) (outputTransforms, error) {
 		if lang == "" {
 			return result, errors.New("使用翻译模型需要明确目标语种")
 		}
-		t, err := c.translation(profile, lang, false)
-		if err != nil {
-			result.unavailable = append(result.unavailable, UnavailableProfile{Profile: profile, Problem: err.Error()})
-			continue
+		// 译文总是候选，可以再交给获准的其他处理。需求要语音时才加上译音。
+		variants := []string{translateCaptions}
+		if spoken {
+			variants = []string{translateVoice, translateCaptions}
 		}
-		result.allowed = append(result.allowed, t)
+		var problem error
+		for _, variant := range variants {
+			t, err := c.translation(profile, lang, variant)
+			if err == nil {
+				result.allowed = append(result.allowed, t)
+			} else if problem == nil {
+				problem = err
+			}
+		}
+		if problem != nil {
+			result.unavailable = append(result.unavailable, UnavailableProfile{Profile: profile, Problem: problem.Error()})
+		}
 	}
 	return result, nil
 }

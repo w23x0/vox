@@ -280,7 +280,7 @@ func TestListeningRejectsChangedConfiguration(t *testing.T) {
 	device := &testSource{}
 	c.recorder = device
 	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
-	tr, err := c.translation("live", "zh", true)
+	tr, err := c.translation("live", "zh", translatePlayback)
 	mustPlugin(t, err)
 	before := listenTestCalls.Load()
 	// 模拟选定模型后重建渠道，即便 profile 名称与声明未变也要重新获得授权。
@@ -306,7 +306,7 @@ func TestReplacementDoesNotAdoptLiveProcessing(t *testing.T) {
 		source := h.openStream(StreamInfo{Kind: "voice", Rate: 16000}, routing.Source{Session: "s", Origin: "a", Track: "mic"})
 		r := textReceiver(t, h, "sender", plugin.Private)
 		r.p.manifest.Outputs[0].Kind = "captions"
-		tr, err := c.translation("live", "zh", false)
+		tr, err := c.translation("live", "zh", translateCaptions)
 		mustPlugin(t, err)
 		old := requestLocal(t, h, source, tr.model.Output, tr)
 		h.mu.Lock()
@@ -345,7 +345,7 @@ func TestReplacementDoesNotAdoptLiveProcessing(t *testing.T) {
 		if msg := (<-r.out).msg; msg.Op != "end" || r.requests["read"].result != nil || r.requests["read"].problem == "" || old.steps[0].users != 1 || len(c.tenant.Sessions()) != 1 {
 			t.Fatal("复用了旧授权或中断已有处理", msg)
 		}
-		replacement, err := c.translation("live", "zh", false)
+		replacement, err := c.translation("live", "zh", translateCaptions)
 		mustPlugin(t, err)
 		next, option := prepare(replacement)
 		if next.Choice == stale.Choice || option.Elapsed != (routing.Timing{}) {

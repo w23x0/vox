@@ -141,7 +141,11 @@ func (c *Core) requestListening(o ListenOptions) (Listening, error) {
 	if !plugin.Language(o.Language) || o.Language == "" {
 		return Listening{}, errors.New("请填写目标语种")
 	}
-	t, err := c.translation(o.Profile, o.Language, o.Playback)
+	variant := translateCaptions
+	if o.Playback {
+		variant = translatePlayback
+	}
+	t, err := c.translation(o.Profile, o.Language, variant)
 	if err != nil {
 		return Listening{}, err
 	}

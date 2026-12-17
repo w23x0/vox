@@ -26,9 +26,9 @@ type liveStream struct {
 	done       chan struct{}
 	cause      error
 	exposures  int // 请求将处理结果提供给本机的使用者数量
-	processing map[processKey]*localProcess
+	processing map[processKey]*processOutput
 	prior      *timing.Sample // 只属于这一条 open 的输入，不按来源文字跨实例复用
-	producer   *localProcess  // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
+	producer   *processOutput // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
 }
 type captionKey struct{ role, id string }
 type captionLine struct {
@@ -263,7 +263,7 @@ func (h *pluginHost) newStream(info StreamInfo, source routing.Source) *liveStre
 		source.Track = strconv.FormatUint(info.ID, 10)
 	}
 	return &liveStream{StreamInfo: info, source: source, done: make(chan struct{}),
-		processing: map[processKey]*localProcess{}, finals: map[captionKey]bool{}}
+		processing: map[processKey]*processOutput{}, finals: map[captionKey]bool{}}
 }
 func (h *pluginHost) expose(s *liveStream) {
 	if !s.closed && h.streams[s.ID] == nil {
@@ -283,7 +283,7 @@ func (h *pluginHost) endStream(s *liveStream, cause error) {
 	s.cause = cause
 	close(s.done)
 	for _, p := range s.processing {
-		h.endProcess(p, cause)
+		h.endProcess(p.localProcess, cause)
 	}
 	if s.owner != nil {
 		delete(s.owner.inputs, s.input)
@@ -371,11 +371,16 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 		}
 	}
 	for _, p := range s.processing {
+		if p != p.outputs[0] {
+			continue // 同一次调用只送一次输入
+		}
 		select {
 		case p.frames <- f:
-			p.timing.begin()
+			for _, o := range p.outputs {
+				o.timing.begin()
+			}
 		default:
-			h.endProcess(p, errors.New("本机处理跟不上输入，已停止"))
+			h.endProcess(p.localProcess, errors.New("本机处理跟不上输入，已停止"))
 		}
 	}
 	if h.streams[s.ID] != s {
