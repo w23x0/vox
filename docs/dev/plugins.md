@@ -34,7 +34,7 @@
 
 ### 按个人目标语种请求结果
 
-个人目标语种由宿主保存在本机，与语音输入的识别提示分开。希望按用户选择显示字幕时，插件在未固定语种的输出端口上显式请求使用该设置。
+个人目标语种由宿主保存在本机，与 dictate 的识别提示分开。希望按用户选择显示字幕时，插件在未固定语种的输出端口上显式请求使用该设置。
 
 ```json
 {"op":"subscribe","id":"reader","stream":71,"usePersonalLanguage":true,"target":"本机阅读"}
@@ -138,7 +138,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 {"id":"board","name":"看板","html":"board.html","css":"board.css","script":"board.js","accepts":["text","image"]}
 ```
 
-`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)和[协作连接](../../app/plugins/link)的页面。Vox 自带的[语音输入页](../../app/ui/src/builtin/dictation.tsx)也用这套接口，只是文件随窗口打包。视图声明了 `accepts` 时，页头的「页面来源」按钮让用户逐路接入或移除获准的来源；插件自己不能替用户确认。
+`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)和[协作连接](../../app/plugins/link)的页面。Vox 自带的[dictate 页](../../app/ui/src/builtin/dictation.tsx)也用这套接口，只是文件随窗口打包。视图声明了 `accepts` 时，页头的「页面来源」按钮让用户逐路接入或移除获准的来源；插件自己不能替用户确认。
 
 | 接口 | 用途 |
 | --- | --- |

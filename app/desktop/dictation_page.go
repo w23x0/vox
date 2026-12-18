@@ -65,9 +65,9 @@ func (p *dictationPage) signal() {
 
 func (c *Core) addDictationPage() {
 	c.page = dictationPage{wake: make(chan struct{}, 1), stale: true, actions: make(chan dictationPageEvent, 16)}
-	m := plugin.Manifest{Version: plugin.Version, ID: dictationPageID, Name: "语音输入",
+	m := plugin.Manifest{Version: plugin.Version, ID: dictationPageID, Name: "dictate",
 		Description: "按热键说话，文字进当前窗口。",
-		Views:       []plugin.View{{ID: "main", Name: "语音输入", HTML: "dictation.html", CSS: "dictation.css", Script: "dictation.js"}}}
+		Views:       []plugin.View{{ID: "main", Name: "dictate", HTML: "dictation.html", CSS: "dictation.css", Script: "dictation.js"}}}
 	c.plugins.addBuiltin(m, c.dictationPageEvent)
 }
 
@@ -75,7 +75,7 @@ func (c *Core) addDictationPage() {
 func (c *Core) dictationPageEvent(_ string, value json.RawMessage) error {
 	var e dictationPageEvent
 	if err := decode(value, &e); err != nil {
-		return errors.New("语音输入页发来了无法识别的操作")
+		return errors.New("dictate 页发来了无法识别的操作")
 	}
 	select {
 	case c.page.actions <- e:
@@ -149,7 +149,7 @@ func (c *Core) dictationPageAction(e dictationPageEvent) error {
 		c.page.mu.Unlock()
 		reload()
 	default:
-		return errors.New("语音输入页没有说明要做什么")
+		return errors.New("dictate 页没有说明要做什么")
 	}
 	return nil
 }

@@ -20,7 +20,7 @@
 - **多租户与节点** 支持在配置文件中划分租户、设置会话上限，用 Ed25519 机器身份、能力凭证和撤销名单管理接入。`vox speak` / `vox -node` 支持向获准的个人节点直传文字。
 - **[多人协作与翻译服务](docs/dev/collaboration.md)** 可以只在听者本机翻译游戏语音。协作时按输入来源、可用通道和模型组合路线，核对授权后比较译文到达时间。同一份译文可以经不同通道送达，分别计时。自建服务端可分别启用协商、WebRTC 牵线、字幕中继和指定模型代译。
 - **`voxpipe`**（`app/cmd/voxpipe`）：命令行流水线。按程序抓音或用麦克风 → 调模型 → 字幕打在终端、声音输出到耳机或虚拟麦克风。
-- **桌面服务**（`app/desktop`）供 Go 程序嵌入，提供语音输入、实时翻译、配置、历史记录和[本机插件](docs/dev/plugins.md)。插件按来源和去向分别授权。暂停对外发送时，本机读取和接收仍可继续。
+- **桌面服务**（`app/desktop`）供 Go 程序嵌入，提供 dictate、实时翻译、配置、历史记录和[本机插件](docs/dev/plugins.md)。插件按来源和去向分别授权。暂停对外发送时，本机读取和接收仍可继续。
 
 ---
 
@@ -103,7 +103,7 @@ set -a; . ../.env; set +a
 ./bin/voxpipe -speak -to en           # 默认麦克风 → 虚拟麦克风
 ```
 
-### 3. voxd（语音输入和插件）
+### 3. voxd（dictate 和插件）
 
 常驻在后台，按热键说话，文字进当前窗口。需要 Linux，桌面要支持 GlobalShortcuts portal（KDE、Hyprland 等）。
 
@@ -161,10 +161,10 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ shortcuts/     全局热键（xdg-desktop-portal）
   ├─ pipeline/      流水线与断线重连
   ├─ captionfeed/   字幕快照格式 v1（jsonl 录制与回放）
-  ├─ desktop/       Go 桌面服务、语音输入、实时翻译和插件宿主
+  ├─ desktop/       Go 桌面服务、dictate、实时翻译和插件宿主
   ├─ internal/fakeportal/  测试用的 GlobalShortcuts 服务
   ├─ cmd/voxpipe/   命令行流水线
-  ├─ cmd/voxd/      常驻程序：语音输入和插件，用命令控制
+  ├─ cmd/voxd/      常驻程序：dictate 和插件，用命令控制
   ├─ ui/            Electron 窗口：总览、设置和插件自带的页面，数据来自 voxd
   ├─ plugin/        插件清单和 JSON 行协议
   └─ plugins/       字幕便笺、VRChat 聊天框和协作连接
