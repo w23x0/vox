@@ -140,7 +140,7 @@ func TestResidentCommands(t *testing.T) {
 	}
 	s.ok("没有记录", "", "history")
 	s.ok("识别模型", "", "doctor")
-	s.ok(`"plugins": []`, "", "call", "workspace")
+	s.ok(`"id": "vox.dictation"`, "", "call", "workspace") // 没装插件时也有自带的语音输入页
 	s.ok("已打开", "", "autostart", "on")
 	s.ok("已关闭", "", "autostart", "off")
 
@@ -178,7 +178,7 @@ func TestResidentPlugin(t *testing.T) {
 	s.ok("vox.osc", "", "call", "installPlugin", string(path))
 	s.ok("vox.osc", "", "call", "enablePlugin", `{"id":"vox.osc","enabled":true}`)
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if strings.Contains(s.ok("", "", "call", "workspace"), "聊天框 · 127.0.0.1:9000") {
+		if strings.Contains(s.ok("", "", "call", "workspace"), "游戏里附近的所有人") {
 			return
 		}
 		if time.Now().After(deadline) {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -18,7 +19,7 @@ import (
 // 单实例：运行目录里一把 flock 锁 + 一个 unix 套接字。
 //
 // 拿到锁的进程就是常驻的那个。后起的进程拿不到锁，用 Request 经套接字请它做事：一个连接一个请求，
-// 请求和回复各是一行 JSON。能连上的只有同一个用户（目录权限 0700）。锁由内核在进程退出（包括崩溃、被杀）
+// 请求和回复各是一行 JSON。例外是 events，连接一直开着，逐行推送状态变化，窗口用它。能连上的只有同一个用户（目录权限 0700）。锁由内核在进程退出（包括崩溃、被杀）
 // 时自动释放，所以不会有残留的锁；残留的套接字文件在下一个拿到锁的进程监听前删掉。锁文件以 O_CLOEXEC
 // 打开（Go 的缺省），插件等子进程不会继承这把锁。
 
@@ -35,6 +36,16 @@ type Instance struct {
 	lock *os.File
 	ln   net.Listener
 	sock string
+	// Watching 在第一个窗口开始接收事件和最后一个窗口断开时调用。在 Serve 之前设好。
+	Watching func(open bool)
+	mu       sync.Mutex
+	watchers map[*watcher]struct{}
+}
+
+// watcher 是一个接收事件的窗口。每种事件只留最新一份，窗口来不及读也不会拖住常驻进程。
+type watcher struct {
+	latest map[string]json.RawMessage
+	wake   chan struct{}
 }
 
 type instanceRequest struct {
@@ -103,6 +114,10 @@ func (in *Instance) Serve(call func(method string, params json.RawMessage) (any,
 			if json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&r) != nil {
 				return
 			}
+			if r.Method == "events" {
+				in.watch(c)
+				return
+			}
 			// 处理时间不设上限：启用热键要等用户在桌面的对话框里选键。
 			var reply instanceReply
 			v, err := call(r.Method, r.Params)
@@ -114,6 +129,84 @@ func (in *Instance) Serve(call func(method string, params json.RawMessage) (any,
 			}
 			json.NewEncoder(c).Encode(reply)
 		}()
+	}
+}
+
+type instanceEvent struct {
+	Event string          `json:"event"`
+	Data  json.RawMessage `json:"data,omitempty"`
+}
+
+// Emit 把一个事件推给所有正在接收的窗口。同名事件只保留最新的，所以 data 应是完整状态。
+func (in *Instance) Emit(name string, data any) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if len(in.watchers) == 0 {
+		return
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	for w := range in.watchers {
+		w.latest[name] = raw
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// watch 让连接一直开着，先回一行 ready，再逐行推送事件，直到对方断开。
+func (in *Instance) watch(c net.Conn) {
+	w := &watcher{latest: map[string]json.RawMessage{}, wake: make(chan struct{}, 1)}
+	in.setWatcher(w, true)
+	defer in.setWatcher(w, false)
+	c.SetReadDeadline(time.Time{})
+	gone := make(chan struct{})
+	go func() {
+		defer close(gone)
+		io.Copy(io.Discard, c)
+	}()
+	send := func(e instanceEvent) bool {
+		c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return json.NewEncoder(c).Encode(e) == nil
+	}
+	if !send(instanceEvent{Event: "ready"}) {
+		return
+	}
+	for {
+		select {
+		case <-gone:
+			return
+		case <-w.wake:
+		}
+		in.mu.Lock()
+		batch := w.latest
+		w.latest = map[string]json.RawMessage{}
+		in.mu.Unlock()
+		for name, data := range batch {
+			if !send(instanceEvent{name, data}) {
+				return
+			}
+		}
+	}
+}
+
+func (in *Instance) setWatcher(w *watcher, on bool) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	before := len(in.watchers)
+	if in.watchers == nil {
+		in.watchers = map[*watcher]struct{}{}
+	}
+	if on {
+		in.watchers[w] = struct{}{}
+	} else {
+		delete(in.watchers, w)
+	}
+	if in.Watching != nil && (before == 0) != (len(in.watchers) == 0) {
+		in.Watching(on)
 	}
 }
 

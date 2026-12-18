@@ -156,7 +156,7 @@ func TestCollaborationMicHasItsOwnLifetime(t *testing.T) {
 	mustPlugin(t, c.setCollaborationMic(true))
 	h := c.plugins
 	w := h.snapshot()
-	if !w.MicrophoneOn() || len(w.Streams) != 1 || len(w.Plugins) != 0 {
+	if !w.MicrophoneOn() || len(w.Streams) != 1 || len(w.Plugins) != 1 || len(w.Plugins[0].Requests) != 0 {
 		t.Fatal("开启采集时不应自动翻译或发送")
 	}
 	id := w.Streams[0].ID

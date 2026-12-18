@@ -47,6 +47,7 @@ type subscription struct {
 	problem          string
 	negotiation      string
 	pending          *pendingOutput
+	source, profile  string // 用户经 setRoute 选的来源和为此启用的模型
 }
 
 // 只有本机宿主能看到来源插件和最后一次准许的去向。
@@ -77,6 +78,8 @@ type RequestInfo struct {
 	Pending             bool        `json:"pending,omitempty"`
 	Reason              string      `json:"reason,omitempty"`
 	Path                *OutputPath `json:"path,omitempty"`
+	Source              string      `json:"source,omitempty"`  // 用户经 setRoute 选的来源
+	Profile             string      `json:"profile,omitempty"` // 为这个来源启用的翻译模型，用的是个人额度
 	Problem             string      `json:"problem,omitempty"`
 }
 

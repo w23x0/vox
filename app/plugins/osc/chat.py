@@ -22,7 +22,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
             if not 0 < port <= 65535:
                 raise ValueError("无效端口")
             send("ready")
-            send("subscribe", id="chat", target=f"聊天框 · 127.0.0.1:{port}")
+            wanted = {"language": msg["settings"]["language"]} if msg["settings"].get("language") else {}
+            send("subscribe", id="chat", target="游戏里附近的所有人", **wanted)
         elif msg["op"] == "deliver":
             line = msg["value"]
             if line["role"] == "target" and line["final"] and line["text"].strip():

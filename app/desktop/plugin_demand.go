@@ -44,7 +44,7 @@ type outputBinding struct {
 }
 
 func (s *subscription) info() RequestInfo {
-	i := RequestInfo{UsePersonalLanguage: s.personal, Port: s.port, Language: s.language, Target: s.target, Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate}
+	i := RequestInfo{UsePersonalLanguage: s.personal, Port: s.port, Language: s.language, Target: s.target, Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate, Source: s.source, Profile: s.profile}
 	if s.required != nil {
 		i.Input = s.required.ID
 	}
@@ -183,6 +183,7 @@ func (h *pluginHost) unbind(r *process, sub *subscription) []*localProcess {
 	result, old := sub.result, sub.stream
 	// 先清除引用。释放最后一份使用权可能递归撤回依赖该结果的其他订阅。
 	sub.pending, sub.result, sub.stream = nil, nil, 0
+	sub.source, sub.profile = "", ""
 	if sub.personal {
 		sub.language = h.personalLanguage
 	}

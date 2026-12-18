@@ -64,6 +64,8 @@ type Core struct {
 	listen     listener
 	plugins    *pluginHost
 	dict       dictation
+	page       dictationPage
+	routes     routes
 	hk         hotkeys
 	windowOpen atomic.Bool
 	closing    atomic.Bool
@@ -150,6 +152,8 @@ func New(o Options) (*Core, error) {
 		})
 	}
 	c.dict.jobs = make(chan *job, maxQueued)
+	c.addDictationPage()
+	c.routes.wake = make(chan struct{}, 1)
 	c.chMu.Lock()
 	c.rebuild(false)
 	c.chMu.Unlock()
@@ -173,6 +177,8 @@ func (c *Core) emit(name string, data any) {
 	c.evMu.Lock()
 	fn := c.onEvent
 	c.evMu.Unlock()
+	c.page.changed(name)
+	c.routes.changed(name)
 	if fn != nil {
 		fn(name, data)
 	}
@@ -186,6 +192,8 @@ func (c *Core) Start() {
 	go c.worker()
 	c.plugins.start()
 	c.startHotkeys()
+	go c.runRoutes()
+	go c.runDictationPage() // 要读热键状态，放在最后
 }
 
 // Close 停止录音、取消识别、放开全局热键和音频连接。退出前调用。
@@ -226,7 +234,8 @@ type State struct {
 	Autostart     AutostartState     `json:"autostart"`
 	Channels      ChannelsState      `json:"channels"`
 	Protocols     []channel.Protocol `json:"protocols"`
-	Models        []TranscribeModel  `json:"models"` // 能做语音输入的模型
+	Models        []TranscribeModel  `json:"models"`       // 能做语音输入的模型
+	Translations  []TranslationModel `json:"translations"` // 能做实时翻译的模型
 	Settings      Settings           `json:"settings"`
 	SettingsError string             `json:"settingsError,omitempty"`
 	Hotkey        HotkeyState        `json:"hotkey"`
@@ -241,7 +250,7 @@ type State struct {
 func (c *Core) State() State {
 	b := c.current()
 	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
-		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
+		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models, Translations: append([]TranslationModel{}, b.translations...),
 		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.dictationStatus(), HistoryPath: c.history.path,
 		KeptAudio: c.kept.info(), KeptAudioDir: c.kept.dir}
 	st, err := c.settings.get()
@@ -371,8 +380,10 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "listening", "programs", "listen", "stopListening":
 		return c.listeningCall(method, params)
-	case "viewData", "viewEvent", "viewSource":
+	case "viewBundle", "viewData", "viewEvent", "viewSource":
 		return c.plugins.viewCall(method, params)
+	case "setRoute":
+		return c.routeCall(params)
 	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
 	case "state":
