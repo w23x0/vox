@@ -105,7 +105,7 @@ type View struct {
 }
 
 // 宿主目前明确提供、插件可在清单中声明的系统能力。
-var capabilityNames = map[string]bool{"models": true, "output": true, "notify": true}
+var capabilityNames = map[string]bool{"models": true, "output": true, "notify": true, "microphone": true}
 
 func KnownCapability(name string) bool { return capabilityNames[name] }
 

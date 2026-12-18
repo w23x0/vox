@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +55,15 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 		return h.deliverOutput(r.ctx, params, OutputClipboard)
 	case "output.paste":
 		return h.deliverOutput(r.ctx, params, OutputPaste)
+	case "microphone.list":
+		return h.core.Microphones(), nil
+	case "microphone.start":
+		return h.startMicrophone(r, params)
+	case "microphone.stop":
+		if err := h.stopMicrophone(r); err != nil {
+			return nil, err
+		}
+		return nil, nil
 	case "notify.show":
 		var p struct {
 			Summary string `json:"summary"`
@@ -104,4 +114,68 @@ func (h *pluginHost) deliverOutput(parent context.Context, params json.RawMessag
 		return nil, err
 	}
 	return map[string]any{"summary": del.Summary, "warning": del.Warning}, nil
+}
+
+func (h *pluginHost) stopMicrophone(r *process) error {
+	r.micMu.Lock()
+	stop, done := r.micStop, r.micDone
+	r.micStop, r.micDone = nil, nil
+	r.micMu.Unlock()
+	if done != nil {
+		close(done)
+	}
+	if stop == nil {
+		return nil
+	}
+	return stop()
+}
+
+func (h *pluginHost) startMicrophone(r *process, params json.RawMessage) (any, error) {
+	var p struct {
+		Device string `json:"device"`
+		Rate   int    `json:"rate"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.Rate < 8000 || p.Rate > 192000 {
+		return nil, errors.New("麦克风需要 device 和 8000 到 192000 之间的 rate")
+	}
+	if h.core.recorder == nil {
+		return nil, errors.New("宿主没有录音设备")
+	}
+	_ = h.stopMicrophone(r)
+	done := make(chan struct{})
+	frames := make(chan []byte, 64)
+	stop, err := h.core.recorder.Record(p.Device, p.Rate, func(pcm []byte) {
+		if len(pcm) == 0 {
+			return
+		}
+		b := append([]byte(nil), pcm...)
+		select {
+		case frames <- b:
+		default: // 插件来不及收或宿主正忙时丢帧，不让音频回调阻塞
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.micMu.Lock()
+	r.micStop, r.micDone = stop, done
+	r.micMu.Unlock()
+	h.workers.Go(func() {
+		for {
+			select {
+			case <-done:
+				return
+			case <-r.ctx.Done():
+				return
+			case pcm := <-frames:
+				raw, _ := json.Marshal(base64.StdEncoding.EncodeToString(pcm))
+				h.mu.Lock()
+				if r.p.run == r && r.ctx.Err() == nil {
+					h.queue(r, delivery{msg: plugin.Message{Op: "audio", ID: "microphone", Value: raw}})
+				}
+				h.mu.Unlock()
+			}
+		}
+	})
+	return map[string]any{"stream": "microphone", "rate": p.Rate}, nil
 }

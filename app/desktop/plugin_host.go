@@ -57,6 +57,10 @@ type process struct {
 	requests   map[string]*subscription
 	lastStream uint64
 	aliasKey   []byte
+
+	micMu   sync.Mutex
+	micStop func() error
+	micDone chan struct{}
 }
 type delivery struct {
 	msg plugin.Message
@@ -133,6 +137,7 @@ func (h *pluginHost) stopLocked(p *installed) {
 	for _, s := range r.inputs {
 		h.closeStream(s)
 	}
+	h.stopMicrophone(r)
 }
 func (h *pluginHost) failed(r *process, reason string) {
 	h.mu.Lock()
