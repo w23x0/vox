@@ -11,9 +11,9 @@
 
 ## 未完的工作
 
-2026-12-18 更新，来自 C，基准 `a6d15c9`。完成后删除本节。
+2026-12-18 更新，来自 C。完成后删除本节。
 
-- **窗口外观重来**（`app/ui`，2026-12-18 用户同意）：根因是外观层由 Claude 手写，之后包括 Neon 那轮都在它上面改，所以改不出整体感，用户也说这是整体感觉，难以逐条指出。改为站在成熟组件规范上：照 T3 Code（MIT，`pingdotgg/t3code` 的 `apps/web/components.json`：shadcn，style `base-mira`，baseColor zinc，组件取自 `@coss` 注册表 `https://coss.com/ui/r/{name}.json`，Base UI + Tailwind + lucide）用 shadcn 工具装 coss ui 组件，颜色、圆角、字体先用它的默认。删掉手写的外观层（`src/styles.css` 的主题推算、`src/ui/controls.tsx`、`layout.tsx`、`preview.tsx`、`themes.ts` 和风格切换），只保留结构：`src/entries.ts` 登记表、`src/shell/app.tsx` 的状态、设置弹窗、正在用声音的卡片、左栏收起、页面限宽或铺满。做完第一眼像 T3 Code 是预期，Vox 自己的样子以后再长。截图用 `npm run shots`，判断时注意用户桌面会提亮暗色、系统字体全是 Maple Mono。被替换的版本在 Git 里，最后一版是 `a6d15c9`。
+- **窗口外观重来，等用户看真实窗口**（`app/ui`，2026-12-18 用户同意重来）：已在 shadcn + coss ui 上重做，手写的外观层（旧 `styles.css`、`controls.tsx`、`layout.tsx`、`preview.tsx`、`themes.ts`、风格和配色切换）已删，旧版在 Git 的 `a6d15c9`。颜色、圆角、字体是 coss ui 默认（`npx shadcn add @coss/style`），外观设置只剩明暗。已验证：`tsc`、无头 sway 截图（深浅色 1080、深色 640 抽屉、设置、下拉、选声音、收起左栏），控制台无报错。未验证：用户桌面上的真实窗口、macOS。下一步请用户 `cd ~/Vox/app/ui && npm start` 看整体感觉。
 - 外观由谁主导：用户说过不喜欢 Claude 的风格。重来时以组件库默认为准，不加个人口味。需要设计判断时找 Gemini 4 Neon（T3 里 `antigravity_3` 实例）。
 - **`voxd` 接替 dictate** 等用户试用。真连过阿里云识别，真实桌面的热键、麦克风和自动粘贴未验证。不做托盘，不搬旧历史。
 - 外观认可后，先把语音输入页接到 `voxd`，再用协作连接页试插件网页的接口。底座的选路和协商先停，不加功能。
