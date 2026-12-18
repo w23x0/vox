@@ -168,7 +168,7 @@ func settingsOK(m plugin.Manifest, v map[string]string) bool {
 		return false
 	}
 	for _, s := range m.Settings {
-		if value, ok := v[s.ID]; !ok || !plugin.Label(value, 4096) {
+		if value, ok := v[s.ID]; !ok || !plugin.Label(value, 4096) || s.Kind == "language" && !plugin.Language(value) {
 			return false
 		}
 	}

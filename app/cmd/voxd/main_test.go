@@ -178,7 +178,7 @@ func TestResidentPlugin(t *testing.T) {
 	s.ok("vox.osc", "", "call", "installPlugin", string(path))
 	s.ok("vox.osc", "", "call", "enablePlugin", `{"id":"vox.osc","enabled":true}`)
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if strings.Contains(s.ok("", "", "call", "workspace"), "聊天框 · 127.0.0.1:9000") {
+		if strings.Contains(s.ok("", "", "call", "workspace"), "游戏里附近的所有人") {
 			return
 		}
 		if time.Now().After(deadline) {

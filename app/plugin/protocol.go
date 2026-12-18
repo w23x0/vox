@@ -51,6 +51,7 @@ type Port struct {
 type Setting struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
+	Kind    string `json:"kind,omitempty"` // 空是一行文字，language 由 Vox 画成语言选择，值是语种代码
 	Hint    string `json:"hint,omitempty"`
 	Default string `json:"default,omitempty"`
 }
@@ -182,7 +183,7 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range m.Settings {
-		if !ID(s.ID) || seen[s.ID] || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) || !Label(s.Default, 4096) {
+		if !ID(s.ID) || seen[s.ID] || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) || !Label(s.Default, 4096) || s.Kind != "" && s.Kind != "language" || s.Kind == "language" && !Language(s.Default) {
 			return errors.New("插件设置声明无效")
 		}
 		seen[s.ID] = true

@@ -322,7 +322,7 @@ func TestPluginsShareOneResult(t *testing.T) {
 	mustPlugin(t, a.h.pause(true))
 	osc := installExample(t, a.h, "osc")
 	on := true
-	mustPlugin(t, a.h.configure(osc, &on, map[string]string{"port": strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)}, false))
+	mustPlugin(t, a.h.configure(osc, &on, map[string]string{"language": "", "port": strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)}, false))
 	bindPlugin(t, a.h, osc, local)
 	write("不发送")
 	mustPlugin(t, a.h.pause(false))

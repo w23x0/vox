@@ -1,9 +1,12 @@
 {
   "version": 1,
   "id": "vox.osc",
-  "name": "OSC 聊天框",
-  "description": "将已定稿的字幕送至本机支持 /chatbox/input 的公开聊天框。端口由目标应用决定。",
+  "name": "VRChat 聊天框",
+  "description": "把说完的每句话发到游戏的公开聊天框，附近的人都能看到。",
   "entry": "chat.py",
-  "settings": [{"id": "port", "label": "本机 UDP 端口", "default": "9000"}],
-  "outputs": [{"id": "chat", "name": "公开聊天框", "kind": "captions", "scope": "public"}]
+  "settings": [
+    {"id": "language", "label": "发成哪种语言", "kind": "language", "hint": "用麦克风说话时翻成这种语言。不选时只转发现成的文字"},
+    {"id": "port", "label": "本机 UDP 端口", "default": "9000"}
+  ],
+  "outputs": [{"id": "chat", "name": "游戏聊天框", "kind": "captions", "scope": "public"}]
 }

@@ -1,6 +1,6 @@
 # 本机插件
 
-插件可以只声明选项由 Vox 画，也可以[自带页面](#自带页面)装进 [Vox 窗口](../../app/ui)，或者完全在外部显示。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[OSC 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
+插件可以只声明选项由 Vox 画，也可以[自带页面](#自带页面)装进 [Vox 窗口](../../app/ui)，或者完全在外部显示。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
 
 ## 安装和信任范围
 
@@ -24,6 +24,7 @@
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
 | `planOutput` | 使用和 `bindOutput` 相同的参数，`stream` 必须非零。只检查指定输入和能力，返回 [OutputPlan](../../app/desktop/output_plan.go) |
 | `bindOutput` | `id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`。`stream` 填获准的本次输入流编号，填 0 撤销。允许加工时另传 `profiles` 或 `processors` |
+| `setRoute` | `id`、`port`、`revision` 同 `bindOutput`，`source` 是用户选的来源：`microphone`、`program:程序标识`、`stream:流编号`，空串停止。Vox 窗口用它，见下文 |
 | `setPersonalLanguage` | 传 `{"language":"zh"}` 设置个人目标语种，空字符串清除。读取 `workspace.personalLanguage` 查看当前设置 |
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
 | `viewBundle` | 传入本次的 `id`、`instance`、`view`，读取该页的文件内容 |
@@ -42,6 +43,16 @@
 - `usePersonalLanguage` 只能用于订阅，不能再指定 `language` 或使用已限定语种的端口。原有固定语种、未指定语种的请求行为不变。该选项需要新版宿主。
 - 未设置时，需求仍可见，预检和授权会提示先设置。改动偏好会刷新尚未授权请求的 `language` 和 `revision`。请从工作区重新读取版本。单独设置语种不会开启处理、连接服务器或授权发送。
 - 已授权（含等待协商确认）的需求保持获准的语种，撤回后再按当前偏好选择。宿主调用 `listen` 时也可用 `"usePersonalLanguage":true` 代替 `language`，返回的选项记录实际语种。
+
+### 只选来源
+
+`setRoute` 适合让用户直接选来源的界面。宿主负责其余的事：
+
+- 现成内容能直接用就直接交付。不行时选第一个能翻成目标语种的本机模型，用个人额度。目标语种取请求指定的，没有指定且去向只有本人可见时取个人目标语种。
+- 按需打开麦克风或抓取程序的声音。插件停用、换来源或撤销后，没有去向在用就自动关掉，不依赖窗口开着。用 `collaborationMic` 单独打开的麦克风不受影响。
+- 选好的来源和用到的模型记在该请求的 `source`、`profile` 里。程序的声音只能在本机翻成字幕。
+
+要指定模型或处理器、先比较各条路径时，用下面的 `planOutput` 和 `bindOutput`。
 
 ### 绑定前检查
 
@@ -119,7 +130,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 
 ## 自带页面
 
-给视图加上 `html`，Vox 窗口就把它装成左栏的一页，布局和交互都由插件决定。`css` 和 `script` 可省略。
+给视图加上 `html`，用户从总面板点进插件时，整个窗口都显示这一页，布局和交互由插件决定。有多页时页头可以切换。`css` 和 `script` 可省略。
 
 ```json
 {"id":"board","name":"看板","html":"board.html","css":"board.css","script":"board.js","accepts":["text","image"]}
@@ -172,7 +183,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
 - 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
-- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
+- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码，有对外去向时还会直接显示在总面板上。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
 
 ## 消息
 
@@ -245,7 +256,7 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 
 按[多人协作](collaboration.md#多人信息流)签发每台机器的 `session`、`flow` 凭证。若要用桌面字幕，签发相同的 `-kind captions -lang en`，接收端不需要模型密钥。每台机器把自己的 `.flow` 文件放进单独的目录，凭证和身份文件权限设为 600。
 
-新版 `vox.link` 使用协商订阅，需要同时更新宿主和插件。未使用 `negotiation` 的现有插件沿用原有调用方式。在 `app` 目录中准备独立进程的安装目录。字幕便笺和 OSC 聊天框需要 Python 3，可直接使用各自的源码目录。
+新版 `vox.link` 使用协商订阅，需要同时更新宿主和插件。未使用 `negotiation` 的现有插件沿用原有调用方式。在 `app` 目录中准备独立进程的安装目录。字幕便笺和 VRChat 聊天框需要 Python 3，可直接使用各自的源码目录。
 
 ```sh
 mkdir -p bin/plugins/link
