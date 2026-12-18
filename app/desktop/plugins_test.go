@@ -221,9 +221,11 @@ func TestPluginPackageAndPermissions(t *testing.T) {
 func linkPackage(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	b, err := os.ReadFile("../plugins/link/plugin.json")
-	mustPlugin(t, err)
-	mustPlugin(t, os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600))
+	for _, name := range []string{"plugin.json", "link.html", "link.css", "link.js"} {
+		b, err := os.ReadFile("../plugins/link/" + name)
+		mustPlugin(t, err)
+		mustPlugin(t, os.WriteFile(filepath.Join(dir, name), b, 0600))
+	}
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "voxlink"), "../plugins/link")
 	if data, err := build.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))

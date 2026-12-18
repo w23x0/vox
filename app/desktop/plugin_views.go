@@ -26,10 +26,19 @@ type ViewInfo struct {
 type viewRun struct {
 	ref   ViewRef
 	spec  plugin.View
+	page  ViewBundle
 	value json.RawMessage
 	// 只有明确选中的流才有条目。关闭流即撤销授权，重开的同名流有新编号。
 	sources  map[uint64]ViewSample
 	revision uint64
+}
+
+// ViewBundle 是一页的全部文件内容。Interactive 表示页面能否把操作发回提供它的一方。
+type ViewBundle struct {
+	HTML        string `json:"html"`
+	CSS         string `json:"css,omitempty"`
+	Script      string `json:"script,omitempty"`
+	Interactive bool   `json:"interactive"`
 }
 
 // ViewData 是一次快照。需要逐帧处理或接收完整事件序列时使用进程端口。
@@ -56,12 +65,13 @@ type ViewSample struct {
 	Value json.RawMessage `json:"value"`
 }
 
-func (r *process) initViews() {
+func (r *process) initViews(assets map[string]string) {
 	r.views = map[string]*viewRun{}
 	for _, v := range r.p.manifest.Views {
 		r.views[v.ID] = &viewRun{
 			ref:     ViewRef{r.p.manifest.ID, r.instance, v.ID},
 			spec:    v,
+			page:    ViewBundle{assets[v.HTML], assets[v.CSS], assets[v.Script], r.p.manifest.Entry != ""},
 			sources: map[uint64]ViewSample{}, revision: 1,
 		}
 	}
@@ -117,6 +127,21 @@ func (h *pluginHost) viewData(ref ViewRef) (ViewData, error) {
 	}
 	return h.viewDataLocked(r, v), nil
 }
+func (h *pluginHost) viewBundle(ref ViewRef) (ViewBundle, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, v, err := h.findView(ref)
+	if err != nil {
+		return ViewBundle{}, err
+	}
+	if r.p.builtin != nil {
+		return ViewBundle{}, errors.New("Vox 自带页面的文件随窗口提供")
+	}
+	if v.spec.HTML == "" {
+		return ViewBundle{}, errors.New("这个视图只提供数据，没有自带页面")
+	}
+	return v.page, nil
+}
 func (h *pluginHost) viewEvent(ref ViewRef, value json.RawMessage) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -124,8 +149,11 @@ func (h *pluginHost) viewEvent(ref ViewRef, value json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if r.out == nil || len(value) > 64<<10 || !json.Valid(value) {
+	if r.out == nil && r.p.builtin == nil || len(value) > 64<<10 || !json.Valid(value) {
 		return errors.New("视图没有对应进程或事件无效")
+	}
+	if r.p.builtin != nil {
+		return r.p.builtin(v.spec.ID, value)
 	}
 	h.queue(r, delivery{msg: plugin.Message{Op: "event", ID: v.spec.ID, Value: value}})
 	return nil
@@ -165,10 +193,13 @@ func (h *pluginHost) viewSource(ref ViewRef, stream uint64, on bool) error {
 func (h *pluginHost) viewCall(method string, params json.RawMessage) (any, error) {
 	var err error
 	switch method {
-	case "viewData":
+	case "viewBundle", "viewData":
 		var ref ViewRef
 		if err = decode(params, &ref); err != nil {
 			return nil, err
+		}
+		if method == "viewBundle" {
+			return h.viewBundle(ref)
 		}
 		return h.viewData(ref)
 	case "viewEvent":

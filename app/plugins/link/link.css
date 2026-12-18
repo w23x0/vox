@@ -1,0 +1,20 @@
+/* 颜色、字体和圆角来自 Vox 给的 --vox- 变量，跟着深浅色走。布局是协作连接自己的。 */
+body {overflow-wrap:anywhere}
+main {max-width:768px; margin:auto; padding:24px}
+header, summary {display:flex; align-items:center; gap:10px}
+strong {flex:1; font-weight:500}
+strong::before {content:""; display:inline-block; border-radius:50%; background:var(--vox-muted-foreground); width:8px; height:8px; margin-right:8px}
+[data-phase=connected]::before {background:var(--vox-success)}
+[data-phase=connecting]::before {background:var(--vox-warning)}
+[data-phase=error]::before {background:var(--vox-danger)}
+button {font:inherit; font-weight:500; background:var(--vox-primary); color:var(--vox-primary-foreground); padding:5px 12px; border:0; cursor:pointer; border-radius:var(--vox-radius)}
+#retry {background:none; color:inherit; border:1px solid var(--vox-border)}
+:focus-visible {outline:2px solid var(--vox-ring); outline-offset:1px}
+#message, small {color:var(--vox-muted-foreground)}
+#message:empty {display:none}
+#endpoint {margin:12px 0}
+code {display:block; font:13px/1.6 var(--vox-font-mono)}
+details {border-top:1px solid var(--vox-border); padding:10px 0}
+summary {justify-content:space-between; cursor:pointer}
+summary small {flex:none}
+details code {margin-top:8px; color:var(--vox-muted-foreground)}

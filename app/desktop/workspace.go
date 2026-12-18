@@ -20,6 +20,7 @@ type Workspace struct {
 }
 type PluginState struct {
 	Manifest plugin.Manifest   `json:"manifest"`
+	Builtin  bool              `json:"builtin,omitempty"` // Vox 自带的页面，不能停用或移除
 	Enabled  bool              `json:"enabled"`
 	Running  bool              `json:"running"`
 	Ready    bool              `json:"ready"`
@@ -48,7 +49,7 @@ func (h *pluginHost) snapshot() Workspace {
 	w := Workspace{PersonalLanguage: h.personalLanguage, Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}, Processors: slices.Clone(h.processors)}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
-		st := PluginState{Manifest: manifestSnapshot(p.manifest), Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
+		st := PluginState{Manifest: manifestSnapshot(p.manifest), Builtin: p.builtin != nil, Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
 		if r := p.run; r != nil {
 			st.Ready, st.Running, st.Status = r.ready, true, r.status
 			if r.ready {

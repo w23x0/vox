@@ -3,10 +3,12 @@ package desktop
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newCore(t *testing.T) (*Core, string) {
@@ -161,6 +163,66 @@ func TestClaim(t *testing.T) {
 		t.Fatal("放开后应当能再拿到锁：", err)
 	}
 	again.Close()
+}
+
+// 窗口连上后先收到 ready，再收到最新状态。读得慢只会漏掉中间状态，断开后常驻进程知道窗口关了。
+func TestInstanceEvents(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "run")
+	in, err := Claim(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	open := make(chan bool, 4)
+	in.Watching = func(on bool) { open <- on }
+	in.Emit("workspace", "没有窗口时丢弃")
+	go in.Serve(func(string, json.RawMessage) (any, error) { return nil, nil })
+	conn, err := net.Dial("unix", filepath.Join(dir, "desktop.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := json.NewEncoder(conn).Encode(map[string]string{"method": "events"}); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(conn)
+	next := func() (e instanceEvent) {
+		t.Helper()
+		if err := dec.Decode(&e); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if e := next(); e.Event != "ready" {
+		t.Fatal("连上后应先收到 ready", e)
+	}
+	if !<-open {
+		t.Fatal("没有报告窗口打开")
+	}
+	for i := range 2000 {
+		in.Emit("workspace", i)
+	}
+	seen, last := 0, "1999"
+	for {
+		e := next()
+		seen++
+		if string(e.Data) == last {
+			break
+		}
+	}
+	if seen > 2000 {
+		t.Fatal("重复推送了旧状态", seen)
+	}
+	conn.Close()
+	select {
+	case on := <-open:
+		if on {
+			t.Fatal("断开却报告打开")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("没有报告窗口关闭")
+	}
 }
 
 func TestClaimRejectsSharedDir(t *testing.T) {

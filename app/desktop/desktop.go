@@ -64,6 +64,7 @@ type Core struct {
 	listen     listener
 	plugins    *pluginHost
 	dict       dictation
+	page       dictationPage
 	hk         hotkeys
 	windowOpen atomic.Bool
 	closing    atomic.Bool
@@ -150,6 +151,7 @@ func New(o Options) (*Core, error) {
 		})
 	}
 	c.dict.jobs = make(chan *job, maxQueued)
+	c.addDictationPage()
 	c.chMu.Lock()
 	c.rebuild(false)
 	c.chMu.Unlock()
@@ -173,6 +175,7 @@ func (c *Core) emit(name string, data any) {
 	c.evMu.Lock()
 	fn := c.onEvent
 	c.evMu.Unlock()
+	c.page.changed(name)
 	if fn != nil {
 		fn(name, data)
 	}
@@ -186,6 +189,7 @@ func (c *Core) Start() {
 	go c.worker()
 	c.plugins.start()
 	c.startHotkeys()
+	go c.runDictationPage() // 要读热键状态，放在最后
 }
 
 // Close 停止录音、取消识别、放开全局热键和音频连接。退出前调用。
@@ -371,7 +375,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "listening", "programs", "listen", "stopListening":
 		return c.listeningCall(method, params)
-	case "viewData", "viewEvent", "viewSource":
+	case "viewBundle", "viewData", "viewEvent", "viewSource":
 		return c.plugins.viewCall(method, params)
 	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
