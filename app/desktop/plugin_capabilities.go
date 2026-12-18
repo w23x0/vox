@@ -1,0 +1,107 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/transcribe"
+)
+
+// 插件通过 call / result 使用宿主明确声明的通用系统能力。
+// 这里的能力不认识 dictate 或任何具体插件；插件必须在清单里声明才能调用。
+func (h *pluginHost) runCapability(r *process, call uint64, method string, params json.RawMessage) {
+	value, err := h.callCapability(r, method, params)
+	var raw json.RawMessage
+	if err == nil {
+		raw, err = json.Marshal(value)
+	}
+	msg := plugin.Message{Op: "result", Call: call}
+	if err != nil {
+		msg.Error = err.Error()
+	} else {
+		msg.Value = raw
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if r.p.run == r && r.ctx.Err() == nil {
+		h.queue(r, delivery{msg: msg})
+	}
+}
+
+func (h *pluginHost) callCapability(r *process, method string, params json.RawMessage) (any, error) {
+	ns, _, ok := strings.Cut(method, ".")
+	if !ok || !plugin.KnownCapability(ns) {
+		return nil, errors.New("未知的宿主能力")
+	}
+	if !slices.Contains(r.p.manifest.Capabilities, ns) {
+		return nil, fmt.Errorf("插件没有声明 %q 能力", ns)
+	}
+	if h.core == nil {
+		return nil, errors.New("宿主没有提供系统能力")
+	}
+	switch method {
+	case "models.transcribe.list":
+		return h.core.transcribeModels(), nil
+	case "models.transcribe":
+		return h.transcribe(r.ctx, params)
+	case "output.copy":
+		return h.deliverOutput(r.ctx, params, OutputClipboard)
+	case "output.paste":
+		return h.deliverOutput(r.ctx, params, OutputPaste)
+	case "notify.show":
+		var p struct {
+			Summary string `json:"summary"`
+			Body    string `json:"body"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.Summary == "" && p.Body == "" {
+			return nil, errors.New("通知需要 summary 或 body")
+		}
+		if h.core.notify == nil {
+			return nil, errors.New("当前宿主没有通知")
+		}
+		h.core.notify(p.Summary, p.Body)
+		return nil, nil
+	}
+	return nil, errors.New("能力方法不存在")
+}
+
+func (h *pluginHost) transcribe(parent context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		Profile  string `json:"profile"`
+		Language string `json:"language"`
+		Rate     int    `json:"rate"`
+		PCM      []byte `json:"pcm"` // JSON base64，单声道 16 位小端
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.Profile == "" || len(p.PCM) == 0 || p.Rate < 8000 || p.Rate > 192000 {
+		return nil, errors.New("整段识别需要 profile、rate、pcm")
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	defer cancel()
+	res, err := transcribe.WAV(ctx, h.core.currentTenant(), p.Profile, wavFile(p.PCM, p.Rate), transcribe.Options{Language: p.Language})
+	if err != nil {
+		return nil, errors.New(explainTranscribeError(err))
+	}
+	return map[string]string{"text": res.Text}, nil
+}
+
+func (h *pluginHost) deliverOutput(parent context.Context, params json.RawMessage, mode string) (any, error) {
+	var p struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.Text == "" {
+		return nil, errors.New("输出文字不能为空")
+	}
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	del, err := h.core.output.Deliver(ctx, p.Text, mode)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"summary": del.Summary, "warning": del.Warning}, nil
+}

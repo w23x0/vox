@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -137,6 +138,12 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		return errors.New("插件未完成启动握手")
 	}
 	switch m.Op {
+	case "call":
+		if m.Call == 0 || m.Method == "" || !json.Valid(m.Value) {
+			return errors.New("能力调用缺少编号、方法或有效参数")
+		}
+		call, method, value := m.Call, m.Method, slices.Clone(m.Value)
+		h.workers.Go(func() { h.runCapability(r, call, method, value) })
 	case "status":
 		if !plugin.Label(m.Status, 512) {
 			return errors.New("无效的插件状态")

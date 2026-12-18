@@ -35,6 +35,8 @@ type Manifest struct {
 	Outputs     []Port    `json:"outputs,omitempty"`
 	Settings    []Setting `json:"settings,omitempty"`
 	Views       []View    `json:"views,omitempty"`
+	// Capabilities 是插件要用的通用宿主能力（如 models、output、notify）。
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // Port 中输入的 Received 表示内容来自外部。输出的 Scope 决定是否受统一暂停控制。
@@ -80,6 +82,9 @@ type Message struct {
 	Negotiation         string            `json:"negotiation,omitempty"`
 	Revision            uint64            `json:"revision,omitempty"`
 	Choice              string            `json:"choice,omitempty"`
+	Call                uint64            `json:"call,omitempty"`   // 插件向宿主请求能力的编号
+	Method              string            `json:"method,omitempty"` // 能力方法，如 models.transcribe
+	Error               string            `json:"error,omitempty"`  // 宿主回复的失败原因
 }
 
 // Candidates 是宿主对一次协商订阅给出的匿名候选。没有处理选项时只允许
@@ -98,6 +103,11 @@ type View struct {
 	Script  string   `json:"script,omitempty"`
 	Accepts []string `json:"accepts,omitempty"`
 }
+
+// 宿主目前明确提供、插件可在清单中声明的系统能力。
+var capabilityNames = map[string]bool{"models": true, "output": true, "notify": true}
+
+func KnownCapability(name string) bool { return capabilityNames[name] }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
 var langPattern = regexp.MustCompile(`^[a-z]{2,8}(-[a-z0-9]{1,8})*$`)
@@ -165,6 +175,13 @@ func (m Manifest) Validate() error {
 	}
 	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 || len(m.Views) > 12 {
 		return errors.New("插件声明过多")
+	}
+	seenCaps := map[string]bool{}
+	for _, c := range m.Capabilities {
+		if !KnownCapability(c) || seenCaps[c] {
+			return errors.New("插件声明了未知或重复的能力")
+		}
+		seenCaps[c] = true
 	}
 	for i, ports := range [][]Port{m.Inputs, m.Outputs} {
 		seen := map[string]bool{}

@@ -37,6 +37,7 @@ func manifestSnapshot(m plugin.Manifest) plugin.Manifest {
 	m.Outputs = slices.Clone(m.Outputs)
 	m.Settings = slices.Clone(m.Settings)
 	m.Views = slices.Clone(m.Views)
+	m.Capabilities = slices.Clone(m.Capabilities)
 	for i := range m.Views {
 		m.Views[i].Accepts = slices.Clone(m.Views[i].Accepts)
 	}

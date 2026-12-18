@@ -145,6 +145,7 @@ func New(o Options) (*Core, error) {
 		c.notify = c.notifier.send
 	}
 	c.plugins = newPluginHost(ctx, o.ConfigDir, c.emit)
+	c.plugins.core = c
 	for _, id := range sortedKeys(o.Processors) {
 		p := o.Processors[id]
 		c.plugins.processors = append(c.plugins.processors, ProcessorInfo{

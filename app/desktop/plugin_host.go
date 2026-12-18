@@ -32,6 +32,7 @@ type pluginHost struct {
 	workers               sync.WaitGroup
 	timings               localTimings
 	processors            []ProcessorInfo
+	core                  *Core
 }
 
 type installed struct {
