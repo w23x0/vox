@@ -33,6 +33,7 @@ type pluginHost struct {
 	timings               localTimings
 	processors            []ProcessorInfo
 	core                  *Core
+	hotkeyProc            *process
 }
 
 type installed struct {
@@ -130,6 +131,9 @@ func (h *pluginHost) stopLocked(p *installed) {
 		return
 	}
 	p.run = nil
+	if h.hotkeyProc == r {
+		h.hotkeyProc = nil
+	}
 	r.cancel()
 	for _, sub := range r.requests {
 		h.unbind(r, sub)

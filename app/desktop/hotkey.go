@@ -66,14 +66,18 @@ func (c *Core) startHotkeys() {
 		for pressed := range h.events {
 			if !pressed {
 				held, sawRelease = false, true
-				c.hotkeyReleased()
+				if c.plugins == nil || !c.plugins.sendHotkey(false) {
+					c.hotkeyReleased()
+				}
 				continue
 			}
 			if held && sawRelease {
 				continue // 按住时桌面重复发的「按下」
 			}
 			held = true
-			_ = c.StartRecording(SourceHotkey)
+			if c.plugins == nil || !c.plugins.sendHotkey(true) {
+				_ = c.StartRecording(SourceHotkey)
+			}
 		}
 	}()
 	go func() {

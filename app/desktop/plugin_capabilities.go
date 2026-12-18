@@ -64,6 +64,31 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 			return nil, err
 		}
 		return nil, nil
+	case "hotkey.status":
+		return h.pluginHotkeyStatus()
+	case "hotkey.subscribe":
+		h.mu.Lock()
+		if r.p.run != r || r.ctx.Err() != nil {
+			h.mu.Unlock()
+			return nil, errors.New("插件没有在运行")
+		}
+		h.hotkeyProc = r
+		h.mu.Unlock()
+		return nil, nil
+	case "hotkey.enable":
+		var p struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.Enabled == nil {
+			return nil, errors.New("hotkey.enable 需要 enabled")
+		}
+		state, err := h.core.EnableHotkey(*p.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		return state, nil
+	case "hotkey.configure":
+		return nil, h.core.ConfigureHotkey()
 	case "notify.show":
 		var p struct {
 			Summary string `json:"summary"`
@@ -178,4 +203,28 @@ func (h *pluginHost) startMicrophone(r *process, params json.RawMessage) (any, e
 		}
 	})
 	return map[string]any{"stream": "microphone", "rate": p.Rate}, nil
+}
+
+func (h *pluginHost) sendHotkey(pressed bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.hotkeyProc
+	if r == nil || r.p.run != r || r.ctx.Err() != nil {
+		return false
+	}
+	h.queue(r, delivery{msg: plugin.Message{Op: "hotkey", ID: "dictate", Pressed: pressed}})
+	return true
+}
+
+type pluginHotkeyStatus struct {
+	Hotkey HotkeyState `json:"hotkey"`
+	Mode   string      `json:"mode"`
+}
+
+func (h *pluginHost) pluginHotkeyStatus() (pluginHotkeyStatus, error) {
+	st, err := h.core.settings.get()
+	if err != nil {
+		return pluginHotkeyStatus{}, err
+	}
+	return pluginHotkeyStatus{Hotkey: h.core.Hotkey(), Mode: st.HotkeyMode}, nil
 }

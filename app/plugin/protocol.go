@@ -82,9 +82,10 @@ type Message struct {
 	Negotiation         string            `json:"negotiation,omitempty"`
 	Revision            uint64            `json:"revision,omitempty"`
 	Choice              string            `json:"choice,omitempty"`
-	Call                uint64            `json:"call,omitempty"`   // 插件向宿主请求能力的编号
-	Method              string            `json:"method,omitempty"` // 能力方法，如 models.transcribe
-	Error               string            `json:"error,omitempty"`  // 宿主回复的失败原因
+	Call                uint64            `json:"call,omitempty"`    // 插件向宿主请求能力的编号
+	Method              string            `json:"method,omitempty"`  // 能力方法，如 models.transcribe
+	Error               string            `json:"error,omitempty"`   // 宿主回复的失败原因
+	Pressed             bool              `json:"pressed,omitempty"` // 全局热键事件：按下 / 松开
 }
 
 // Candidates 是宿主对一次协商订阅给出的匿名候选。没有处理选项时只允许
@@ -105,7 +106,7 @@ type View struct {
 }
 
 // 宿主目前明确提供、插件可在清单中声明的系统能力。
-var capabilityNames = map[string]bool{"models": true, "output": true, "notify": true, "microphone": true}
+var capabilityNames = map[string]bool{"models": true, "output": true, "notify": true, "microphone": true, "hotkey": true}
 
 func KnownCapability(name string) bool { return capabilityNames[name] }
 

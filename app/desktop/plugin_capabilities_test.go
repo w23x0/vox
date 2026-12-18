@@ -35,6 +35,31 @@ func TestCapabilityRequiresDeclaration(t *testing.T) {
 	}
 }
 
+func TestHotkeyCapabilityDeliversEvents(t *testing.T) {
+	h := &pluginHost{core: &Core{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &process{ctx: ctx, cancel: cancel, out: make(chan delivery, 4), p: &installed{manifest: plugin.Manifest{Capabilities: []string{"hotkey"}}}}
+	r.p.run = r
+	if _, err := h.callCapability(r, "hotkey.subscribe", nil); err != nil {
+		t.Fatal(err)
+	}
+	if h.hotkeyProc != r {
+		t.Fatal("没有记录热键订阅者")
+	}
+	if !h.sendHotkey(true) {
+		t.Fatal("热键事件没有发出")
+	}
+	d := <-r.out
+	if d.msg.Op != "hotkey" || !d.msg.Pressed || d.msg.ID != "dictate" {
+		t.Fatalf("热键事件不对：%+v", d.msg)
+	}
+	h.stopLocked(r.p)
+	if h.hotkeyProc != nil {
+		t.Fatal("停用插件后仍保留热键订阅者")
+	}
+}
+
 func TestManifestCapabilities(t *testing.T) {
 	m := plugin.Manifest{Version: plugin.Version, ID: "x", Name: "测试", Views: []plugin.View{{ID: "v", Name: "页", Accepts: []string{"text"}}}}
 	m.Capabilities = []string{"notify"}
