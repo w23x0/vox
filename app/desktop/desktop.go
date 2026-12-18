@@ -64,7 +64,6 @@ type Core struct {
 	listen     listener
 	plugins    *pluginHost
 	dict       dictation
-	page       dictationPage
 	routes     routes
 	hk         hotkeys
 	windowOpen atomic.Bool
@@ -152,8 +151,8 @@ func New(o Options) (*Core, error) {
 			ID: id, Input: formatInfo(p.Input, p.InputRate), Output: formatInfo(p.Output, p.OutputRate),
 		})
 	}
+	c.hk.core = c
 	c.dict.jobs = make(chan *job, maxQueued)
-	c.addDictationPage()
 	c.routes.wake = make(chan struct{}, 1)
 	c.chMu.Lock()
 	c.rebuild(false)
@@ -178,7 +177,6 @@ func (c *Core) emit(name string, data any) {
 	c.evMu.Lock()
 	fn := c.onEvent
 	c.evMu.Unlock()
-	c.page.changed(name)
 	c.routes.changed(name)
 	if fn != nil {
 		fn(name, data)
@@ -194,7 +192,6 @@ func (c *Core) Start() {
 	c.plugins.start()
 	c.startHotkeys()
 	go c.runRoutes()
-	go c.runDictationPage() // 要读热键状态，放在最后
 }
 
 // Close 停止录音、取消识别、放开全局热键和音频连接。退出前调用。

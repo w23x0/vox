@@ -140,7 +140,9 @@ func TestResidentCommands(t *testing.T) {
 	}
 	s.ok("没有记录", "", "history")
 	s.ok("识别模型", "", "doctor")
-	s.ok(`"id": "vox.dictation"`, "", "call", "workspace") // 没装插件时也有自带的语音输入页
+	if ws := s.ok("", "", "call", "workspace"); strings.Contains(ws, `"id": "vox.dictation"`) {
+		t.Fatal("没装插件时不应再有内置 dictate 页")
+	}
 	s.ok("已打开", "", "autostart", "on")
 	s.ok("已关闭", "", "autostart", "off")
 

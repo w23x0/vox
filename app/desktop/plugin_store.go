@@ -180,9 +180,7 @@ func (h *pluginHost) save() error {
 	}
 	f := pluginFile{Paused: h.paused, PersonalLanguage: h.personalLanguage, Plugins: make(map[string]pluginConfig)}
 	for k, p := range h.plugins {
-		if p.builtin == nil {
-			f.Plugins[k] = p.config
-		}
+		f.Plugins[k] = p.config
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -265,9 +263,6 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 	p := h.plugins[id]
 	if h.closed || p == nil {
 		return errors.New("插件不存在")
-	}
-	if p.builtin != nil {
-		return errors.New("这是 Vox 自带的页面，不能停用、移除或改插件设置")
 	}
 	if remove {
 		delete(h.plugins, id)

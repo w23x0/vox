@@ -134,8 +134,8 @@ func (h *pluginHost) viewBundle(ref ViewRef) (ViewBundle, error) {
 	if err != nil {
 		return ViewBundle{}, err
 	}
-	if r.p.builtin != nil {
-		return ViewBundle{}, errors.New("Vox 自带页面的文件随窗口提供")
+	if r.p.run != r {
+		return ViewBundle{}, errors.New("插件视图已关闭或已重新启动")
 	}
 	if v.spec.HTML == "" {
 		return ViewBundle{}, errors.New("这个视图只提供数据，没有自带页面")
@@ -149,11 +149,8 @@ func (h *pluginHost) viewEvent(ref ViewRef, value json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if r.out == nil && r.p.builtin == nil || len(value) > 64<<10 || !json.Valid(value) {
+	if r.out == nil || len(value) > 64<<10 || !json.Valid(value) {
 		return errors.New("视图没有对应进程或事件无效")
-	}
-	if r.p.builtin != nil {
-		return r.p.builtin(v.spec.ID, value)
 	}
 	h.queue(r, delivery{msg: plugin.Message{Op: "event", ID: v.spec.ID, Value: value}})
 	return nil

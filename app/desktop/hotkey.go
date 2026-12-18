@@ -23,6 +23,9 @@ import (
 // 两种用法下「录音中再按一次」都是结束；区别只在松开：按住说话才管松开。桌面的按键事件有几种不规矩的情况，这里统一处理：
 //   - 只发按下、不发松开：按住说话靠「再按一次结束」兜底；
 //   - 按住期间重复发按下（自动连发）：见过松开事件之后，没松开之前的按下都当连发丢掉，免得一按就开了又关。
+//
+// 热键服务本身只管理 portal 绑定和状态；按键优先交给订阅了 hotkey 能力的插件，
+// 没有插件订阅时才回退到旧核心的 StartRecording/hotkeyReleased（legacy 兼容）。
 
 // AppID 报给 portal 的程序 ID，也是 .desktop 文件名。
 const AppID = "io.github.w23x0.vox"
@@ -43,6 +46,7 @@ type HotkeyState struct {
 }
 
 type hotkeys struct {
+	core      *Core
 	mu        sync.Mutex
 	ready     chan struct{} // 探测完成后关闭
 	portal    *shortcuts.Portal
@@ -57,8 +61,19 @@ type hotkeys struct {
 // Open 打开 portal 的函数，测试里换成连私有总线的。
 var openPortal = shortcuts.Open
 
-func (c *Core) startHotkeys() {
-	h := &c.hk
+func (c *Core) startHotkeys() { c.hk.start() }
+
+func (h *hotkeys) start() {
+	c := h.core
+	if c == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.ready != nil {
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
 	h.ready = make(chan struct{})
 	h.events = make(chan bool, 16)
 	go func() {
@@ -67,6 +82,7 @@ func (c *Core) startHotkeys() {
 			if !pressed {
 				held, sawRelease = false, true
 				if c.plugins == nil || !c.plugins.sendHotkey(false) {
+					// Legacy：没有插件订阅热键时沿用旧核心行为。
 					c.hotkeyReleased()
 				}
 				continue
@@ -76,6 +92,7 @@ func (c *Core) startHotkeys() {
 			}
 			held = true
 			if c.plugins == nil || !c.plugins.sendHotkey(true) {
+				// Legacy：没有插件订阅热键时沿用旧核心行为。
 				_ = c.StartRecording(SourceHotkey)
 			}
 		}
@@ -93,7 +110,7 @@ func (c *Core) startHotkeys() {
 		close(h.ready)
 		c.emit("changed", nil)
 		if st, err := c.settings.get(); err == nil && st.Hotkey && p != nil {
-			if _, err := c.EnableHotkey(true); err != nil {
+			if _, err := h.enable(true); err != nil {
 				log.Printf("重新绑定全局热键失败：%v", err)
 			}
 		}
@@ -138,7 +155,7 @@ func (c *Core) openPortal() (*shortcuts.Portal, error) {
 			c.emit("changed", nil)
 			if was {
 				go func() {
-					if _, err := c.EnableHotkey(true); err != nil {
+					if _, err := h.enable(true); err != nil {
 						log.Printf("重新绑定全局热键失败：%v", err)
 					}
 				}()
@@ -156,9 +173,8 @@ func triggerOf(list []shortcuts.Shortcut) string {
 	return ""
 }
 
-// Hotkey 返回全局热键的状态（不等探测完成）。
-func (c *Core) Hotkey() HotkeyState {
-	h := &c.hk
+// status 返回全局热键的状态（不等探测完成）。插件能力和旧核心都读这里。
+func (h *hotkeys) status() HotkeyState {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	select {
@@ -173,12 +189,24 @@ func (c *Core) Hotkey() HotkeyState {
 	return st
 }
 
-// EnableHotkey 启用（on）或停用全局热键，结果记进设置：成功启用后下次启动自动重新绑定。
+// Hotkey 返回全局热键的状态（不等探测完成）。
+// Legacy：旧核心 API 兼容包装；插件能力直接使用热键服务的 status。
+func (c *Core) Hotkey() HotkeyState { return c.hk.status() }
+
+// enable 启用（on）或停用全局热键，结果记进设置：成功启用后下次启动自动重新绑定。
 // 启用时桌面可能弹对话框让用户选键，这个调用一直等到用户关掉对话框（最多 10 分钟）；
 // 等待期间再调用停用会放弃这次绑定。
-func (c *Core) EnableHotkey(on bool) (HotkeyState, error) {
-	h := &c.hk
-	<-h.ready
+func (h *hotkeys) enable(on bool) (HotkeyState, error) {
+	c := h.core
+	if c == nil {
+		return h.status(), errors.New("热键服务不可用")
+	}
+	h.mu.Lock()
+	ready := h.ready
+	h.mu.Unlock()
+	if ready != nil {
+		<-ready
+	}
 	if !on {
 		h.mu.Lock()
 		p, was := h.portal, h.active
@@ -192,20 +220,21 @@ func (c *Core) EnableHotkey(on bool) (HotkeyState, error) {
 		}
 		_, err := c.settings.update(func(s *Settings) error { s.Hotkey = false; return nil })
 		c.emit("changed", nil)
-		return c.Hotkey(), err
+		return h.status(), err
 	}
 
 	h.mu.Lock()
 	switch {
 	case h.portal == nil:
+		reason := h.reason
 		h.mu.Unlock()
-		return c.Hotkey(), errors.New(h.reason)
+		return h.status(), errors.New(reason)
 	case h.active:
 		h.mu.Unlock()
-		return c.Hotkey(), nil
+		return h.status(), nil
 	case h.cancelB != nil:
 		h.mu.Unlock()
-		return c.Hotkey(), errors.New("正在等桌面的热键对话框，请先在对话框里选好按键")
+		return h.status(), errors.New("正在等桌面的热键对话框，请先在对话框里选好按键")
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Minute)
 	defer cancel()
@@ -238,7 +267,7 @@ func (c *Core) EnableHotkey(on bool) (HotkeyState, error) {
 
 	list, err := p.Bind(ctx, []shortcuts.Shortcut{hotkeyAction}, "")
 	if err != nil && c.ctx.Err() != nil {
-		return c.Hotkey(), errors.New("Vox 正在退出") // 退出打断的不算用户放弃，设置不动
+		return h.status(), errors.New("Vox 正在退出") // 退出打断的不算用户放弃，设置不动
 	}
 	if err != nil {
 		p.Reset() // 绑定失败的会话作废，下次换新会话
@@ -256,21 +285,33 @@ func (c *Core) EnableHotkey(on bool) (HotkeyState, error) {
 		h.lastError = err.Error()
 		h.mu.Unlock()
 		_, _ = c.settings.update(func(s *Settings) error { s.Hotkey = false; return nil })
-		return c.Hotkey(), err
+		return h.status(), err
 	}
 	h.mu.Lock()
 	h.active, h.trigger = true, triggerOf(list)
 	h.mu.Unlock()
 	if _, err := c.settings.update(func(s *Settings) error { s.Hotkey = true; return nil }); err != nil {
-		return c.Hotkey(), fmt.Errorf("热键已启用，但没能记进设置（下次启动不会自动启用）：%w", err)
+		return h.status(), fmt.Errorf("热键已启用，但没能记进设置（下次启动不会自动启用）：%w", err)
 	}
-	return c.Hotkey(), nil
+	return h.status(), nil
 }
 
-// ConfigureHotkey 请桌面弹出改键对话框（portal GlobalShortcuts 版本 ≥ 2）。改完后桌面通知新按键。
-func (c *Core) ConfigureHotkey() error {
-	h := &c.hk
-	<-h.ready
+// EnableHotkey 启用（on）或停用全局热键，结果记进设置。
+// Legacy：旧核心 API 兼容包装；插件热键能力直接使用热键服务。
+func (c *Core) EnableHotkey(on bool) (HotkeyState, error) { return c.hk.enable(on) }
+
+// configure 请桌面弹出改键对话框（portal GlobalShortcuts 版本 ≥ 2）。改完后桌面通知新按键。
+func (h *hotkeys) configure() error {
+	c := h.core
+	if c == nil {
+		return errors.New("热键服务不可用")
+	}
+	h.mu.Lock()
+	ready := h.ready
+	h.mu.Unlock()
+	if ready != nil {
+		<-ready
+	}
 	h.mu.Lock()
 	p, active := h.portal, h.active
 	h.mu.Unlock()
@@ -282,20 +323,34 @@ func (c *Core) ConfigureHotkey() error {
 	return p.Configure(ctx, "", "")
 }
 
-func (c *Core) closeHotkeys() {
-	h := &c.hk
-	<-h.ready
+// ConfigureHotkey 请桌面弹出改键对话框。
+// Legacy：旧核心 API 兼容包装；插件热键能力直接使用热键服务。
+func (c *Core) ConfigureHotkey() error { return c.hk.configure() }
+
+func (c *Core) closeHotkeys() { c.hk.close() }
+
+func (h *hotkeys) close() {
+	h.mu.Lock()
+	ready := h.ready
+	h.mu.Unlock()
+	if ready != nil {
+		<-ready
+	}
 	h.mu.Lock()
 	p := h.portal
 	h.portal = nil
 	if h.cancelB != nil {
 		h.cancelB()
 	}
+	events := h.events
+	h.events = nil
 	h.mu.Unlock()
 	if p != nil {
 		p.Close()
 	}
-	close(h.events)
+	if events != nil {
+		close(events)
+	}
 }
 
 // 全局热键要求程序有 .desktop 文件。系统里还没有时，往 $XDG_DATA_HOME/applications 写一个最小的（只在用户启用热键时写），

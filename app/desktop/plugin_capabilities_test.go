@@ -27,6 +27,16 @@ func TestCapabilityRequiresDeclaration(t *testing.T) {
 	if got != "标题：内容" {
 		t.Fatalf("通知内容不对：%q", got)
 	}
+	called := false
+	h.core.windowOpen.Store(true)
+	h.core.notify = func(string, string) { called = true }
+	if _, err := h.callCapability(r, "notify.show", params); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("窗口开着时不应重复弹桌面通知")
+	}
+	h.core.windowOpen.Store(false)
 	if _, err := h.callCapability(r, "unknown.method", nil); err == nil {
 		t.Fatal("未知能力应报错")
 	}
@@ -140,5 +150,32 @@ func TestMicrophoneCapabilityStreamsFrames(t *testing.T) {
 	}
 	if _, err := h.callCapability(r, "microphone.stop", nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 热键能力读插件声明的用法并调用宿主热键服务，不依赖旧核心的 dictate 状态。
+func TestHotkeyCapabilityStatus(t *testing.T) {
+	noPortal(t)
+	c, _ := newCore(t)
+	defer c.Close()
+	c.Start()
+	h := c.plugins
+	r := &process{p: &installed{
+		manifest: plugin.Manifest{Capabilities: []string{"hotkey"}},
+		config:   pluginConfig{Values: map[string]string{"hotkeyMode": "toggle"}},
+	}}
+	got, err := h.callCapability(r, "hotkey.status", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := got.(pluginHotkeyStatus)
+	if st.Mode != "toggle" {
+		t.Fatalf("热键模式没有读插件设置：%+v", st)
+	}
+	if _, err := h.callCapability(r, "hotkey.enable", json.RawMessage(`{"enabled":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.callCapability(r, "hotkey.configure", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("没有启用热键时不应弹出改键")
 	}
 }

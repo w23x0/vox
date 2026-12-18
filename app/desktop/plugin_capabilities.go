@@ -65,7 +65,7 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 		}
 		return nil, nil
 	case "hotkey.status":
-		return h.pluginHotkeyStatus()
+		return h.pluginHotkeyStatus(r)
 	case "hotkey.subscribe":
 		h.mu.Lock()
 		if r.p.run != r || r.ctx.Err() != nil {
@@ -82,13 +82,13 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 		if json.Unmarshal(params, &p) != nil || p.Enabled == nil {
 			return nil, errors.New("hotkey.enable 需要 enabled")
 		}
-		state, err := h.core.EnableHotkey(*p.Enabled)
+		state, err := h.core.hk.enable(*p.Enabled)
 		if err != nil {
 			return nil, err
 		}
 		return state, nil
 	case "hotkey.configure":
-		return nil, h.core.ConfigureHotkey()
+		return nil, h.core.hk.configure()
 	case "notify.show":
 		var p struct {
 			Summary string `json:"summary"`
@@ -99,6 +99,10 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 		}
 		if h.core.notify == nil {
 			return nil, errors.New("当前宿主没有通知")
+		}
+		// 窗口开着时页面自己会显示失败原因，不重复弹桌面通知。
+		if h.core.windowOpen.Load() {
+			return nil, nil
 		}
 		h.core.notify(p.Summary, p.Body)
 		return nil, nil
@@ -221,10 +225,22 @@ type pluginHotkeyStatus struct {
 	Mode   string      `json:"mode"`
 }
 
-func (h *pluginHost) pluginHotkeyStatus() (pluginHotkeyStatus, error) {
-	st, err := h.core.settings.get()
-	if err != nil {
-		return pluginHotkeyStatus{}, err
+func (h *pluginHost) pluginHotkeyStatus(r *process) (pluginHotkeyStatus, error) {
+	mode := ""
+	if r != nil && r.p != nil {
+		mode = r.p.config.Values["hotkeyMode"]
 	}
-	return pluginHotkeyStatus{Hotkey: h.core.Hotkey(), Mode: st.HotkeyMode}, nil
+	if mode == "" {
+		if h.core.settings != nil {
+			st, err := h.core.settings.get()
+			if err != nil {
+				return pluginHotkeyStatus{}, err
+			}
+			mode = st.HotkeyMode
+		}
+		if mode == "" {
+			mode = HotkeyHold
+		}
+	}
+	return pluginHotkeyStatus{Hotkey: h.core.hk.status(), Mode: mode}, nil
 }

@@ -41,8 +41,6 @@ type installed struct {
 	config   pluginConfig
 	problem  string
 	run      *process
-	// builtin 非空时是 Vox 自带的页面，没有子进程，页面操作交给它。在宿主锁内调用，不能阻塞或回调宿主。
-	builtin func(view string, value json.RawMessage) error
 }
 type process struct {
 	p          *installed
@@ -106,7 +104,7 @@ func (h *pluginHost) start() {
 		}
 	})
 	for _, p := range h.plugins {
-		if p.config.Enabled && p.builtin == nil {
+		if p.config.Enabled {
 			_ = h.startLocked(p)
 		}
 	}
