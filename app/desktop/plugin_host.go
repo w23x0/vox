@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,14 @@ type pluginHost struct {
 	timings               localTimings
 	processors            []ProcessorInfo
 	core                  *Core
-	hotkeyProc            *process
+	hotkeySubs            map[string]hotkeySub // 内部动作 ID -> 订阅它的进程
+	githubAPI             string
+	httpClient            *http.Client
+}
+
+type hotkeySub struct {
+	proc   *process
+	action string // 插件侧的动作名
 }
 
 type installed struct {
@@ -60,6 +68,10 @@ type process struct {
 	micMu   sync.Mutex
 	micStop func() error
 	micDone chan struct{}
+
+	liveMu   sync.Mutex
+	lives    map[string]*liveSession
+	liveNext uint64
 }
 type delivery struct {
 	msg plugin.Message
@@ -70,7 +82,7 @@ type delivery struct {
 
 func newPluginHost(ctx context.Context, dir string, notify func(string, any)) *pluginHost {
 	ctx, cancel := context.WithCancel(ctx)
-	h := &pluginHost{root: dir, ctx: ctx, cancel: cancel, notify: notify, plugins: map[string]*installed{}, streams: map[uint64]*liveStream{}, changed: make(chan struct{}, 1)}
+	h := &pluginHost{root: dir, ctx: ctx, cancel: cancel, notify: notify, plugins: map[string]*installed{}, streams: map[uint64]*liveStream{}, hotkeySubs: map[string]hotkeySub{}, changed: make(chan struct{}, 1)}
 	h.load()
 	return h
 }
@@ -129,8 +141,15 @@ func (h *pluginHost) stopLocked(p *installed) {
 		return
 	}
 	p.run = nil
-	if h.hotkeyProc == r {
-		h.hotkeyProc = nil
+	hadHotkey := false
+	for internal, sub := range h.hotkeySubs {
+		if sub.proc == r {
+			delete(h.hotkeySubs, internal)
+			hadHotkey = true
+		}
+	}
+	if hadHotkey && h.core != nil {
+		h.core.hk.removeOwner(p.manifest.ID)
 	}
 	r.cancel()
 	for _, sub := range r.requests {
@@ -139,6 +158,7 @@ func (h *pluginHost) stopLocked(p *installed) {
 	for _, s := range r.inputs {
 		h.closeStream(s)
 	}
+	h.stopLives(r)
 	h.stopMicrophone(r)
 }
 func (h *pluginHost) failed(r *process, reason string) {

@@ -19,6 +19,10 @@ func TestCapabilityRequiresDeclaration(t *testing.T) {
 		t.Fatalf("未声明能力应被拒绝，实际 %v", err)
 	}
 	r.p.manifest.Capabilities = []string{"notify"}
+	if _, err := h.callCapability(r, "notify.show", params); err == nil || !strings.Contains(err.Error(), "授权") {
+		t.Fatalf("未授权能力应被拒绝，实际 %v", err)
+	}
+	r.p.config.Capabilities = []string{"notify"}
 	var got string
 	h.core.notify = func(summary, body string) { got = summary + "：" + body }
 	if _, err := h.callCapability(r, "notify.show", params); err != nil {
@@ -46,26 +50,35 @@ func TestCapabilityRequiresDeclaration(t *testing.T) {
 }
 
 func TestHotkeyCapabilityDeliversEvents(t *testing.T) {
-	h := &pluginHost{core: &Core{}}
+	c := &Core{}
+	c.hk.core = c
+	c.hk.actions = map[string]*hotkeyAction{}
+	h := &pluginHost{core: c, hotkeySubs: map[string]hotkeySub{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r := &process{ctx: ctx, cancel: cancel, out: make(chan delivery, 4), p: &installed{manifest: plugin.Manifest{Capabilities: []string{"hotkey"}}}}
+	r := &process{ctx: ctx, cancel: cancel, out: make(chan delivery, 4), p: &installed{
+		manifest: plugin.Manifest{ID: "test.hotkey", Capabilities: []string{"hotkey"}},
+		config:   pluginConfig{Capabilities: []string{"hotkey"}},
+	}}
 	r.p.run = r
-	if _, err := h.callCapability(r, "hotkey.subscribe", nil); err != nil {
+	if _, err := h.callCapability(r, "hotkey.subscribe", json.RawMessage(`{"action":"talk","description":"测试动作"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if h.hotkeyProc != r {
+	if sub := h.hotkeySubs["test.hotkey/talk"]; sub.proc != r {
 		t.Fatal("没有记录热键订阅者")
 	}
-	if !h.sendHotkey(true) {
+	if _, err := h.callCapability(r, "hotkey.subscribe", json.RawMessage(`{"action":"other","description":"另一个"}`)); err == nil {
+		t.Fatal("一个进程不应订阅多个热键动作")
+	}
+	if !h.sendHotkey("test.hotkey/talk", true) {
 		t.Fatal("热键事件没有发出")
 	}
 	d := <-r.out
-	if d.msg.Op != "hotkey" || !d.msg.Pressed || d.msg.ID != "dictate" {
+	if d.msg.Op != "hotkey" || !d.msg.Pressed || d.msg.ID != "talk" {
 		t.Fatalf("热键事件不对：%+v", d.msg)
 	}
 	h.stopLocked(r.p)
-	if h.hotkeyProc != nil {
+	if _, ok := h.hotkeySubs["test.hotkey/talk"]; ok {
 		t.Fatal("停用插件后仍保留热键订阅者")
 	}
 }
@@ -119,7 +132,7 @@ func TestMicrophoneCapabilityStreamsFrames(t *testing.T) {
 	h := &pluginHost{core: &Core{recorder: rec}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r := &process{ctx: ctx, out: make(chan delivery, 8), p: &installed{manifest: plugin.Manifest{Capabilities: []string{"microphone"}}}}
+	r := &process{ctx: ctx, out: make(chan delivery, 8), p: &installed{manifest: plugin.Manifest{Capabilities: []string{"microphone"}}, config: pluginConfig{Capabilities: []string{"microphone"}}}}
 	r.p.run = r
 	if _, err := h.callCapability(r, "microphone.list", nil); err != nil {
 		t.Fatal(err)
@@ -160,11 +173,17 @@ func TestHotkeyCapabilityStatus(t *testing.T) {
 	defer c.Close()
 	c.Start()
 	h := c.plugins
-	r := &process{p: &installed{
-		manifest: plugin.Manifest{Capabilities: []string{"hotkey"}},
-		config:   pluginConfig{Values: map[string]string{"hotkeyMode": "toggle"}},
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &process{ctx: ctx, cancel: cancel, out: make(chan delivery, 4), p: &installed{
+		manifest: plugin.Manifest{ID: "test.plugin", Capabilities: []string{"hotkey"}},
+		config:   pluginConfig{Values: map[string]string{"hotkeyMode": "toggle"}, Capabilities: []string{"hotkey"}},
 	}}
-	got, err := h.callCapability(r, "hotkey.status", json.RawMessage(`{}`))
+	r.p.run = r
+	if _, err := h.callCapability(r, "hotkey.subscribe", json.RawMessage(`{"action":"talk","description":"测试动作"}`)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.callCapability(r, "hotkey.status", json.RawMessage(`{"action":"talk"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,10 +191,10 @@ func TestHotkeyCapabilityStatus(t *testing.T) {
 	if st.Mode != "toggle" {
 		t.Fatalf("热键模式没有读插件设置：%+v", st)
 	}
-	if _, err := h.callCapability(r, "hotkey.enable", json.RawMessage(`{"enabled":false}`)); err != nil {
+	if _, err := h.callCapability(r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":false}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.callCapability(r, "hotkey.configure", json.RawMessage(`{}`)); err == nil {
+	if _, err := h.callCapability(r, "hotkey.configure", json.RawMessage(`{"action":"talk"}`)); err == nil {
 		t.Fatal("没有启用热键时不应弹出改键")
 	}
 }

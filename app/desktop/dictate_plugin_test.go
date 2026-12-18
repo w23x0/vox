@@ -14,9 +14,12 @@ import (
 
 type dictateView struct {
 	Dictation struct {
-		State     string `json:"state"`
-		Source    string `json:"source,omitempty"`
-		Retryable bool   `json:"retryable,omitempty"`
+		State     string  `json:"state"`
+		Source    string  `json:"source,omitempty"`
+		Live      bool    `json:"live,omitempty"`
+		Preview   string  `json:"preview,omitempty"`
+		Level     float64 `json:"level"`
+		Retryable bool    `json:"retryable,omitempty"`
 		Last      *struct {
 			OK       bool   `json:"ok"`
 			Text     string `json:"text,omitempty"`
@@ -47,6 +50,7 @@ type dictateView struct {
 			Delivery string `json:"delivery,omitempty"`
 			Model    string `json:"model"`
 			Retry    bool   `json:"retry,omitempty"`
+			Realtime bool   `json:"realtime,omitempty"`
 		} `json:"entries"`
 		Total  int `json:"total"`
 		All    int `json:"all"`
@@ -58,9 +62,11 @@ type dictateView struct {
 func dictatePackage(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	raw, err := os.ReadFile("../plugins/dictate/plugin.json")
-	mustPlugin(t, err)
-	mustPlugin(t, os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0o600))
+	for _, name := range []string{"plugin.json", "dictate.html", "dictate.css", "dictate.js"} {
+		raw, err := os.ReadFile(filepath.Join("../plugins/dictate", name))
+		mustPlugin(t, err)
+		mustPlugin(t, os.WriteFile(filepath.Join(dir, name), raw, 0o600))
+	}
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "dictate"), "../plugins/dictate")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
@@ -81,6 +87,8 @@ func dictateSettings(model string, over map[string]string) map[string]string {
 		"maxSeconds":       "300",
 		"keepAudio":        "false",
 		"cleanAudio":       "true",
+		"streaming":        "true",
+		"silenceStopMs":    "0",
 	}
 	for k, v := range over {
 		s[k] = v
@@ -127,7 +135,7 @@ func awaitHotkeySubscriber(t *testing.T, h *pluginHost) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		h.mu.Lock()
-		ok := h.hotkeyProc != nil
+		ok := h.hotkeySubs["vox.dictate/dictate"].proc != nil
 		h.mu.Unlock()
 		if ok {
 			return
@@ -152,21 +160,25 @@ func TestDictatePluginFlow(t *testing.T) {
 	if id != "vox.dictate" {
 		t.Fatalf("插件标识不对：%s", id)
 	}
+	mustPlugin(t, ph.setCapabilities(id, []string{"models", "output", "notify", "microphone", "hotkey"}))
 	on := true
 	mustPlugin(t, ph.configure(id, &on, dictateSettings(h.profile, nil), false))
 	ref := testView(t, ph, id)
+	if b, err := ph.viewBundle(ref); err != nil || b.HTML == "" || b.CSS == "" || b.Script == "" || !b.Interactive {
+		t.Fatalf("dictate 插件页面文件没有装进来：%+v %v", b, err)
+	}
 	awaitHotkeySubscriber(t, ph)
 	awaitDictate(t, ph, ref, func(v dictateView) bool { return !v.Hotkey.Checking })
 
 	// 热键按住说话，松开后整段识别、粘贴并记进插件历史。
-	if !ph.sendHotkey(true) {
+	if !ph.sendHotkey("vox.dictate/dictate", true) {
 		t.Fatal("热键按下没有交给插件")
 	}
 	awaitDictate(t, ph, ref, func(v dictateView) bool {
 		return v.Dictation.State == "recording" && v.Dictation.Source == "hotkey"
 	})
 	time.Sleep(400 * time.Millisecond)
-	if !ph.sendHotkey(false) {
+	if !ph.sendHotkey("vox.dictate/dictate", false) {
 		t.Fatal("热键松开没有交给插件")
 	}
 	v := awaitDictate(t, ph, ref, func(v dictateView) bool {
@@ -182,9 +194,6 @@ func TestDictatePluginFlow(t *testing.T) {
 	if entry.Text != "你好 世界" || entry.Delivery != "已粘贴（ydotool）" || !strings.Contains(entry.Model, "qwen-audio-3.1-asr-flash") ||
 		entry.ID != v.Dictation.Last.EntryID || v.Model != h.profile {
 		t.Fatalf("插件历史或页面状态不对：%+v %+v", entry, v)
-	}
-	if hostHist := h.history(); hostHist.All != 0 {
-		t.Fatalf("插件写进了宿主历史：%+v", hostHist)
 	}
 	histPath := filepath.Join(dataDir, "vox", "dictate", "history.jsonl")
 	if fi, err := os.Stat(histPath); err != nil || fi.Mode().Perm() != 0o600 || v.History.Path != histPath {
@@ -245,15 +254,15 @@ func TestDictatePluginFlow(t *testing.T) {
 	// toggle 热键用法：按一下开始，再按一下结束，松开不管。
 	mustPlugin(t, ph.viewEvent(ref, json.RawMessage(`{"hotkeyMode":"toggle"}`)))
 	awaitDictate(t, ph, ref, func(v dictateView) bool { return v.HotkeyMode == "toggle" })
-	if !ph.sendHotkey(true) {
+	if !ph.sendHotkey("vox.dictate/dictate", true) {
 		t.Fatal("toggle 按下没有交给插件")
 	}
 	awaitDictate(t, ph, ref, func(v dictateView) bool { return v.Dictation.State == "recording" })
-	ph.sendHotkey(false)
+	ph.sendHotkey("vox.dictate/dictate", false)
 	time.Sleep(100 * time.Millisecond)
 	v = awaitDictate(t, ph, ref, func(v dictateView) bool { return v.Dictation.State == "recording" })
 	time.Sleep(350 * time.Millisecond)
-	ph.sendHotkey(true)
+	ph.sendHotkey("vox.dictate/dictate", true)
 	awaitDictate(t, ph, ref, func(v dictateView) bool {
 		return v.Dictation.State == "idle" && v.History.Total == 3
 	})
@@ -286,5 +295,37 @@ func TestDictatePluginFlow(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("失败没有发桌面通知：%v", h.notifications())
 		}
+	}
+}
+
+// 说完静音自动结束：先说话再有声静音够久，插件自己停下并识别。
+func TestDictatePluginSilenceStop(t *testing.T) {
+	noPortal(t)
+	dataDir := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", dataDir)
+	h := newHarness(t)
+	ph := h.core.plugins
+	pkg := dictatePackage(t)
+	id, err := ph.install(pkg)
+	mustPlugin(t, err)
+	mustPlugin(t, ph.setCapabilities(id, []string{"models", "output", "notify", "microphone", "hotkey"}))
+	on := true
+	settings := dictateSettings(h.profile, map[string]string{"output": "clipboard", "silenceStopMs": "600"})
+	mustPlugin(t, ph.configure(id, &on, settings, false))
+	ref := testView(t, ph, id)
+
+	h.rec.set(func(r *fakeRecorder) { r.tone = true })
+	mustPlugin(t, ph.viewEvent(ref, json.RawMessage(`{"record":"start"}`)))
+	awaitDictate(t, ph, ref, func(v dictateView) bool { return v.Dictation.State == "recording" })
+	time.Sleep(400 * time.Millisecond)
+	h.rec.set(func(r *fakeRecorder) { r.tone = false })
+	v := awaitDictate(t, ph, ref, func(v dictateView) bool {
+		return v.Dictation.State == "idle" && v.History.Total == 1 && v.Dictation.Last != nil
+	})
+	if !v.Dictation.Last.OK || v.Dictation.Last.Text != "你好 世界" || !strings.Contains(v.Dictation.Last.Message, "说完后静音") {
+		t.Fatalf("静音自动结束结果不对：%+v", v.Dictation.Last)
+	}
+	if got := h.tools.take(); len(got) != 1 || got[0] != "wl-copy:你好 世界" {
+		t.Fatalf("静音自动结束的输出不对：%v", got)
 	}
 }

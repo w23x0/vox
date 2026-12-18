@@ -4,8 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,45 +99,25 @@ func (s sandbox) start() *exec.Cmd {
 
 func TestResidentCommands(t *testing.T) {
 	const secret = "sk-voxd-test-secret"
-	var authorized bool
-	asr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorized = r.Header.Get("Authorization") == "Bearer "+secret
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"output":{"choices":[{"message":{"content":[{"text":"通路正常"}]}}]},"usage":{}}`))
-	}))
-	defer asr.Close()
-
 	s := newSandbox(t)
 	s.fails("没有在运行", "status")
 	first := s.start()
 	s.ok("已经在运行", "")
-	s.ok("还没有选", "", "status")
+	s.ok("渠道", "", "status")
 	s.ok("未填写密钥", "", "models")
 	if out := s.ok("已保存", secret+"\n", "key"); strings.Contains(out, secret) {
 		t.Fatal("输出里带了密钥")
 	}
 	s.fails("没有读到密钥", "key")
-
-	s.ok("hotkeyMode=toggle", "", "set", "model=dashscope/qwen-audio-3.1-asr-flash", "hotkeyMode=toggle", "maxSeconds=240")
-	s.fails("录音时长", "set", "maxSeconds=1")
-	s.fails("参数不对", "set", "hotkey=true") // 启用热键要走桌面授权，不能当普通设置改
-	s.fails("名称=值", "set", "model")
-	s.ok("* dashscope/qwen-audio-3.1-asr-flash\n", "", "models")
 	s.fails("没有 nope", "nope")
 	s.fails("参数不对", "status", "多余")
 
-	// 走到真正发请求的那一步，上游换成本机的假服务。
 	channel, _ := json.Marshal(map[string]any{"channel": map[string]any{
-		"id": "dashscope", "name": "本机", "driver": "dashscope", "endpoint": asr.URL,
+		"id": "dashscope", "name": "本机", "driver": "dashscope", "endpoint": "http://127.0.0.1:9",
 		"models": []map[string]string{{"id": "qwen-audio-3.1-asr-flash"}},
 	}})
-	s.ok(asr.URL, "", "call", "saveChannel", string(channel))
-	s.ok("通路正常", "", "test")
-	if !authorized {
-		t.Fatal("没有用保存的密钥调用")
-	}
-	s.ok("没有记录", "", "history")
-	s.ok("识别模型", "", "doctor")
+	s.ok("dashscope", "", "call", "saveChannel", string(channel))
+	s.ok("dashscope/qwen-audio-3.1-asr-flash", "", "models")
 	if ws := s.ok("", "", "call", "workspace"); strings.Contains(ws, `"id": "vox.dictation"`) {
 		t.Fatal("没装插件时不应再有内置 dictate 页")
 	}
@@ -154,7 +132,7 @@ func TestResidentCommands(t *testing.T) {
 
 	// 重启后配置仍在，收到终止信号也能正常收尾。
 	second := s.start()
-	s.ok("maxSeconds=240", "", "set", "sentenceBreak=false")
+	s.ok("dashscope/qwen-audio-3.1-asr-flash", "", "models")
 	if err := second.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

@@ -13,59 +13,8 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/w23x0/Vox/app/internal/fakeportal"
+	"github.com/w23x0/Vox/app/plugin"
 )
-
-func TestCleanText(t *testing.T) {
-	for _, c := range []struct {
-		in         string
-		strip, brk bool
-		want       string
-	}{
-		{"你好，世界。", false, false, "你好，世界。"},
-		{"你好，世界。", true, false, "你好 世界"},
-		{"「你好」、世界！", true, false, "你好 世界"},
-		{"你好“世界”…继续——好", true, false, "你好 世界 继续 好"},
-		{"你好。世界！", true, true, "你好\n世界"},
-		{"真的？！", true, true, "真的"},
-		{"Hello. World", true, true, "Hello\nWorld"},
-		{"it is 3.5 percent, 1,000 people", true, true, "it is 3.5 percent 1,000 people"},
-		{"don't stop 'quoted'", true, false, "don't stop quoted"},
-		{"3+4=7 工资$5", true, false, "3+4=7 工资$5"},
-		{" a  \n b ", true, false, "a\nb"},
-	} {
-		if got := CleanText(c.in, c.strip, c.brk); got != c.want {
-			t.Errorf("CleanText(%q, %v, %v) = %q，想要 %q", c.in, c.strip, c.brk, got, c.want)
-		}
-		if got := CleanText(CleanText(c.in, c.strip, c.brk), c.strip, c.brk); got != c.want {
-			t.Errorf("%q 处理两遍结果变了：%q", c.in, got)
-		}
-	}
-}
-
-// 历史里读不懂的行：不显示，但删别的条目时原样留着。
-func TestHistoryKeepsBrokenLines(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "h.jsonl")
-	h := NewHistory(path)
-	a, _ := h.Append(HistoryEntry{Text: "一"})
-	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("{坏掉的行\n")
-	f.Close()
-	h.Append(HistoryEntry{Text: "二"})
-	p := h.List("", 0)
-	if p.All != 2 || p.Broken != 1 || p.Entries[0].Text != "二" {
-		t.Fatalf("%+v", p)
-	}
-	if err := h.Delete(a.ID); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(path)
-	if !strings.Contains(string(b), "{坏掉的行") || strings.Contains(string(b), `"一"`) {
-		t.Fatalf("删除后：%s", b)
-	}
-	if p := h.List("", 1); p.Total != 1 || len(p.Entries) != 1 {
-		t.Fatalf("%+v", p)
-	}
-}
 
 // 配置文件坏了：读得出错误、改不了、文件原样不动。密钥只进不出。
 func TestConfigBrokenAndKeys(t *testing.T) {
@@ -73,7 +22,6 @@ func TestConfigBrokenAndKeys(t *testing.T) {
 	h := newHarness(t)
 	cfg := filepath.Join(h.dir, "config")
 
-	// State 和各种错误里都不出现密钥原文。
 	b, _ := json.Marshal(h.core.State())
 	if strings.Contains(string(b), "sk-test-123") {
 		t.Fatal("State 里出现了密钥")
@@ -87,12 +35,6 @@ func TestConfigBrokenAndKeys(t *testing.T) {
 	if err := h.callErr("setKey", map[string]string{"id": h.channel, "key": "sk a"}); err == nil {
 		t.Fatal("带空白的密钥应当拒绝")
 	}
-	if err := h.callErr("updateSettings", map[string]any{"output": "speaker"}); err == nil {
-		t.Fatal("不认识的输出方式应当报错")
-	}
-	if err := h.callErr("updateSettings", map[string]any{"bogus": true}); err == nil {
-		t.Fatal("不认识的参数应当报错，不能悄悄忽略")
-	}
 	if err := h.callErr("saveChannel", map[string]any{"channel": map[string]any{"name": "x", "driver": "nope", "models": []any{}}}); err == nil {
 		t.Fatal("不支持的协议应当报错")
 	}
@@ -102,7 +44,6 @@ func TestConfigBrokenAndKeys(t *testing.T) {
 	if err := h.callErr("saveChannel", map[string]any{"channel": map[string]any{"id": h.channel, "name": "本机百炼", "driver": "openai", "models": []any{}}}); err == nil {
 		t.Fatal("不能换协议")
 	}
-	// 改名、加手填模型、指定接口类型：保存后立即可用。
 	h.call("saveChannel", map[string]any{"channel": map[string]any{"name": "兼容服务", "driver": "openai", "endpoint": "http://127.0.0.1:9/v1",
 		"models": []map[string]string{{"id": "my-own", "api": "chat"}}}})
 	var found bool
@@ -115,7 +56,6 @@ func TestConfigBrokenAndKeys(t *testing.T) {
 		t.Fatal("新渠道没存下来")
 	}
 
-	// 弄坏渠道文件：报出来、不能改、文件不动。
 	chPath := filepath.Join(cfg, "app-channels.json")
 	os.WriteFile(chPath, []byte("{坏"), 0o600)
 	st := h.core.State()
@@ -131,28 +71,7 @@ func TestConfigBrokenAndKeys(t *testing.T) {
 	if b, _ := os.ReadFile(chPath); string(b) != "{坏" {
 		t.Fatalf("坏文件被改了：%s", b)
 	}
-	if err := h.core.StartRecording(SourceHotkey); err == nil {
-		t.Fatal("渠道读不出来时不能开始语音输入")
-	}
 
-	// 弄坏设置文件：同样。
-	setPath := filepath.Join(cfg, settingsFile)
-	for _, bad := range []string{`{"output":"loud"}`, "null"} {
-		if err := os.WriteFile(setPath, []byte(bad), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if st := h.core.State(); st.SettingsError == "" {
-			t.Fatal("坏的设置文件应当报出来")
-		}
-		if err := h.callErr("updateSettings", map[string]any{"output": "clipboard"}); err == nil {
-			t.Fatal("坏设置文件时不能改")
-		}
-		if b, _ := os.ReadFile(setPath); string(b) != bad {
-			t.Fatalf("坏设置文件被改了：%s", b)
-		}
-	}
-
-	// 密钥文件权限太宽：报出来，不读出密钥。
 	os.WriteFile(chPath, []byte(`{"channels":[]}`), 0o600)
 	os.Chmod(filepath.Join(cfg, "app-keys.json"), 0o644)
 	if st := h.core.State(); !strings.Contains(st.Channels.Error, "chmod 600") {
@@ -184,8 +103,59 @@ func startBus(t *testing.T) string {
 	return addr
 }
 
-// 全局热键：经（假的）portal 绑定、按住说话、松开识别；取消、拒绝如实报告；停用后按键不再起作用；设置记住启用。
-func TestHotkeyPortal(t *testing.T) {
+func hotkeyWait(t *testing.T, h *harness, ok func(HotkeyState) bool, action string) HotkeyState {
+	t.Helper()
+	var st HotkeyState
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		st = h.core.hk.status(action)
+		if ok(st) {
+			return st
+		}
+	}
+	t.Fatalf("热键状态不对：%+v", st)
+	return st
+}
+
+type testHotkeyProc struct {
+	r   *process
+	out chan delivery
+}
+
+func newHotkeyProc(t *testing.T, h *harness, id, action string) testHotkeyProc {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &process{ctx: ctx, cancel: cancel, out: make(chan delivery, 16), p: &installed{
+		manifest: plugin.Manifest{Version: plugin.Version, ID: id, Name: "测试", Capabilities: []string{"hotkey"}},
+		config:   pluginConfig{Capabilities: []string{"hotkey"}},
+	}}
+	r.p.run = r
+	t.Cleanup(func() {
+		cancel()
+		h.core.plugins.mu.Lock()
+		if r.p.run == r {
+			r.p.run = nil
+		}
+		h.core.plugins.mu.Unlock()
+		_ = h.core.plugins
+	})
+	if _, err := h.core.plugins.callCapability(r, "hotkey.subscribe", json.RawMessage(`{"action":"`+action+`","description":"测试动作"}`)); err != nil {
+		t.Fatal(err)
+	}
+	return testHotkeyProc{r: r, out: r.out}
+}
+
+func nextHotkeyEvent(t *testing.T, p testHotkeyProc) plugin.Message {
+	t.Helper()
+	select {
+	case d := <-p.out:
+		return d.msg
+	case <-time.After(3 * time.Second):
+		t.Fatal("没有收到热键事件")
+		return plugin.Message{}
+	}
+}
+
+func TestHotkeyPortalActions(t *testing.T) {
 	addr := startBus(t)
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
@@ -200,160 +170,112 @@ func TestHotkeyPortal(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t)
-	waitHotkey(t, h, func(s HotkeyState) bool { return !s.Checking })
-	if s := h.core.Hotkey(); !s.Supported || s.Active || !s.CanConfigure {
-		t.Fatalf("探测：%+v", s)
+	st := hotkeyWait(t, h, func(s HotkeyState) bool { return !s.Checking }, "")
+	if !st.Supported || !st.CanConfigure || fp.AppID() != AppID {
+		t.Fatalf("探测：%+v app=%q", st, fp.AppID())
 	}
-	if fp.AppID() != AppID {
-		t.Fatalf("app id：%q", fp.AppID())
-	}
+	one := newHotkeyProc(t, h, "test.one", "talk")
+	two := newHotkeyProc(t, h, "test.two", "talk")
 
-	// 用户在对话框里取消：不算启用。
+	// 用户取消：不算启用，返回原因。
 	fp.SetResponse(1)
-	if err := h.callErr("setHotkey", map[string]bool{"enabled": true}); err == nil || !strings.Contains(err.Error(), "取消") {
+	if _, err := h.core.plugins.callCapability(one.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err == nil || !strings.Contains(err.Error(), "取消") {
 		t.Fatalf("取消：%v", err)
 	}
-	if s := h.core.Hotkey(); s.Active || s.Error == "" {
-		t.Fatalf("取消后：%+v", s)
+	st = hotkeyWait(t, h, func(s HotkeyState) bool { return s.Error != "" }, "test.one/talk")
+	if st.Active {
+		t.Fatalf("取消后不该启用：%+v", st)
 	}
-	if st, _ := h.core.settings.get(); st.Hotkey {
-		t.Fatal("取消后设置里不该是启用")
-	}
-	// 同意：绑定上，记进设置。
+
+	// 同意：绑定一个动作，按键经宿主转给订阅者。
 	fp.SetResponse(0)
-	h.call("setHotkey", map[string]bool{"enabled": true})
-	if s := h.core.Hotkey(); !s.Active || s.Trigger != "Ctrl+Space" || s.Error != "" {
-		t.Fatalf("启用后：%+v", s)
+	got, err := h.core.plugins.callCapability(one.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if st, _ := h.core.settings.get(); !st.Hotkey {
-		t.Fatal("启用后设置里应当记下")
+	if st := got.(HotkeyState); !st.Active || st.Trigger != "Ctrl+Space" || st.Error != "" {
+		t.Fatalf("启用后：%+v", st)
 	}
-	h.call("configureHotkey", nil)
-
-	// 按住说话，松开识别。
-	before := h.core.Dictation().Last
-	fp.Press("dictate")
-	waitState(t, h, func(s DictationStatus) bool { return s.State == "recording" && s.Source == SourceHotkey })
-	time.Sleep(400 * time.Millisecond)
-	fp.Release("dictate")
-	if r := h.waitResult(before); r.Text != "你好 世界" || !r.OK {
-		t.Fatalf("热键说话：%+v", r)
+	if err := fp.Press("test.one/talk"); err != nil {
+		t.Fatal(err)
 	}
-	// 桌面按住时重复发「按下」（见过松开之后）：当连发，只录一段，松开才结束。
-	before = h.core.Dictation().Last
-	fp.Press("dictate")
-	waitState(t, h, func(s DictationStatus) bool { return s.State == "recording" })
-	for range 3 {
-		time.Sleep(100 * time.Millisecond)
-		fp.Press("dictate")
+	if msg := nextHotkeyEvent(t, one); msg.Op != "hotkey" || msg.ID != "talk" || !msg.Pressed {
+		t.Fatalf("按下事件不对：%+v", msg)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if s := h.core.Dictation(); s.State != "recording" {
-		t.Fatalf("连发的按下不该结束录音：%+v", s)
+	if err := fp.Release("test.one/talk"); err != nil {
+		t.Fatal(err)
 	}
-	fp.Release("dictate")
-	if r := h.waitResult(before); !r.OK || r.Text == "" {
-		t.Fatalf("连发后松开：%+v", r)
+	if msg := nextHotkeyEvent(t, one); msg.Op != "hotkey" || msg.ID != "talk" || msg.Pressed {
+		t.Fatalf("松开事件不对：%+v", msg)
+	}
+	if _, err := h.core.plugins.callCapability(one.r, "hotkey.configure", json.RawMessage(`{"action":"talk"}`)); err != nil {
+		t.Fatal(err)
 	}
 
-	// 按一下开始、再按一下结束：松开不结束。
-	h.call("updateSettings", map[string]string{"hotkeyMode": "toggle"})
-	before = h.core.Dictation().Last
-	calls := h.up.count()
-	fp.Press("dictate")
-	waitState(t, h, func(s DictationStatus) bool {
-		return s.State == "recording" && s.Source == SourceHotkey
-	})
-	fp.Release("dictate")
-	time.Sleep(400 * time.Millisecond)
-	if s := h.core.Dictation(); s.State != "recording" {
-		t.Fatalf("toggle 下松开不该结束：%+v", s)
+	// 第二个插件的动作也能独立订阅和启用，事件不串。
+	if _, err := h.core.plugins.callCapability(two.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err != nil {
+		t.Fatal(err)
 	}
-	fp.Press("dictate")
-	fp.Release("dictate")
-	if r := h.waitResult(before); !r.OK || r.Text != "你好 世界" || h.up.count() != calls+1 {
-		t.Fatalf("toggle 说话：%+v", r)
-	}
-	h.call("updateSettings", map[string]string{"hotkeyMode": "hold"})
-
-	// 窗口按钮开始的录音，松开热键不影响它。
-	h.core.StartRecording(SourceWindow)
-	fp.Release("dictate")
-	time.Sleep(100 * time.Millisecond)
-	if s := h.core.Dictation(); s.State != "recording" {
-		t.Fatalf("松开热键不该结束窗口开始的录音：%+v", s)
-	}
-	h.core.CancelDictation()
-
-	// 停用：按键不再起作用。
-	h.call("setHotkey", map[string]bool{"enabled": false})
-	if s := h.core.Hotkey(); s.Active {
-		t.Fatalf("停用后：%+v", s)
-	}
-	fp.Press("dictate") // 会话已关，假 portal 仍按旧会话发信号：Vox 要认得不是自己的
-	time.Sleep(200 * time.Millisecond)
-	if s := h.core.Dictation(); s.State != "idle" {
-		t.Fatalf("停用后按键不该开始录音：%+v", s)
-	}
-	if st, _ := h.core.settings.get(); st.Hotkey {
-		t.Fatal("停用后设置里应当关掉")
-	}
-}
-
-func waitHotkey(t *testing.T, h *harness, ok func(HotkeyState) bool) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if ok(h.core.Hotkey()) {
-			return
+	for _, id := range []string{"test.one/talk", "test.two/talk"} {
+		if err := fp.Press(id); err != nil {
+			t.Fatalf("绑定两个动作后缺少 %s：%v", id, err)
 		}
 	}
-	t.Fatalf("热键状态不对：%+v", h.core.Hotkey())
+	if msg := nextHotkeyEvent(t, one); msg.ID != "talk" || !msg.Pressed {
+		t.Fatalf("第一个插件事件：%+v", msg)
+	}
+	if msg := nextHotkeyEvent(t, two); msg.ID != "talk" || !msg.Pressed {
+		t.Fatalf("第二个插件事件：%+v", msg)
+	}
+	fp.Release("test.one/talk")
+	fp.Release("test.two/talk")
+	nextHotkeyEvent(t, one)
+	nextHotkeyEvent(t, two)
+
+	// 停用第一个：第二个仍有效；按下已停用的动作不产生事件。
+	if _, err := h.core.plugins.callCapability(one.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if st := h.core.hk.status("test.two/talk"); !st.Active {
+		t.Fatalf("停用一个不应影响另一个：%+v", st)
+	}
 }
 
-// 启动时上次启用过的热键自动重新绑定；没有 portal 时如实说不支持。
-func TestHotkeyRestoreAndUnsupported(t *testing.T) {
+func TestHotkeyUnsupported(t *testing.T) {
+	noPortal(t)
+	h := newHarness(t)
+	hotkeyWait(t, h, func(s HotkeyState) bool { return !s.Checking }, "")
+	p := newHotkeyProc(t, h, "test.plugin", "talk")
+	if st := h.core.hk.status("test.plugin/talk"); st.Supported || st.Reason == "" {
+		t.Fatalf("没有 portal：%+v", st)
+	}
+	if _, err := h.core.plugins.callCapability(p.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err == nil {
+		t.Fatal("没有 portal 时启用应当报错")
+	}
+}
+
+func TestHotkeyVersion1(t *testing.T) {
 	addr := startBus(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	noPortalBus := func() {
-		h := newHarness(t)
-		waitHotkey(t, h, func(s HotkeyState) bool { return !s.Checking })
-		if s := h.core.Hotkey(); s.Supported || s.Reason == "" {
-			t.Fatalf("没有 portal：%+v", s)
-		}
-		if err := h.callErr("setHotkey", map[string]bool{"enabled": true}); err == nil {
-			t.Fatal("没有 portal 时启用应当报错")
-		}
-	}
-	noPortalBus()
-
+	t.Setenv("XDG_DATA_DIRS", filepath.Join(t.TempDir(), "none"))
 	conn, err := dbus.Connect(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	fp, err := fakeportal.Serve(conn, 1)
-	if err != nil {
+	if _, err := fakeportal.Serve(conn, 1); err != nil {
 		t.Fatal(err)
 	}
 	h := newHarness(t)
-	waitHotkey(t, h, func(s HotkeyState) bool { return !s.Checking })
-	h.core.settings.update(func(s *Settings) error { s.Hotkey = true; return nil })
-	h.core.Close()
-	// 同一配置目录再起一个（相当于重启 Vox）。
-	c, err := New(Options{Shell: "test", Exec: []string{"/x/vox"}, ConfigDir: filepath.Join(h.dir, "config"),
-		AutostartDir: filepath.Join(h.dir, "autostart"), HistoryPath: filepath.Join(h.dir, "h.jsonl"),
-		Recorder: h.rec, Output: h.tools.output(true), Notify: func(string, string) {}})
-	if err != nil {
+	st := hotkeyWait(t, h, func(s HotkeyState) bool { return !s.Checking }, "")
+	if !st.Supported || st.CanConfigure {
+		t.Fatalf("版本 1：%+v", st)
+	}
+	p := newHotkeyProc(t, h, "test.plugin", "talk")
+	if _, err := h.core.plugins.callCapability(p.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	c.Start()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !c.Hotkey().Active; time.Sleep(10 * time.Millisecond) {
-	}
-	if s := c.Hotkey(); !s.Active || s.CanConfigure || fp.Binds() == 0 {
-		t.Fatalf("重启后应当自动重新绑定（版本 1 不能在程序里改键）：%+v", s)
-	}
-	if err := c.ConfigureHotkey(); err == nil || !strings.Contains(err.Error(), "系统设置") {
+	if _, err := h.core.plugins.callCapability(p.r, "hotkey.configure", json.RawMessage(`{"action":"talk"}`)); err == nil || !strings.Contains(err.Error(), "系统设置") {
 		t.Fatalf("版本 1 改键：%v", err)
 	}
 }

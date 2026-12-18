@@ -4,11 +4,33 @@
 
 ## 安装和信任范围
 
-把包含 `plugin.json` 的本机目录绝对路径交给 `installPlugin`。只复制清单、可选的入口程序和各页声明的文件，都要是目录根部的普通文件。清单上限 64 KiB，程序上限 256 MiB，页面文件用 UTF-8，每个最多 2 MiB，共计最多 4 MiB。文件名使用英文字母或数字开头，后续允许字母、数字、点、下划线、连字符，最多 80 个字符。带旧版 `width`、`height` 或 `overlay` 字段的清单会被拒绝，Vox 现在不开独立窗口和悬浮层，需要时由插件进程自己开。
+**普通用户从 GitHub 仓库的 Release 安装插件，不需要上架目录，也不 clone 默认分支。** 仓库可以是任意公开 GitHub 仓库，例如 `owner/repo` 或 `https://github.com/owner/repo`。Vox 通过 GitHub API 读取这个仓库的发布列表（`pluginReleases`），用户选定 tag 后调用 `installPluginRelease` 下载对应发布产物：
 
-安装后默认停用。启用状态、普通设置和暂停状态会保存。内容授权和会话在重启后失效。改变进程插件的设置会重启进程并撤销旧授权。
+- 发布附件是 `.zip`，文件名按 `-`、`_`、`.` 分词后要同时带当前系统和架构，例如 `my-plugin-linux-amd64.zip`；别名 `darwin`/`macos`、`amd64`/`x86_64`、`arm64`/`aarch64` 也认。平台不匹配或同时有多个匹配包时拒绝安装。
+- 包内必须是根目录下的平铺普通文件（至少含 `plugin.json`），不能有子目录、符号链接或重名文件，文件数、大小上限与下面的安装规则一致。
+- 下载时核对 GitHub Release 给附件提供的 `sha256:` 摘要，或同一次发布里的 `SHA256SUMS` / `checksums.txt` / `checksums` / `sha256.txt` 校验文件；两者都没有就拒绝安装。文件大小也要与发布记录一致。
+- 安装成功后记录来源仓库、tag、提交（能查到就记）和附件摘要（`PluginState.source`）。更新由用户再次选择 Release 触发：同一仓库的新版本会保留原有设置和能力授权，补上新设置的默认值，不自动追 HEAD 或默认分支。
+- 每个插件占一个标识；从别的仓库或本地目录装同标识插件会要求先移除。`plugin.json` 的 `version` 仍是插件协议版本，Release tag 是插件发布版本，不要把两者混用。
 
-**只启用可信插件。** 可执行程序以当前系统用户身份运行，可以访问该用户的文件和网络，脚本需要系统有相应的解释器。Vox 不通过接口提供模型密钥。设置以明文保存并回显，只填普通选项或私有凭证路径。暂停控制的是 Vox 交给外发去向的内容。已经交付的数据、游戏自身的语音和插件独立发出的网络请求不受它控制。
+把包含 `plugin.json` 的本机目录绝对路径交给 `installPlugin` 只是**开发时从本地目录加载**，不作为普通用户的安装入口。只复制清单、可选的入口程序和各页声明的文件，都要是目录根部的普通文件。清单上限 64 KiB，程序上限 256 MiB，页面文件用 UTF-8，每个最多 2 MiB，共计最多 4 MiB。文件名使用英文字母或数字开头，后续允许字母、数字、点、下划线、连字符，最多 80 个字符。带旧版 `width`、`height` 或 `overlay` 字段的清单会被拒绝，Vox 现在不开独立窗口和悬浮层，需要时由插件进程自己开。
+
+安装后默认停用。启用状态、普通设置、能力授权和暂停状态会保存。内容授权和会话在重启后失效。改变进程插件的设置或能力授权会重启进程并撤销旧的内容授权。
+
+**只启用可信插件，并且逐项授权能力。** 清单里的 `capabilities` 只表示插件声明要用哪些宿主能力，安装或启用插件不会自动授权；用户通过 `setPluginCapabilities` 传完整的已授权列表（没声明的能力会被拒绝），未授权的调用会被拒绝。撤销能力会重启插件进程，正在使用的麦克风、热键、识别会话和回退的发送随之清理。可执行程序以当前系统用户身份运行，可以访问该用户的文件和网络，脚本需要系统有相应的解释器。Vox 不通过接口提供模型密钥。设置以明文保存并回显，只填普通选项或私有凭证路径。暂停控制的是 Vox 交给外发去向的内容。已经交付的数据、游戏自身的语音和插件独立发出的网络请求不受它控制。
+
+### 宿主能力
+
+插件通过协议消息 `{"op":"call","call":编号,"method":"能力.方法","value":参数}` 请求宿主能力，宿主回 `{"op":"result","call":编号,"value":结果}` 或 `error`。每一项都要在清单 `capabilities` 里声明并由用户授权；方法名和参数不到位时直接报错，不悄悄忽略。
+
+| 能力 | 方法和用途 |
+| --- | --- |
+| `models` | `models.transcribe.list` 列出识别模型；`models.transcribe` 整段识别（`profile`、`language`、`rate`、`pcm` 的 base64）；边说边出字用 `models.transcribe.start`（`profile`、`language`、`rate`）拿会话编号，`models.transcribe.write` 送 PCM，`models.transcribe.finish` 取定稿，`models.transcribe.cancel` 放弃。预览由宿主用 `{"op":"transcript","id":会话编号,"value":{"text":…,"final":…}}` 推来 |
+| `output` | `output.copy`、`output.paste` 把 `text` 送剪贴板或当前窗口，返回 `summary` 和 `warning`，不告诉插件用了哪个工具 |
+| `notify` | `notify.show` 发桌面通知；窗口打开时宿主不会重复弹 |
+| `microphone` | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止 |
+| `hotkey` | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
+
+`dictate` 就是通过这套能力工作的普通插件（[app/plugins/dictate](../../app/plugins/dictate)），不预置在核心：录音、整段和实时识别、说完静音自动结束、清理文字、输出、热键和历史都在插件进程里，设置和页面也随插件走。预装只是分发方式，不改变它走普通插件接口这一点。
 
 ## 从 Go 宿主调用
 
@@ -18,8 +40,11 @@
 
 | 方法 | 参数及行为 |
 | --- | --- |
-| `installPlugin` | `{"path":"/绝对路径/插件目录"}` |
+| `installPlugin` | `{"path":"/绝对路径/插件目录"}`，开发时从本地目录安装 |
+| `pluginReleases` | `{"repo":"owner/repo"}`，列出该 GitHub 仓库的发布版本和附件 |
+| `installPluginRelease` | `{"repo":"owner/repo","tag":"v1.2.0"}`；`tag` 可省略用 latest，按当前平台校验并安装或更新 |
 | `configurePlugin` | `id` 和 `settings`，按清单提供完整的字符串设置 |
+| `setPluginCapabilities` | `id` 和 `capabilities` 完整列表，用户逐项授权宿主能力；传空数组撤销全部 |
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
 | `planOutput` | 使用和 `bindOutput` 相同的参数，`stream` 必须非零。只检查指定输入和能力，返回 [OutputPlan](../../app/desktop/output_plan.go) |
@@ -138,7 +163,7 @@ Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有�
 {"id":"board","name":"看板","html":"board.html","css":"board.css","script":"board.js","accepts":["text","image"]}
 ```
 
-`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)和[协作连接](../../app/plugins/link)的页面。语音输入已作为独立插件放在 [app/plugins/dictate](../../app/plugins/dictate)，目前只提供数据视图。视图声明了 `accepts` 时，页头的「页面来源」按钮让用户逐路接入或移除获准的来源；插件自己不能替用户确认。
+`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)、[协作连接](../../app/plugins/link)和 [dictate 页面](../../app/plugins/dictate/dictate.html)。视图声明了 `accepts` 时，页头的「页面来源」按钮让用户逐路接入或移除获准的来源；插件自己不能替用户确认。
 
 | 接口 | 用途 |
 | --- | --- |

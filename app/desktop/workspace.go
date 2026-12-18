@@ -19,15 +19,17 @@ type Workspace struct {
 	Processors       []ProcessorInfo `json:"processors,omitempty"`
 }
 type PluginState struct {
-	Manifest plugin.Manifest   `json:"manifest"`
-	Enabled  bool              `json:"enabled"`
-	Running  bool              `json:"running"`
-	Ready    bool              `json:"ready"`
-	Problem  string            `json:"problem,omitempty"`
-	Status   string            `json:"status,omitempty"`
-	Settings map[string]string `json:"settings"`
-	Views    []ViewInfo        `json:"views"`
-	Requests []RequestInfo     `json:"requests"`
+	Manifest            plugin.Manifest   `json:"manifest"`
+	Enabled             bool              `json:"enabled"`
+	Running             bool              `json:"running"`
+	Ready               bool              `json:"ready"`
+	Problem             string            `json:"problem,omitempty"`
+	Status              string            `json:"status,omitempty"`
+	Settings            map[string]string `json:"settings"`
+	GrantedCapabilities []string          `json:"grantedCapabilities"`
+	Source              *pluginSource     `json:"source,omitempty"`
+	Views               []ViewInfo        `json:"views"`
+	Requests            []RequestInfo     `json:"requests"`
 }
 
 // 宿主可直接使用 Go 返回值。复制各声明，避免调用方修改插件的收发权限。
@@ -49,7 +51,17 @@ func (h *pluginHost) snapshot() Workspace {
 	w := Workspace{PersonalLanguage: h.personalLanguage, Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}, Processors: slices.Clone(h.processors)}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
-		st := PluginState{Manifest: manifestSnapshot(p.manifest), Enabled: p.config.Enabled, Problem: p.problem, Settings: maps.Clone(p.config.Values), Views: []ViewInfo{}, Requests: []RequestInfo{}}
+		granted := append([]string{}, p.config.Capabilities...)
+		if granted == nil {
+			granted = []string{}
+		}
+		var src *pluginSource
+		if p.config.Source != nil {
+			cp := *p.config.Source
+			src = &cp
+		}
+		st := PluginState{Manifest: manifestSnapshot(p.manifest), Enabled: p.config.Enabled, Problem: p.problem,
+			Settings: maps.Clone(p.config.Values), GrantedCapabilities: granted, Source: src, Views: []ViewInfo{}, Requests: []RequestInfo{}}
 		if r := p.run; r != nil {
 			st.Ready, st.Running, st.Status = r.ready, true, r.status
 			if r.ready {
@@ -102,6 +114,34 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 				return nil, errors.New("缺少插件设置")
 			}
 			err = h.configure(p.ID, nil, p.Settings, false)
+		}
+	case "setPluginCapabilities":
+		var p struct {
+			ID           string
+			Capabilities *[]string
+		}
+		if err = decode(params, &p); err == nil {
+			if p.Capabilities == nil {
+				return nil, errors.New("缺少能力列表")
+			}
+			err = h.setCapabilities(p.ID, *p.Capabilities)
+		}
+	case "pluginReleases":
+		var p struct{ Repo string }
+		if err = decode(params, &p); err == nil {
+			releases, rerr := h.releases(p.Repo)
+			if rerr != nil {
+				return nil, rerr
+			}
+			return releases, nil
+		}
+	case "installPluginRelease":
+		var p struct {
+			Repo string
+			Tag  string
+		}
+		if err = decode(params, &p); err == nil {
+			_, err = h.installRelease(p.Repo, p.Tag)
 		}
 	case "removePlugin":
 		var p struct{ ID string }

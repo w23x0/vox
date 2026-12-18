@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+// 文字送到哪里。
+const (
+	OutputPaste     = "paste"     // 写剪贴板 + 模拟粘贴到当前窗口（粘不上时留在剪贴板）
+	OutputClipboard = "clipboard" // 只写剪贴板
+	OutputHistory   = "history"   // 只记历史
+)
+
 // Output 把文字送进剪贴板、模拟粘贴到当前拿焦点的窗口。和 dictate 一样借系统里已有的命令行工具：
 //
 //	剪贴板  Wayland：wl-copy；X11：xclip → xsel

@@ -40,8 +40,11 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 	if !ok || !plugin.KnownCapability(ns) {
 		return nil, errors.New("未知的宿主能力")
 	}
-	if !slices.Contains(r.p.manifest.Capabilities, ns) {
+	if r.p == nil || !slices.Contains(r.p.manifest.Capabilities, ns) {
 		return nil, fmt.Errorf("插件没有声明 %q 能力", ns)
+	}
+	if !slices.Contains(r.p.config.Capabilities, ns) {
+		return nil, fmt.Errorf("用户还没有授权插件使用 %q 能力", ns)
 	}
 	if h.core == nil {
 		return nil, errors.New("宿主没有提供系统能力")
@@ -51,6 +54,14 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 		return h.core.transcribeModels(), nil
 	case "models.transcribe":
 		return h.transcribe(r.ctx, params)
+	case "models.transcribe.start":
+		return h.startLive(r, params)
+	case "models.transcribe.write":
+		return nil, h.writeLive(r, params)
+	case "models.transcribe.finish":
+		return h.finishLive(r, params)
+	case "models.transcribe.cancel":
+		return nil, h.cancelLive(r, params)
 	case "output.copy":
 		return h.deliverOutput(r.ctx, params, OutputClipboard)
 	case "output.paste":
@@ -65,30 +76,63 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 		}
 		return nil, nil
 	case "hotkey.status":
-		return h.pluginHotkeyStatus(r)
+		return h.pluginHotkeyStatus(r, params)
 	case "hotkey.subscribe":
+		var p struct {
+			Action      string `json:"action"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.Action == "" {
+			return nil, errors.New("hotkey.subscribe 需要 action 和 description")
+		}
+		internal, err := h.core.hk.register(r.p.manifest.ID, p.Action, p.Description)
+		if err != nil {
+			return nil, err
+		}
 		h.mu.Lock()
+		defer h.mu.Unlock()
 		if r.p.run != r || r.ctx.Err() != nil {
-			h.mu.Unlock()
 			return nil, errors.New("插件没有在运行")
 		}
-		h.hotkeyProc = r
-		h.mu.Unlock()
-		return nil, nil
+		if old := h.hotkeySubs[internal]; old.proc != nil && old.proc != r {
+			return nil, errors.New("热键动作已经被占用")
+		}
+		for key, sub := range h.hotkeySubs {
+			if sub.proc == r && key != internal {
+				return nil, errors.New("一个插件进程只能订阅一个热键动作")
+			}
+		}
+		h.hotkeySubs[internal] = hotkeySub{proc: r, action: p.Action}
+		return h.core.hk.status(internal), nil
 	case "hotkey.enable":
 		var p struct {
-			Enabled *bool `json:"enabled"`
+			Action  string `json:"action"`
+			Enabled *bool  `json:"enabled"`
 		}
-		if json.Unmarshal(params, &p) != nil || p.Enabled == nil {
-			return nil, errors.New("hotkey.enable 需要 enabled")
+		if json.Unmarshal(params, &p) != nil || p.Action == "" || p.Enabled == nil {
+			return nil, errors.New("hotkey.enable 需要 action 和 enabled")
 		}
-		state, err := h.core.hk.enable(*p.Enabled)
+		internal, err := h.hotkeyInternal(r, p.Action)
+		if err != nil {
+			return nil, err
+		}
+		state, err := h.core.hk.enable(internal, *p.Enabled)
 		if err != nil {
 			return nil, err
 		}
 		return state, nil
 	case "hotkey.configure":
-		return nil, h.core.hk.configure()
+		var p struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(params, &p) != nil || p.Action == "" {
+			return nil, errors.New("hotkey.configure 需要 action")
+		}
+		internal, err := h.hotkeyInternal(r, p.Action)
+		if err != nil {
+			return nil, err
+		}
+		return nil, h.core.hk.configure(internal)
 	case "notify.show":
 		var p struct {
 			Summary string `json:"summary"`
@@ -127,6 +171,138 @@ func (h *pluginHost) transcribe(parent context.Context, params json.RawMessage) 
 		return nil, errors.New(explainTranscribeError(err))
 	}
 	return map[string]string{"text": res.Text}, nil
+}
+
+type liveSession struct {
+	id     string
+	live   *transcribe.Live
+	cancel context.CancelFunc
+}
+
+// startLive 给插件开一次边说边出字的会话。宿主把模型预览用 transcript 消息推回插件，
+// 插件随录随写 PCM，说完了调用 models.transcribe.finish 拿定稿。
+func (h *pluginHost) startLive(r *process, params json.RawMessage) (any, error) {
+	var p struct {
+		Profile  string `json:"profile"`
+		Language string `json:"language"`
+		Rate     int    `json:"rate"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.Profile == "" || p.Rate < 8000 || p.Rate > 192000 {
+		return nil, errors.New("实时识别需要 profile 和 8000 到 192000 之间的 rate")
+	}
+	if h.core == nil {
+		return nil, errors.New("宿主没有提供识别模型")
+	}
+	r.liveMu.Lock()
+	if r.lives == nil {
+		r.lives = map[string]*liveSession{}
+	}
+	r.liveNext++
+	id := fmt.Sprintf("transcribe-%d", r.liveNext)
+	r.liveMu.Unlock()
+	ctx, cancel := context.WithCancel(r.ctx)
+	live, err := transcribe.Stream(ctx, h.core.currentTenant(), p.Profile, transcribe.StreamOptions{
+		Language: p.Language,
+		OnPartial: func(pt transcribe.Partial) {
+			raw, _ := json.Marshal(map[string]string{"text": pt.Text, "final": pt.Final})
+			h.mu.Lock()
+			if r.p.run == r && r.ctx.Err() == nil {
+				h.queue(r, delivery{msg: plugin.Message{Op: "transcript", ID: id, Value: raw}})
+			}
+			h.mu.Unlock()
+		},
+	})
+	if err != nil {
+		cancel()
+		return nil, errors.New(explainTranscribeError(err))
+	}
+	if live.Rate() != p.Rate {
+		cancel()
+		live.Cancel()
+		return nil, fmt.Errorf("实时识别模型需要 %d Hz 录音，插件请求的是 %d Hz", live.Rate(), p.Rate)
+	}
+	r.liveMu.Lock()
+	if r.p.run != r || r.ctx.Err() != nil {
+		r.liveMu.Unlock()
+		cancel()
+		live.Cancel()
+		return nil, errors.New("插件没有在运行")
+	}
+	r.lives[id] = &liveSession{id: id, live: live, cancel: cancel}
+	r.liveMu.Unlock()
+	return map[string]any{"id": id, "rate": live.Rate()}, nil
+}
+
+func (h *pluginHost) writeLive(r *process, params json.RawMessage) error {
+	var p struct {
+		ID  string `json:"id"`
+		PCM []byte `json:"pcm"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.ID == "" || len(p.PCM) == 0 {
+		return errors.New("实时识别写入需要 id 和 pcm")
+	}
+	r.liveMu.Lock()
+	s := r.lives[p.ID]
+	r.liveMu.Unlock()
+	if s == nil {
+		return errors.New("实时识别会话不存在")
+	}
+	s.live.Write(p.PCM)
+	return nil
+}
+
+func (h *pluginHost) finishLive(r *process, params json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
+		return nil, errors.New("实时识别结束需要 id")
+	}
+	r.liveMu.Lock()
+	s := r.lives[p.ID]
+	delete(r.lives, p.ID)
+	r.liveMu.Unlock()
+	if s == nil {
+		return nil, errors.New("实时识别会话不存在")
+	}
+	defer s.cancel()
+	s.live.Close()
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Minute)
+	defer cancel()
+	res, err := s.live.Wait(ctx)
+	if err != nil {
+		return nil, errors.New(explainTranscribeError(err))
+	}
+	return map[string]string{"text": res.Text}, nil
+}
+
+func (h *pluginHost) cancelLive(r *process, params json.RawMessage) error {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
+		return errors.New("取消实时识别需要 id")
+	}
+	r.liveMu.Lock()
+	s := r.lives[p.ID]
+	delete(r.lives, p.ID)
+	r.liveMu.Unlock()
+	if s != nil {
+		s.live.Cancel()
+		s.cancel()
+	}
+	return nil
+}
+
+func (h *pluginHost) stopLives(r *process) {
+	r.liveMu.Lock()
+	lives := r.lives
+	r.lives = nil
+	r.liveMu.Unlock()
+	for _, s := range lives {
+		s.live.Cancel()
+		s.cancel()
+	}
 }
 
 func (h *pluginHost) deliverOutput(parent context.Context, params json.RawMessage, mode string) (any, error) {
@@ -209,15 +385,30 @@ func (h *pluginHost) startMicrophone(r *process, params json.RawMessage) (any, e
 	return map[string]any{"stream": "microphone", "rate": p.Rate}, nil
 }
 
-func (h *pluginHost) sendHotkey(pressed bool) bool {
+// sendHotkey 按内部动作 ID 把按键事件转给订阅它的插件进程。
+func (h *pluginHost) sendHotkey(internal string, pressed bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	r := h.hotkeyProc
-	if r == nil || r.p.run != r || r.ctx.Err() != nil {
+	sub, ok := h.hotkeySubs[internal]
+	if !ok || sub.proc == nil || sub.proc.p.run != sub.proc || sub.proc.ctx.Err() != nil {
 		return false
 	}
-	h.queue(r, delivery{msg: plugin.Message{Op: "hotkey", ID: "dictate", Pressed: pressed}})
+	h.queue(sub.proc, delivery{msg: plugin.Message{Op: "hotkey", ID: sub.action, Pressed: pressed}})
 	return true
+}
+
+func (h *pluginHost) hotkeyInternal(r *process, action string) (string, error) {
+	if r == nil || r.p == nil {
+		return "", errors.New("插件没有在运行")
+	}
+	internal := r.p.manifest.ID + "/" + action
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sub, ok := h.hotkeySubs[internal]
+	if !ok || sub.proc != r || sub.action != action {
+		return "", errors.New("请先订阅热键")
+	}
+	return internal, nil
 }
 
 type pluginHotkeyStatus struct {
@@ -225,22 +416,25 @@ type pluginHotkeyStatus struct {
 	Mode   string      `json:"mode"`
 }
 
-func (h *pluginHost) pluginHotkeyStatus(r *process) (pluginHotkeyStatus, error) {
+func (h *pluginHost) pluginHotkeyStatus(r *process, params json.RawMessage) (pluginHotkeyStatus, error) {
+	var p struct {
+		Action string `json:"action"`
+	}
+	if len(params) > 0 && string(params) != "null" {
+		if json.Unmarshal(params, &p) != nil {
+			return pluginHotkeyStatus{}, errors.New("hotkey.status 参数不对")
+		}
+	}
+	internal, err := h.hotkeyInternal(r, p.Action)
+	if err != nil {
+		return pluginHotkeyStatus{}, err
+	}
 	mode := ""
-	if r != nil && r.p != nil {
+	if r.p != nil {
 		mode = r.p.config.Values["hotkeyMode"]
 	}
 	if mode == "" {
-		if h.core.settings != nil {
-			st, err := h.core.settings.get()
-			if err != nil {
-				return pluginHotkeyStatus{}, err
-			}
-			mode = st.HotkeyMode
-		}
-		if mode == "" {
-			mode = HotkeyHold
-		}
+		mode = HotkeyHold
 	}
-	return pluginHotkeyStatus{Hotkey: h.core.hk.status(), Mode: mode}, nil
+	return pluginHotkeyStatus{Hotkey: h.core.hk.status(internal), Mode: mode}, nil
 }

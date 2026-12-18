@@ -18,6 +18,19 @@ import (
 type pluginConfig struct {
 	Enabled bool              `json:"enabled"`
 	Values  map[string]string `json:"values"`
+	// Capabilities 是用户逐项授权给这个插件的能力；声明了不等于获准。
+	Capabilities []string      `json:"capabilities,omitempty"`
+	Source       *pluginSource `json:"source,omitempty"`
+}
+
+// pluginSource 记录插件从哪里安装来的，供显示和更新检查；本地目录安装没有来源。
+type pluginSource struct {
+	Repo        string `json:"repo,omitempty"`
+	Tag         string `json:"tag,omitempty"`
+	Commit      string `json:"commit,omitempty"`
+	Asset       string `json:"asset,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	InstalledAt string `json:"installedAt,omitempty"`
 }
 type pluginFile struct {
 	PersonalLanguage string                  `json:"personalLanguage,omitempty"`
@@ -159,8 +172,20 @@ func (h *pluginHost) load() {
 			p.config.Enabled = false
 			continue
 		}
+		p.config.Capabilities = filterCapabilities(m, p.config.Capabilities)
 		p.manifest = m
 	}
+}
+
+// filterCapabilities 只保留清单声明的能力，按清单里的顺序排列、去重。
+func filterCapabilities(m plugin.Manifest, granted []string) []string {
+	out := []string{}
+	for _, c := range m.Capabilities {
+		if slices.Contains(granted, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func settingsOK(m plugin.Manifest, v map[string]string) bool {
@@ -193,6 +218,10 @@ func (h *pluginHost) save() error {
 }
 
 func (h *pluginHost) install(dir string) (string, error) {
+	return h.installWithSource(dir, nil)
+}
+
+func (h *pluginHost) installWithSource(dir string, source *pluginSource) (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", errors.New("请使用插件目录的完整路径")
 	}
@@ -206,27 +235,11 @@ func (h *pluginHost) install(dir string) (string, error) {
 	if err = os.MkdirAll(h.dir(""), 0700); err != nil {
 		return "", err
 	}
-	temp, err := os.MkdirTemp(h.dir(""), ".install-*")
+	temp, err := h.stagePlugin(dir, m)
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	assets, err := readAssets(dir, m)
-	if err != nil {
-		return "", err
-	}
-	if err = copyProgram(dir, temp, m.Entry); err != nil {
-		return "", err
-	}
-	for name, text := range assets {
-		if err = os.WriteFile(filepath.Join(temp, name), []byte(text), 0600); err != nil {
-			return "", err
-		}
-	}
-	b, _ := json.Marshal(m)
-	if err = os.WriteFile(filepath.Join(temp, "plugin.json"), b, 0600); err != nil {
-		return "", err
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed || h.problem != "" {
@@ -242,7 +255,7 @@ func (h *pluginHost) install(dir string) (string, error) {
 	if err = os.Rename(temp, dst); err != nil {
 		return "", err
 	}
-	p := &installed{manifest: m, config: pluginConfig{Values: map[string]string{}}}
+	p := &installed{manifest: m, config: pluginConfig{Values: map[string]string{}, Source: source}}
 	for _, s := range m.Settings {
 		p.config.Values[s.ID] = s.Default
 	}
@@ -254,6 +267,35 @@ func (h *pluginHost) install(dir string) (string, error) {
 	}
 	h.signal()
 	return m.ID, nil
+}
+
+// stagePlugin 把清单允许的文件复制到一个临时目录，返回目录路径；调用方负责清理。
+func (h *pluginHost) stagePlugin(dir string, m plugin.Manifest) (string, error) {
+	temp, err := os.MkdirTemp(h.dir(""), ".install-*")
+	if err != nil {
+		return "", err
+	}
+	assets, err := readAssets(dir, m)
+	if err != nil {
+		os.RemoveAll(temp)
+		return "", err
+	}
+	if err = copyProgram(dir, temp, m.Entry); err != nil {
+		os.RemoveAll(temp)
+		return "", err
+	}
+	for name, text := range assets {
+		if err = os.WriteFile(filepath.Join(temp, name), []byte(text), 0600); err != nil {
+			os.RemoveAll(temp)
+			return "", err
+		}
+	}
+	b, _ := json.Marshal(m)
+	if err = os.WriteFile(filepath.Join(temp, "plugin.json"), b, 0600); err != nil {
+		os.RemoveAll(temp)
+		return "", err
+	}
+	return temp, nil
 }
 
 // 外发授权、会话、实时字幕和视图内容均不写入配置。
@@ -310,6 +352,47 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 	}
 	h.signal()
 	if p.config.Enabled && p.run == nil {
+		return h.startLocked(p)
+	}
+	return nil
+}
+
+// setCapabilities 设置用户明确授权给插件的能力集合；没声明或不存在的项会报错。
+// 和设置一样持久保存，改变了就重启空闲插件进程，撤销的能力立刻失效。
+func (h *pluginHost) setCapabilities(id string, caps []string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.plugins[id]
+	if h.closed || p == nil {
+		return errors.New("插件不存在")
+	}
+	if caps == nil {
+		caps = []string{}
+	}
+	seen := map[string]bool{}
+	for _, c := range caps {
+		if !slices.Contains(p.manifest.Capabilities, c) {
+			return fmt.Errorf("插件没有声明 %q 能力", c)
+		}
+		if seen[c] {
+			return fmt.Errorf("能力 %q 重复", c)
+		}
+		seen[c] = true
+	}
+	if slices.Equal(p.config.Capabilities, caps) {
+		return nil
+	}
+	old := p.config
+	p.config.Capabilities = append([]string(nil), caps...)
+	if err := h.save(); err != nil {
+		p.config = old
+		return err
+	}
+	if p.run != nil {
+		h.stopLocked(p)
+	}
+	h.signal()
+	if p.config.Enabled {
 		return h.startLocked(p)
 	}
 	return nil

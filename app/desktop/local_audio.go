@@ -92,11 +92,8 @@ func (c *Core) acquireAudio(key captureKey) (*audioSource, error) {
 		}
 	}
 	if meta.Microphone {
-		st, err := c.settings.get()
-		if err != nil {
-			return nil, err
-		}
-		src.stop, err = c.recorder.Record(st.Microphone, key.rate, put)
+		var err error
+		src.stop, err = c.recorder.Record("", key.rate, put)
 		if err != nil {
 			return nil, err
 		}

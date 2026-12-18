@@ -1,5 +1,6 @@
-// Package desktop 提供可嵌入的桌面服务，包括渠道配置、语音输入、实时翻译、
-// 插件收发、全局热键、单实例和自启。宿主可直接调用 Go 方法或使用 Core.Call，
+// Package desktop 提供可嵌入的桌面服务：宿主能力（渠道配置、模型调用、麦克风、文字输出、
+// 全局热键、通知）、插件进程和收发，以及实时翻译、单实例和自启。
+// 语音输入等具体应用由插件提供，核心不认识具体插件。宿主可直接调用 Go 方法或使用 Core.Call，
 // 通过 Core.OnEvent 接收状态变化。
 package desktop
 
@@ -10,8 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,10 +27,13 @@ type Options struct {
 	Shell string   // 可选的宿主标识，记录到自启项
 	Exec  []string // 仅写入自启项或热键注册文件时需要。自启时自动追加 --background。
 
-	ConfigDir    string // 渠道和语音输入设置的目录，缺省 channel.DefaultDir()
+	ConfigDir    string // 渠道和插件数据目录，缺省 channel.DefaultDir()
 	AutostartDir string // 自启项目录，缺省 $XDG_CONFIG_HOME/autostart
-	HistoryPath  string // 语音输入历史，缺省 DefaultHistoryPath()
-	KeptAudioDir string // 保留录音的私有目录，缺省和历史同目录下的 kept-audio
+
+	// GitHubAPI 是查插件发布和下载的 GitHub API 地址，缺省 https://api.github.com；测试或镜像可覆盖。
+	GitHubAPI string
+	// HTTPClient 用于下载插件发布包；nil 用默认客户端（两分钟超时）。
+	HTTPClient *http.Client
 
 	// Processors 按宿主指定的本地标识注册，只有 bindOutput 明确列出才能参与选路。
 	Processors map[string]Processor
@@ -44,9 +48,6 @@ type Options struct {
 type Core struct {
 	opts      Options
 	store     *channel.Store
-	settings  *settingsStore
-	history   *History
-	kept      *keptAudio
 	autostart Autostart
 	started   time.Time
 
@@ -63,15 +64,12 @@ type Core struct {
 	sources    audioSources
 	listen     listener
 	plugins    *pluginHost
-	dict       dictation
 	routes     routes
 	hk         hotkeys
 	windowOpen atomic.Bool
 	closing    atomic.Bool
-	testing    atomic.Bool // 识别通路测试进行中
 	ctx        context.Context
 	cancel     context.CancelFunc
-	workerDone chan struct{}
 	started2   atomic.Bool
 
 	evMu    sync.Mutex
@@ -101,36 +99,22 @@ func New(o Options) (*Core, error) {
 		}
 		o.AutostartDir = dir + "/autostart"
 	}
-	if o.HistoryPath == "" {
-		p, err := DefaultHistoryPath()
-		if err != nil {
-			return nil, err
-		}
-		o.HistoryPath = p
-	}
-	if o.KeptAudioDir == "" {
-		o.KeptAudioDir = filepath.Join(filepath.Dir(o.HistoryPath), "kept-audio")
-	}
 	eng, ten, err := newTenant()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Core{
-		opts:       o,
-		store:      channel.NewStore(o.ConfigDir),
-		settings:   newSettingsStore(o.ConfigDir),
-		history:    NewHistory(o.HistoryPath),
-		kept:       &keptAudio{dir: o.KeptAudioDir},
-		autostart:  Autostart{Dir: o.AutostartDir, Shell: o.Shell, Exec: o.Exec},
-		started:    time.Now(),
-		recorder:   o.Recorder,
-		notify:     o.Notify,
-		eng:        eng,
-		tenant:     ten,
-		ctx:        ctx,
-		cancel:     cancel,
-		workerDone: make(chan struct{}),
+		opts:      o,
+		store:     channel.NewStore(o.ConfigDir),
+		autostart: Autostart{Dir: o.AutostartDir, Shell: o.Shell, Exec: o.Exec},
+		started:   time.Now(),
+		recorder:  o.Recorder,
+		notify:    o.Notify,
+		eng:       eng,
+		tenant:    ten,
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	if c.recorder == nil {
 		c.recorder = newRecorder()
@@ -145,6 +129,8 @@ func New(o Options) (*Core, error) {
 	}
 	c.plugins = newPluginHost(ctx, o.ConfigDir, c.emit)
 	c.plugins.core = c
+	c.plugins.githubAPI = o.GitHubAPI
+	c.plugins.httpClient = o.HTTPClient
 	for _, id := range sortedKeys(o.Processors) {
 		p := o.Processors[id]
 		c.plugins.processors = append(c.plugins.processors, ProcessorInfo{
@@ -152,7 +138,6 @@ func New(o Options) (*Core, error) {
 		})
 	}
 	c.hk.core = c
-	c.dict.jobs = make(chan *job, maxQueued)
 	c.routes.wake = make(chan struct{}, 1)
 	c.chMu.Lock()
 	c.rebuild(false)
@@ -183,35 +168,26 @@ func (c *Core) emit(name string, data any) {
 	}
 }
 
-// Start 开始语音输入（后台识别协程）和全局热键（在后台探测 portal，上次启用过就重新绑定）。只能调一次。
+// Start 开始后台服务：探测全局热键、启动已启用的插件和本机收发。只能调一次。
 func (c *Core) Start() {
 	if c.started2.Swap(true) {
 		return
 	}
-	go c.worker()
-	c.plugins.start()
 	c.startHotkeys()
+	c.plugins.start()
 	go c.runRoutes()
 }
 
-// Close 停止录音、取消识别、放开全局热键和音频连接。退出前调用。
+// Close 停止插件、放开全局热键和音频连接。退出前调用。
 func (c *Core) Close() {
 	if c.closing.Swap(true) {
 		return
 	}
-	c.CancelDictation()
 	c.setCollaborationMic(false)
 	c.stopListening()
 	c.plugins.close()
 	c.cancel()
 	if c.started2.Load() {
-		c.dict.mu.Lock()
-		close(c.dict.jobs)
-		c.dict.mu.Unlock()
-		select {
-		case <-c.workerDone:
-		case <-time.After(3 * time.Second):
-		}
 		c.closeHotkeys()
 	}
 	c.recorder.Close()
@@ -221,42 +197,28 @@ func (c *Core) Close() {
 	_ = c.eng.Shutdown(ctx)
 }
 
-// SetWindowOpen 由外壳在开窗、关窗时调用：窗口关着时语音输入失败会发桌面通知。
+// SetWindowOpen 由外壳在开窗、关窗时调用：窗口关着时插件能力失败才发桌面通知。
 func (c *Core) SetWindowOpen(open bool) { c.windowOpen.Store(open) }
 
 // State 是桌面服务的状态，不含密钥。
 type State struct {
-	Shell         string             `json:"shell"`
-	PID           int                `json:"pid"`
-	Started       time.Time          `json:"started"`
-	Autostart     AutostartState     `json:"autostart"`
-	Channels      ChannelsState      `json:"channels"`
-	Protocols     []channel.Protocol `json:"protocols"`
-	Models        []TranscribeModel  `json:"models"`       // 能做语音输入的模型
-	Translations  []TranslationModel `json:"translations"` // 能做实时翻译的模型
-	Settings      Settings           `json:"settings"`
-	SettingsError string             `json:"settingsError,omitempty"`
-	Hotkey        HotkeyState        `json:"hotkey"`
-	Output        OutputTools        `json:"output"`
-	Dictation     DictationStatus    `json:"dictation"`
-	HistoryPath   string             `json:"historyPath"`
-	KeptAudio     *KeptAudio         `json:"keptAudio,omitempty"` // 保留着的录音；nil = 没有
-	KeptAudioDir  string             `json:"keptAudioDir"`
+	Shell        string             `json:"shell"`
+	PID          int                `json:"pid"`
+	Started      time.Time          `json:"started"`
+	Autostart    AutostartState     `json:"autostart"`
+	Channels     ChannelsState      `json:"channels"`
+	Protocols    []channel.Protocol `json:"protocols"`
+	Models       []TranscribeModel  `json:"models"`       // 能做语音输入的模型
+	Translations []TranslationModel `json:"translations"` // 能做实时翻译的模型
+	Output       OutputTools        `json:"output"`
 }
 
 // State 读取当前状态。
 func (c *Core) State() State {
 	b := c.current()
-	s := State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
+	return State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
 		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models, Translations: append([]TranslationModel{}, b.translations...),
-		Hotkey: c.Hotkey(), Output: c.output.Tools(), Dictation: c.dictationStatus(), HistoryPath: c.history.path,
-		KeptAudio: c.kept.info(), KeptAudioDir: c.kept.dir}
-	st, err := c.settings.get()
-	if err != nil {
-		s.SettingsError = err.Error()
-	}
-	s.Settings = st
-	return s
+		Output: c.output.Tools()}
 }
 
 // SetAutostart 打开或关掉开机自启，返回新状态。
@@ -265,106 +227,6 @@ func (c *Core) SetAutostart(on bool) (State, error) {
 		return c.State(), err
 	}
 	return c.State(), nil
-}
-
-// UpdateSettings 改语音输入的设置（只改给了的字段），立即生效。调小历史上限时马上删掉多出来的旧记录；
-// 关掉「保留录音」时马上删掉保留的录音（在设置写进去之后删，见 keep.go 的竞争说明）。
-func (c *Core) UpdateSettings(p SettingsPatch) (Settings, error) {
-	st, err := c.settings.update(func(s *Settings) error {
-		if p.Model != nil {
-			s.Model = *p.Model
-		}
-		if p.Language != nil {
-			s.Language = *p.Language
-		}
-		if p.Output != nil {
-			s.Output = *p.Output
-		}
-		if p.StripPunctuation != nil {
-			s.StripPunctuation = *p.StripPunctuation
-			if !s.StripPunctuation {
-				s.SentenceBreak = false
-			}
-		}
-		if p.SentenceBreak != nil {
-			s.SentenceBreak = *p.SentenceBreak
-		}
-		if p.HotkeyMode != nil {
-			s.HotkeyMode = *p.HotkeyMode
-		}
-		if p.Microphone != nil {
-			s.Microphone = *p.Microphone
-		}
-		if p.HistoryLimit != nil {
-			s.HistoryLimit = *p.HistoryLimit
-		}
-		if p.KeepAudio != nil {
-			s.KeepAudio = *p.KeepAudio
-		}
-		if p.Streaming != nil {
-			s.Streaming = *p.Streaming
-		}
-		if p.CleanAudio != nil {
-			s.CleanAudio = *p.CleanAudio
-		}
-		if p.MaxSeconds != nil {
-			s.MaxSeconds = *p.MaxSeconds
-		}
-		if p.SilenceStopMs != nil {
-			s.SilenceStopMs = *p.SilenceStopMs
-		}
-		return nil
-	})
-	if err != nil {
-		return st, err
-	}
-	if !st.KeepAudio {
-		if cerr := c.kept.clear(); cerr != nil {
-			err = fmt.Errorf("设置已保存，但没能删掉保留的录音 %s：%w", c.kept.path(), cerr)
-		}
-	}
-	if p.HistoryLimit != nil {
-		if n, terr := c.history.Trim(st.HistoryLimit); terr != nil {
-			err = errors.Join(err, fmt.Errorf("设置已保存，但没能按上限删掉旧历史：%w", terr))
-		} else if n > 0 {
-			c.emit("history", nil)
-		}
-	}
-	c.emit("changed", nil)
-	c.dictationChanged() // 能不能重新识别上一段，跟着保留录音的开关变
-	return st, err
-}
-
-// SettingsPatch 是 UpdateSettings 的参数：nil 字段不改。热键开关走 EnableHotkey。
-type SettingsPatch struct {
-	Model            *string `json:"model"`
-	Language         *string `json:"language"`
-	Output           *string `json:"output"`
-	StripPunctuation *bool   `json:"stripPunctuation"`
-	SentenceBreak    *bool   `json:"sentenceBreak"`
-	HotkeyMode       *string `json:"hotkeyMode"`
-	Microphone       *string `json:"microphone"` // "" = 系统默认
-	HistoryLimit     *int    `json:"historyLimit"`
-	KeepAudio        *bool   `json:"keepAudio"`
-	Streaming        *bool   `json:"streaming"`
-	CleanAudio       *bool   `json:"cleanAudio"`
-	MaxSeconds       *int    `json:"maxSeconds"`
-	SilenceStopMs    *int    `json:"silenceStopMs"`
-}
-
-// CopyHistory 把一条历史复制到剪贴板。
-func (c *Core) CopyHistory(id string) error {
-	e, ok := c.history.Get(id)
-	if !ok {
-		return errors.New("这条历史已经不在了")
-	}
-	if e.Text == "" {
-		return errors.New("这条没有识别出文字，没什么可复制的")
-	}
-	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
-	defer cancel()
-	_, err := c.output.Copy(ctx, e.Text)
-	return err
 }
 
 // Call 按方法名和 JSON 参数调用核心，返回可编码为 JSON 的结果。
@@ -382,7 +244,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.plugins.viewCall(method, params)
 	case "setRoute":
 		return c.routeCall(params)
-	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "setPluginCapabilities", "removePlugin", "pluginReleases", "installPluginRelease", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil
@@ -429,101 +291,11 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 			return nil, errors.New("密钥是空的，清除密钥请用 clearKey")
 		}
 		return ok(c.SetKey(p.ID, p.Key))
-	case "updateSettings":
-		var p SettingsPatch
-		if err := decode(params, &p); err != nil {
-			return nil, fmt.Errorf("updateSettings 参数不对：%v", err)
-		}
-		_, err := c.UpdateSettings(p)
-		return ok(err)
-	case "setHotkey":
-		var p struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if err := decode(params, &p); err != nil || p.Enabled == nil {
-			return nil, errors.New("setHotkey 需要参数 {\"enabled\": true|false}")
-		}
-		_, err := c.EnableHotkey(*p.Enabled)
-		return ok(err)
-	case "configureHotkey":
-		return ok(c.ConfigureHotkey())
-	case "record":
-		var p struct {
-			Action string `json:"action"`
-		}
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		switch p.Action {
-		case "start":
-			// 失败原因已经记在语音输入状态里，界面按状态显示
-			_ = c.StartRecording(SourceWindow)
-		case "stop":
-			c.StopRecording()
-		case "cancel":
-			c.CancelDictation()
-		default:
-			return nil, fmt.Errorf("record 的 action 只能是 start / stop / cancel，收到 %q", p.Action)
-		}
-		return c.dictationStatus(), nil
-	case "retry":
-		if err := decode(params, &struct{}{}); err != nil {
-			return nil, err
-		}
-		if err := c.Retry(SourceWindow); err != nil {
-			return nil, err
-		}
-		return c.dictationStatus(), nil
-	case "clearKeptAudio":
-		if err := decode(params, &struct{}{}); err != nil {
-			return nil, err
-		}
-		err := c.kept.clear()
-		c.emit("changed", nil)
-		c.dictationChanged()
-		return ok(err)
-	case "diagnose":
-		if err := decode(params, &struct{}{}); err != nil {
-			return nil, err
-		}
-		return c.Diagnose(), nil
-	case "testModel":
-		// 会调用服务商、可能计费：仅由宿主显式调用。
-		var p struct {
-			Target string `json:"target"`
-		}
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.TestModel(p.Target)
 	case "microphones":
 		if err := decode(params, &struct{}{}); err != nil {
 			return nil, err
 		}
 		return c.Microphones(), nil
-	case "history":
-		var p struct {
-			Query string `json:"query"`
-			Limit int    `json:"limit"`
-		}
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		return c.history.List(p.Query, p.Limit), nil
-	case "copyHistory", "deleteHistory":
-		var p struct {
-			ID string `json:"id"`
-		}
-		if err := decode(params, &p); err != nil || p.ID == "" {
-			return nil, fmt.Errorf("%s 需要参数 {\"id\": \"…\"}", method)
-		}
-		if method == "copyHistory" {
-			return nil, c.CopyHistory(p.ID)
-		}
-		err := c.history.Delete(p.ID)
-		return nil, err
-	case "clearHistory":
-		return nil, c.history.Clear()
 	case "windowOpen":
 		var p struct {
 			Open bool `json:"open"`

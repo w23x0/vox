@@ -1,6 +1,7 @@
 //go:build linux
 
-// Command voxd 是没有界面的 Vox 桌面程序：常驻在后台，负责语音输入和插件。
+// Command voxd 是没有界面的 Vox 后台宿主：常驻在后台，提供系统能力和插件托管。
+// 语音输入（dictate）等具体应用由插件提供，不在核心或这个命令里写死。
 //
 // 不带参数时常驻，直到 Ctrl+C 或 voxd quit。带命令时请常驻的那个进程去做，然后退出。
 // 桌面能力都在 app/desktop，这里只有启动、退出和命令行的读写。
@@ -15,27 +16,19 @@ import (
 	"os"
 	"os/signal"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/w23x0/Vox/app/desktop"
 )
 
-const usage = `用法：voxd              常驻，按热键说话，文字进当前窗口
+const usage = `用法：voxd              常驻后台，运行渠道、模型和插件
       voxd 命令 [参数]  请常驻的 voxd 执行
 
-  status                 现在的状态、热键、模型和最近一段结果
+  status                 现在的状态和模型
   models                 能做语音输入的模型
   key [渠道]             从标准输入读取密钥，缺省渠道 dashscope（阿里云百炼）
-  set 名称=值 ...        改设置，例如 set model=dashscope/qwen-audio-3.1-asr-flash
-  hotkey on|off          启用或停用全局热键，按键在桌面弹出的窗口里选
-  record start|stop|cancel  不用热键录一段，结果只进剪贴板和历史
-  retry                  重新识别保留的上一段录音（先 set keepAudio=true）
-  history [搜索词]       最近 20 条，最新的在最下面
-  doctor                 检查模型、麦克风、热键和粘贴工具，不录音
-  test                   发 1 秒合成音给所选模型，会真的调用服务商
   autostart on|off       登录时自动启动
-  call 方法 [JSON]       直接调用桌面服务，插件也从这里操作，见 docs/dev/plugins.md
+  call 方法 [JSON]       直接调用桌面服务；插件、dictate 的设置和历史也走这里，见 docs/dev/plugins.md
   quit                   让常驻的 voxd 退出
 `
 
@@ -155,89 +148,12 @@ func command(name string, args []string, in io.Reader, out io.Writer) error {
 		}
 		fmt.Fprintln(out, "已保存", channel, "的密钥")
 		return nil
-	case "set":
-		if len(args) == 0 {
-			return need(1, 1)
-		}
-		patch, err := settingsPatch(args)
-		if err != nil {
-			return err
-		}
-		st, err := ask[desktop.State]("updateSettings", patch)
-		if err == nil {
-			printSettings(out, st)
-		}
-		return err
-	case "hotkey":
-		if len(args) == 1 && args[0] == "on" {
-			fmt.Fprintln(out, "如果桌面弹出窗口，请在里面选好按键")
-		}
-		st, err := onOff("setHotkey")
-		if err == nil {
-			printHotkey(out, st)
-		}
-		return err
 	case "autostart":
 		st, err := onOff("setAutostart")
 		if err == nil {
 			fmt.Fprintln(out, "登录时自动启动", map[bool]string{true: "已打开", false: "已关闭"}[st.Autostart.Enabled])
 		}
 		return err
-	case "record":
-		if err := need(1, 1); err != nil {
-			return err
-		}
-		// 焦点这时在终端里，结果只进剪贴板和历史，不粘贴成一条命令。
-		st, err := ask[desktop.DictationStatus]("record", map[string]string{"action": args[0]})
-		if err == nil {
-			printDictation(out, st)
-		}
-		return err
-	case "retry":
-		if err := need(0, 0); err != nil {
-			return err
-		}
-		_, err := ask[desktop.DictationStatus]("retry", nil)
-		if err == nil {
-			fmt.Fprintln(out, "正在重新识别，结果会进剪贴板和历史")
-		}
-		return err
-	case "history":
-		page, err := ask[desktop.HistoryPage]("history", map[string]any{"query": strings.Join(args, " "), "limit": 20})
-		if err == nil {
-			printHistory(out, page)
-		}
-		return err
-	case "doctor":
-		if err := need(0, 0); err != nil {
-			return err
-		}
-		d, err := ask[desktop.Diagnosis]("diagnose", nil)
-		if err == nil {
-			printDiagnosis(out, d)
-		}
-		return err
-	case "test":
-		if err := need(0, 0); err != nil {
-			return err
-		}
-		d, err := ask[desktop.Diagnosis]("diagnose", nil)
-		if err != nil {
-			return err
-		}
-		if d.Target == "" {
-			printDiagnosis(out, d)
-			return errors.New("没有可以测试的识别模型")
-		}
-		r, err := ask[desktop.ModelTest]("testModel", map[string]string{"target": d.Target})
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(out, r.Message)
-		if !r.OK {
-			return errors.New("识别模型没有通过测试")
-		}
-		return nil
 	case "call":
 		if err := need(1, 2); err != nil {
 			return err

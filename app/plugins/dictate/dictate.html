@@ -1,0 +1,20 @@
+<div id="root">
+  <div class="page">
+    <div class="topbar">
+      <input id="query" class="search" type="search" placeholder="搜索说过的话" aria-label="搜索说过的话" />
+      <div id="hotkey" class="hotkey"></div>
+    </div>
+    <div id="problem" class="problem" hidden></div>
+    <main id="history" class="history"></main>
+    <footer class="recorder">
+      <div id="preview" class="preview" aria-live="polite"></div>
+      <div class="controls">
+        <span id="hint" class="hint"></span>
+        <button id="retry" class="btn" hidden>重新识别</button>
+        <button id="cancel" class="btn" hidden>取消</button>
+        <button id="stop" class="btn primary" hidden>说完了</button>
+        <button id="start" class="btn primary">说话</button>
+      </div>
+    </footer>
+  </div>
+</div>

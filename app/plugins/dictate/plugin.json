@@ -2,7 +2,7 @@
   "version": 1,
   "id": "vox.dictate",
   "name": "dictate",
-  "description": "按全局热键说话，整段识别后把文字送到剪贴板、当前窗口或只记历史。",
+  "description": "按全局热键说话，识别后把文字送到剪贴板、当前窗口或只记历史。",
   "entry": "dictate",
   "settings": [
     {"id": "model", "label": "识别模型", "hint": "渠道/模型，例如 dashscope/qwen-audio-3.1-asr-flash"},
@@ -15,10 +15,12 @@
     {"id": "historyLimit", "label": "历史条数上限", "default": "0", "hint": "0 表示不限"},
     {"id": "maxSeconds", "label": "录音时长上限（秒）", "default": "300"},
     {"id": "keepAudio", "label": "保留最近一段录音", "default": "false"},
-    {"id": "cleanAudio", "label": "整段识别前整理录音", "default": "true"}
+    {"id": "cleanAudio", "label": "整段识别前整理录音", "default": "true"},
+    {"id": "streaming", "label": "边说边出字", "default": "true", "hint": "模型支持实时识别时边录边显示预览；关掉或模型不支持时整段识别"},
+    {"id": "silenceStopMs", "label": "说完自动结束（毫秒静音）", "default": "0", "hint": "开口说过话之后连续静音这么久自动结束；0 = 不自动结束"}
   ],
   "views": [
-    {"id": "main", "name": "dictate"}
+    {"id": "main", "name": "dictate", "html": "dictate.html", "css": "dictate.css", "script": "dictate.js"}
   ],
   "capabilities": ["models", "output", "notify", "microphone", "hotkey"]
 }

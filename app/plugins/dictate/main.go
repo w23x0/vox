@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,7 +29,14 @@ const (
 	maxHistory   = 200
 	sourceHotkey = "hotkey"
 	sourceWindow = "window"
+	hotkeyAction = "dictate"
+
+	// 说完自动结束（silenceStopMs）：按 20 ms 一帧判断有没有声音，−45 dBFS；累计有声够 speechToArm 才计。
+	vadFrameMs  = 20
+	speechToArm = 200 * time.Millisecond
 )
+
+var vadThreshold = math.Pow(32768*math.Pow(10, -45.0/20), 2)
 
 type hostClient struct {
 	send func(plugin.Message) error
@@ -126,6 +134,8 @@ type settings struct {
 	KeepAudio        bool
 	HistoryLimit     int
 	MaxSeconds       int
+	Streaming        bool
+	SilenceStopMs    int
 }
 
 func boolSetting(v map[string]string, key string, def bool) bool {
@@ -164,6 +174,8 @@ func parseSettings(v map[string]string) settings {
 		KeepAudio:        boolSetting(v, "keepAudio", false),
 		HistoryLimit:     intSetting(v, "historyLimit", 0),
 		MaxSeconds:       intSetting(v, "maxSeconds", 300),
+		Streaming:        boolSetting(v, "streaming", true),
+		SilenceStopMs:    intSetting(v, "silenceStopMs", 0),
 	}
 	if s.Output == "" {
 		s.Output = "paste"
@@ -176,6 +188,12 @@ func parseSettings(v map[string]string) settings {
 	}
 	if s.MaxSeconds > 1200 {
 		s.MaxSeconds = 1200
+	}
+	if s.SilenceStopMs != 0 && s.SilenceStopMs < 500 {
+		s.SilenceStopMs = 500
+	}
+	if s.SilenceStopMs > 10000 {
+		s.SilenceStopMs = 10000
 	}
 	return s
 }
@@ -199,9 +217,10 @@ func (m transcribeModel) canLanguage(lang string) bool {
 }
 
 type selectedModel struct {
-	profile string
-	label   string
-	rate    int
+	profile  string
+	label    string
+	rate     int
+	realtime bool
 }
 
 func pickModel(set settings, models []transcribeModel) (selectedModel, error) {
@@ -222,7 +241,7 @@ func pickModel(set settings, models []transcribeModel) (selectedModel, error) {
 		if rate == 0 {
 			rate = 16000
 		}
-		return selectedModel{profile: m.Profile, label: m.Label, rate: rate}, nil
+		return selectedModel{profile: m.Profile, label: m.Label, rate: rate, realtime: m.Realtime}, nil
 	}
 	return selectedModel{}, fmt.Errorf("选的识别模型 %s 已经不在了（渠道或模型被删了），请重新选一个", set.Model)
 }
@@ -286,6 +305,11 @@ type viewEvent struct {
 	HotkeyMode      *string `json:"hotkeyMode,omitempty"`
 }
 
+type liveResult struct {
+	text string
+	err  string
+}
+
 type recording struct {
 	id      uint64
 	gen     uint64
@@ -300,21 +324,33 @@ type recording struct {
 	pcm     bytes.Buffer
 	peak    int
 	level   int
+
+	frameN, frameLen int
+	frameSum         float64
+	speech, trailing time.Duration
+
+	liveQueue  chan []byte
+	liveDone   chan liveResult
+	liveID     string
+	liveBroken bool
 }
 
 type transcribeJob struct {
-	recID    uint64
-	gen      uint64
-	source   string
-	set      settings
-	model    selectedModel
-	pcm      []byte
-	rate     int
-	duration time.Duration
-	released time.Time
-	retry    bool
-	keepErr  string
-	stopNote string
+	recID      uint64
+	gen        uint64
+	source     string
+	set        settings
+	model      selectedModel
+	pcm        []byte
+	rate       int
+	duration   time.Duration
+	released   time.Time
+	retry      bool
+	keepErr    string
+	stopNote   string
+	liveDone   chan liveResult
+	liveID     string
+	liveBroken bool
 }
 
 type keptMeta struct {
@@ -374,6 +410,12 @@ type app struct {
 	kept        *keptAudio
 	closed      bool
 	ctrl        chan control
+
+	previewID string
+	preview   string
+	statePath string
+	hotkeyOn  bool
+	liveIDs   map[string]bool
 }
 
 func pluginDataDir() string {
@@ -396,16 +438,35 @@ func newApp(send func(plugin.Message) error, raw map[string]string) *app {
 		hist:        newHistoryStore(filepath.Join(dir, "history.jsonl")),
 		keepPath:    filepath.Join(dir, "kept.pcm"),
 		metaPath:    filepath.Join(dir, "kept.json"),
+		statePath:   filepath.Join(dir, "state.json"),
 		set:         parseSettings(raw),
 		settingsRaw: raw,
 		ctrl:        make(chan control, 64),
+		liveIDs:     map[string]bool{},
 	}
+	a.hotkeyOn = a.loadHotkeyState()
 	if a.set.KeepAudio {
 		a.kept = a.loadKept()
 	} else {
 		a.clearKept()
 	}
 	return a
+}
+
+func (a *app) loadHotkeyState() bool {
+	b, err := os.ReadFile(a.statePath)
+	if err != nil {
+		return false
+	}
+	var st struct {
+		HotkeyEnabled bool `json:"hotkeyEnabled"`
+	}
+	return json.Unmarshal(b, &st) == nil && st.HotkeyEnabled
+}
+
+func (a *app) saveHotkeyState(on bool) {
+	raw, _ := json.Marshal(map[string]bool{"hotkeyEnabled": on})
+	_ = writeFileAtomic(a.statePath, append(raw, '\n'))
 }
 
 func (a *app) enqueue(c control) {
@@ -448,13 +509,29 @@ func (a *app) controller() {
 }
 
 func (a *app) doInit() {
-	_ = a.client.call("hotkey.subscribe", map[string]any{}, nil)
+	_ = a.client.call("hotkey.subscribe", map[string]any{"action": hotkeyAction, "description": "说话（Vox 语音输入）"}, nil)
+	a.mu.Lock()
+	saved := a.hotkeyOn
+	a.mu.Unlock()
+	if saved {
+		go func() {
+			var st hotkeyState
+			if err := a.client.call("hotkey.enable", map[string]any{"action": hotkeyAction, "enabled": true}, &st); err != nil {
+				a.mu.Lock()
+				a.hotkeyOn = false
+				a.mu.Unlock()
+				a.saveHotkeyState(false)
+			}
+			a.enqueue(control{kind: ctrlHotkeyStatusOnly})
+		}()
+		return
+	}
 	_, _ = a.refreshHotkeyStatus()
 }
 
 func (a *app) refreshHotkeyStatus() (pluginHotkeyStatus, error) {
 	var st pluginHotkeyStatus
-	err := a.client.call("hotkey.status", map[string]any{}, &st)
+	err := a.client.call("hotkey.status", map[string]any{"action": hotkeyAction}, &st)
 	if err == nil {
 		a.mu.Lock()
 		a.hotkey = st.Hotkey
@@ -482,7 +559,7 @@ func (a *app) pushView() {
 	if a.closed {
 		return
 	}
-	st := dictationStatus{State: "idle", Pending: a.pending, Last: a.last}
+	st := dictationStatus{State: "idle", Pending: a.pending, Last: a.last, Preview: a.preview, Live: a.previewID != ""}
 	if a.pending > 0 {
 		st.State = "transcribing"
 	}
@@ -580,6 +657,7 @@ func (a *app) doStart(source string) {
 		started: time.Now(), rate: model.rate, model: model, set: set, max: maxDur}
 	a.rec = rec
 	a.problem = ""
+	a.preview, a.previewID = "", ""
 	a.mu.Unlock()
 
 	if _, err := a.client.callRaw("microphone.start", map[string]any{"device": set.Microphone, "rate": model.rate}); err != nil {
@@ -652,8 +730,13 @@ func (a *app) doStop(recID uint64, note string) {
 	if rec.timer != nil {
 		rec.timer.Stop()
 	}
+	if rec.liveQueue != nil {
+		close(rec.liveQueue)
+		rec.liveQueue = nil
+	}
 	pcm := append([]byte(nil), rec.pcm.Bytes()...)
 	started, peak, set, model := rec.started, rec.peak, rec.set, rec.model
+	liveDone, liveID, liveBroken := rec.liveDone, rec.liveID, rec.liveBroken
 	a.mu.Unlock()
 
 	if _, err := a.client.callRaw("microphone.stop", map[string]any{}); err != nil {
@@ -662,14 +745,20 @@ func (a *app) doStop(recID uint64, note string) {
 	}
 	dur := time.Since(started)
 	if dur < minRecording {
+		if liveID != "" {
+			_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": liveID})
+		}
+		a.clearPreview(liveID)
 		a.finishResult(dictationResult{OK: true, Message: "按得太短（不到 0.3 秒），当作误触，没有识别"})
 		return
 	}
 	if len(pcm) == 0 {
+		a.clearPreview(liveID)
 		a.fail("没有收到任何录音数据：请检查" + micName(set.Microphone))
 		return
 	}
 	if peak < silentPeak {
+		a.clearPreview(liveID)
 		a.fail("没有录到声音：麦克风可能静音了，或者选的输入设备不对（现在录的是" + micName(set.Microphone) + "）")
 		return
 	}
@@ -685,7 +774,16 @@ func (a *app) doStop(recID uint64, note string) {
 	a.mu.Unlock()
 	a.pushView()
 	go a.runJob(transcribeJob{recID: rec.id, gen: rec.gen, source: rec.source, set: set, model: model,
-		pcm: pcm, rate: rec.rate, duration: dur, released: released, keepErr: keepErr, stopNote: note})
+		pcm: pcm, rate: rec.rate, duration: dur, released: released, keepErr: keepErr, stopNote: note,
+		liveDone: liveDone, liveID: liveID, liveBroken: liveBroken})
+}
+
+func (a *app) clearPreview(liveID string) {
+	a.mu.Lock()
+	if liveID == "" || a.previewID == liveID {
+		a.preview, a.previewID = "", ""
+	}
+	a.mu.Unlock()
 }
 
 func (a *app) doCancel() {
@@ -697,7 +795,19 @@ func (a *app) doCancel() {
 	if rec != nil && rec.timer != nil {
 		rec.timer.Stop()
 	}
+	if rec != nil && rec.liveQueue != nil {
+		close(rec.liveQueue)
+		rec.liveQueue = nil
+	}
+	ids := make([]string, 0, len(a.liveIDs))
+	for id := range a.liveIDs {
+		ids = append(ids, id)
+	}
+	a.preview, a.previewID = "", ""
 	a.mu.Unlock()
+	for _, id := range ids {
+		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
+	}
 	if rec != nil {
 		_, _ = a.client.callRaw("microphone.stop", map[string]any{})
 	}
@@ -810,6 +920,15 @@ func (a *app) deliver(text, mode string) (string, bool, error) {
 	}
 }
 
+func fatalLiveError(msg string) bool {
+	for _, s := range []string{"不认这把密钥", "没有权限", "没有这个模型", "不接受这次请求", "被服务商限流"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) runJob(job transcribeJob) {
 	defer func() {
 		a.mu.Lock()
@@ -825,16 +944,44 @@ func (a *app) runJob(job transcribeJob) {
 	if canceled {
 		return
 	}
-	pcm := job.pcm
-	if job.set.CleanAudio {
-		pcm = cleanPCM(pcm, job.rate)
-	}
 	var res struct {
 		Text string `json:"text"`
 	}
-	err := a.client.call("models.transcribe", map[string]any{
-		"profile": job.model.profile, "language": job.set.Language, "rate": job.rate, "pcm": pcm,
-	}, &res)
+	var err error
+	note := job.stopNote
+	usedLive := false
+	if job.liveDone != nil {
+		lr := <-job.liveDone
+		a.mu.Lock()
+		canceled = a.closed || job.gen != a.generation
+		a.mu.Unlock()
+		if canceled {
+			a.clearPreview(job.liveID)
+			return
+		}
+		if lr.err == "" && !job.liveBroken {
+			res.Text = lr.text
+			usedLive = true
+		} else if job.liveBroken {
+			note += "（实时识别中断：录音帧积压，已改用整段识别）"
+		} else if lr.err == "" {
+			note += "（实时识别中断：已改用整段识别）"
+		} else if fatalLiveError(lr.err) {
+			err = errors.New(lr.err)
+		} else {
+			note += "（实时识别中断：" + lr.err + "，已改用整段识别）"
+		}
+	}
+	if err == nil && !usedLive {
+		pcm := job.pcm
+		if job.set.CleanAudio {
+			pcm = cleanPCM(pcm, job.rate)
+		}
+		err = a.client.call("models.transcribe", map[string]any{
+			"profile": job.model.profile, "language": job.set.Language, "rate": job.rate, "pcm": pcm,
+		}, &res)
+	}
+	a.clearPreview(job.liveID)
 	a.mu.Lock()
 	canceled = a.closed || job.gen != a.generation
 	a.mu.Unlock()
@@ -847,6 +994,7 @@ func (a *app) runJob(job transcribeJob) {
 		LatencyMs:  time.Since(job.released).Milliseconds(),
 		Model:      job.model.label,
 		Retry:      job.retry,
+		Realtime:   job.liveDone != nil,
 	}
 	if job.retry {
 		entry.Time = job.released
@@ -854,7 +1002,7 @@ func (a *app) runJob(job transcribeJob) {
 	if err != nil {
 		entry.Error = err.Error()
 		saved, herr := a.hist.append(entry)
-		msg := "识别失败：" + entry.Error + job.stopNote
+		msg := "识别失败：" + entry.Error + note
 		if herr != nil {
 			msg += "（没能记进历史：" + herr.Error() + "）"
 		}
@@ -874,7 +1022,6 @@ func (a *app) runJob(job transcribeJob) {
 	}
 	entry.Text = text
 	mode := job.set.Output
-	note := job.stopNote
 	if mode == "paste" && job.retry {
 		mode = "clipboard"
 		note += "（重新识别的结果不自动粘贴，免得粘到别的窗口）"
@@ -951,16 +1098,23 @@ func (a *app) handleEvent(e viewEvent) {
 		a.pushView()
 	case e.HotkeyEnabled != nil:
 		on := *e.HotkeyEnabled
-		if err := a.callMethod("hotkey.enable", map[string]bool{"enabled": on}); err != nil {
+		var st hotkeyState
+		if err := a.client.call("hotkey.enable", map[string]any{"action": hotkeyAction, "enabled": on}, &st); err != nil {
+			a.mu.Lock()
+			a.hotkeyOn = false
+			a.mu.Unlock()
+			a.saveHotkeyState(false)
 			a.setProblem(err.Error())
 		} else {
 			a.mu.Lock()
+			a.hotkeyOn = on
 			a.problem = ""
 			a.mu.Unlock()
+			a.saveHotkeyState(on)
 		}
 		_, _ = a.refreshHotkeyStatus()
 	case e.ConfigureHotkey:
-		if err := a.callMethod("hotkey.configure", map[string]any{}); err != nil {
+		if err := a.callMethod("hotkey.configure", map[string]any{"action": hotkeyAction}); err != nil {
 			a.setProblem(err.Error())
 		} else {
 			a.mu.Lock()
@@ -1017,17 +1171,33 @@ func (a *app) handleAudio(m plugin.Message) {
 	if err != nil || len(pcm) == 0 {
 		return
 	}
+	var stopNote string
+	var stopRecID uint64
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	rec := a.rec
 	if rec == nil {
+		a.mu.Unlock()
 		return
 	}
 	limit := int(rec.max.Seconds()+5) * rec.rate * 2
 	if rec.pcm.Len()+len(pcm) > limit {
+		a.mu.Unlock()
 		return
 	}
+	if rec.frameLen == 0 {
+		rec.frameLen = max(1, rec.rate*vadFrameMs/1000)
+	}
 	rec.pcm.Write(pcm)
+	if rec.liveQueue != nil {
+		cp := append([]byte(nil), pcm...)
+		select {
+		case rec.liveQueue <- cp:
+		default:
+			close(rec.liveQueue)
+			rec.liveQueue = nil
+			rec.liveBroken = true
+		}
+	}
 	for i := 0; i+1 < len(pcm); i += 2 {
 		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))
 		if v < 0 {
@@ -1039,7 +1209,149 @@ func (a *app) handleAudio(m plugin.Message) {
 		if v > rec.level {
 			rec.level = v
 		}
+		rec.frameSum += float64(v) * float64(v)
+		if rec.frameN++; rec.frameN == rec.frameLen {
+			if rec.frameSum/float64(rec.frameN) >= vadThreshold {
+				rec.speech += vadFrameMs * time.Millisecond
+				rec.trailing = 0
+			} else {
+				rec.trailing += vadFrameMs * time.Millisecond
+			}
+			rec.frameN, rec.frameSum = 0, 0
+		}
 	}
+	if rec.liveQueue == nil && !rec.liveBroken && rec.set.Streaming && rec.model.realtime &&
+		time.Since(rec.started) >= minRecording && rec.peak >= silentPeak {
+		rec.liveQueue = make(chan []byte, 4096)
+		rec.liveDone = make(chan liveResult, 1)
+		prefix := append([]byte(nil), rec.pcm.Bytes()...)
+		if maxPrefix := rec.rate * 2 * 2; len(prefix) > maxPrefix {
+			prefix = prefix[len(prefix)-maxPrefix:]
+		}
+		go a.runLive(rec.id, rec.gen, rec.model, rec.set, prefix, rec.liveQueue, rec.liveDone)
+	}
+	if ms := rec.set.SilenceStopMs; ms > 0 && rec.speech >= speechToArm && rec.trailing >= time.Duration(ms)*time.Millisecond {
+		stopNote = fmt.Sprintf("（说完后静音 %.1f 秒，自动结束）", float64(ms)/1000)
+		stopRecID = rec.id
+	}
+	a.mu.Unlock()
+	if stopNote != "" {
+		a.enqueue(control{kind: ctrlStop, recID: stopRecID, note: stopNote})
+	}
+}
+
+func (a *app) handleTranscript(m plugin.Message) {
+	var v struct {
+		Text  string `json:"text"`
+		Final string `json:"final"`
+	}
+	if json.Unmarshal(m.Value, &v) != nil {
+		return
+	}
+	a.mu.Lock()
+	text := cleanText(v.Text, a.set.StripPunctuation, a.set.SentenceBreak)
+	if a.previewID == m.ID {
+		a.preview = text
+	}
+	a.mu.Unlock()
+	a.pushView()
+}
+
+// runLive 开启并持续写入一次实时识别会话，队列关闭（录音结束）后取定稿。
+func (a *app) runLive(recID, gen uint64, model selectedModel, set settings, prefix []byte, queue chan []byte, done chan liveResult) {
+	var result liveResult
+	var id string
+	defer func() {
+		if id != "" {
+			a.mu.Lock()
+			delete(a.liveIDs, id)
+			if a.previewID == id {
+				a.preview, a.previewID = "", ""
+			}
+			a.mu.Unlock()
+			a.pushView()
+		}
+		done <- result
+	}()
+	var started struct {
+		ID   string `json:"id"`
+		Rate int    `json:"rate"`
+	}
+	if err := a.client.call("models.transcribe.start", map[string]any{
+		"profile": model.profile, "language": set.Language, "rate": model.rate,
+	}, &started); err != nil {
+		a.mu.Lock()
+		if rec := a.rec; rec != nil && rec.id == recID && rec.liveQueue == queue {
+			rec.liveQueue = nil
+			close(queue)
+		}
+		a.mu.Unlock()
+		result.err = err.Error()
+		return
+	}
+	id = started.ID
+	a.mu.Lock()
+	cur := !a.closed && a.generation == gen
+	if cur {
+		a.liveIDs[id] = true
+		a.previewID = id
+		a.preview = ""
+		if a.rec != nil && a.rec.id == recID {
+			a.rec.liveID = id
+		}
+	}
+	a.mu.Unlock()
+	if !cur {
+		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
+		result.err = "已取消"
+		return
+	}
+	var writeErr error
+	send := func(pcm []byte) error {
+		for len(pcm) > 0 {
+			n := min(len(pcm), 64<<10)
+			if n%2 != 0 {
+				n--
+			}
+			if err := a.client.call("models.transcribe.write", map[string]any{"id": id, "pcm": pcm[:n]}, nil); err != nil {
+				return err
+			}
+			pcm = pcm[n:]
+		}
+		return nil
+	}
+	if err := send(prefix); err != nil {
+		writeErr = err
+	}
+	for pcm := range queue {
+		if writeErr != nil {
+			continue
+		}
+		if err := send(pcm); err != nil {
+			writeErr = err
+		}
+	}
+	a.mu.Lock()
+	canceled := a.closed || a.generation != gen
+	a.mu.Unlock()
+	if canceled {
+		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
+		result.err = "已取消"
+		return
+	}
+	if writeErr != nil {
+		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
+		result.err = writeErr.Error()
+		return
+	}
+	var fin struct {
+		Text string `json:"text"`
+	}
+	if err := a.client.call("models.transcribe.finish", map[string]string{"id": id}, &fin); err != nil {
+		result.err = err.Error()
+		return
+	}
+	result.text = fin.Text
 }
 
 func (a *app) loadKept() *keptAudio {
@@ -1165,8 +1477,10 @@ func run(input io.Reader, output io.Writer) error {
 			a.client.resolve(m)
 		case "audio":
 			a.handleAudio(m)
+		case "transcript":
+			a.handleTranscript(m)
 		case "hotkey":
-			if m.ID == "dictate" {
+			if m.ID == hotkeyAction {
 				a.enqueue(control{kind: ctrlHotkey, pressed: m.Pressed})
 			}
 		case "event":
@@ -1177,6 +1491,8 @@ func run(input io.Reader, output io.Writer) error {
 			// 暂停只停对外发送；插件自己的录音、识别和本机历史继续。
 		case "status", "view", "deliver", "end", "candidates", "ready":
 			// 主机发来的其他通知这里不需要。
+		case "":
+			// 忽略空操作。
 		}
 	}
 	if err := sc.Err(); err != nil {

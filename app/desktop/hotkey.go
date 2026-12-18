@@ -7,33 +7,36 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/app/shortcuts"
 )
 
-// 全局热键走 xdg-desktop-portal 的 GlobalShortcuts（app/shortcuts）：Vox 声明一个动作「说话」，
-// 桌面弹对话框让用户选键（或沿用上次选的），之后按下 / 松开由桌面经 D-Bus 告诉 Vox。
-// 按键由桌面保管、桌面授权：Vox 不预设按键，也不绕过 portal 去读键盘设备。
-// 绑定成功才算启用，失败（不支持、用户取消、桌面拒绝）如实报出来，不显示成「已启用」。
+// 全局热键走 xdg-desktop-portal 的 GlobalShortcuts（app/shortcuts）。
+// 宿主不认识任何具体热键动作：插件声明 hotkey 能力并订阅自己的动作后，宿主把这些动作一起交给桌面，
+// 桌面弹对话框让用户确认 / 选键，之后按下 / 松开经 D-Bus 回来，再按订阅关系转给对应插件。
 //
-// 两种用法（Settings.HotkeyMode）：按住说话（按下开始、松开结束）和按一下开始、再按一下结束。
-// 两种用法下「录音中再按一次」都是结束；区别只在松开：按住说话才管松开。桌面的按键事件有几种不规矩的情况，这里统一处理：
+// 桌面记住上次选过的按键；一次 portal 会话只允许绑定一次动作列表，所以插件订阅或启停动作时，
+// 宿主按当前启用的动作集合重新建立会话并绑定。插件自己保存“上次启用过”的选项，启动后重新请求启用。
+//
+// 桌面的按键事件有几种不规矩的情况，这里按动作分别处理：
 //   - 只发按下、不发松开：按住说话靠「再按一次结束」兜底；
-//   - 按住期间重复发按下（自动连发）：见过松开事件之后，没松开之前的按下都当连发丢掉，免得一按就开了又关。
-//
-// 热键服务本身只管理 portal 绑定和状态；按键优先交给订阅了 hotkey 能力的插件，
-// 没有插件订阅时才回退到旧核心的 StartRecording/hotkeyReleased（legacy 兼容）。
+//   - 按住期间重复发按下（自动连发）：见过松开事件之后，没松开之前的按下都当连发丢掉。
+
+// 全局热键怎么用（插件设置里的 hotkeyMode 取值）。
+const (
+	HotkeyHold   = "hold"   // 按住说话，松开结束
+	HotkeyToggle = "toggle" // 按一下开始，再按一下结束
+)
 
 // AppID 报给 portal 的程序 ID，也是 .desktop 文件名。
 const AppID = "io.github.w23x0.vox"
 
-// hotkeyAction 是唯一的动作。ID 发布后别改：桌面按 ID 记用户选的键。
-var hotkeyAction = shortcuts.Shortcut{ID: "dictate", Description: "说话（Vox 语音输入）"}
-
-// HotkeyState 是全局热键的状态。
+// HotkeyState 是一个热键动作的状态。
 type HotkeyState struct {
 	Supported    bool   `json:"supported"`
 	Reason       string `json:"reason,omitempty"` // 不支持的原因
@@ -45,17 +48,35 @@ type HotkeyState struct {
 	Error        string `json:"error,omitempty"` // 最近一次启用失败的原因
 }
 
+type hotkeyAction struct {
+	internal    string
+	owner       string
+	action      string
+	description string
+	enabled     bool
+	active      bool
+	trigger     string
+	lastError   string
+}
+
+type hotkeyEvent struct {
+	internal string
+	pressed  bool
+}
+
 type hotkeys struct {
-	core      *Core
-	mu        sync.Mutex
-	ready     chan struct{} // 探测完成后关闭
-	portal    *shortcuts.Portal
-	reason    string
-	active    bool
-	trigger   string
-	cancelB   context.CancelFunc // 正在绑定时，用它放弃
-	lastError string
-	events    chan bool // 按下 / 松开，按顺序处理
+	core       *Core
+	mu         sync.Mutex
+	opMu       sync.Mutex // 串行化重新绑定；一次只和 portal 建立一个会话
+	ready      chan struct{}
+	portal     *shortcuts.Portal
+	reason     string
+	actions    map[string]*hotkeyAction
+	binding    bool
+	bindCancel context.CancelFunc
+	bound      []string // 当前 portal 会话绑定的内部动作 ID
+	events     chan hotkeyEvent
+	closed     bool
 }
 
 // Open 打开 portal 的函数，测试里换成连私有总线的。
@@ -69,31 +90,39 @@ func (h *hotkeys) start() {
 		return
 	}
 	h.mu.Lock()
-	if h.ready != nil {
+	if h.ready != nil || h.closed {
 		h.mu.Unlock()
 		return
 	}
-	h.mu.Unlock()
+	if h.actions == nil {
+		h.actions = map[string]*hotkeyAction{}
+	}
 	h.ready = make(chan struct{})
-	h.events = make(chan bool, 16)
+	h.events = make(chan hotkeyEvent, 32)
+	events := h.events
+	h.mu.Unlock()
 	go func() {
-		var held, sawRelease bool
-		for pressed := range h.events {
-			if !pressed {
-				held, sawRelease = false, true
-				if c.plugins == nil || !c.plugins.sendHotkey(false) {
-					// Legacy：没有插件订阅热键时沿用旧核心行为。
-					c.hotkeyReleased()
+		type debounce struct{ held, sawRelease bool }
+		states := map[string]*debounce{}
+		for ev := range events {
+			st := states[ev.internal]
+			if st == nil {
+				st = &debounce{}
+				states[ev.internal] = st
+			}
+			if !ev.pressed {
+				st.held, st.sawRelease = false, true
+				if c.plugins != nil {
+					c.plugins.sendHotkey(ev.internal, false)
 				}
 				continue
 			}
-			if held && sawRelease {
+			if st.held && st.sawRelease {
 				continue // 按住时桌面重复发的「按下」
 			}
-			held = true
-			if c.plugins == nil || !c.plugins.sendHotkey(true) {
-				// Legacy：没有插件订阅热键时沿用旧核心行为。
-				_ = c.StartRecording(SourceHotkey)
+			st.held = true
+			if c.plugins != nil {
+				c.plugins.sendHotkey(ev.internal, true)
 			}
 		}
 	}()
@@ -109,11 +138,6 @@ func (h *hotkeys) start() {
 		h.mu.Unlock()
 		close(h.ready)
 		c.emit("changed", nil)
-		if st, err := c.settings.get(); err == nil && st.Hotkey && p != nil {
-			if _, err := h.enable(true); err != nil {
-				log.Printf("重新绑定全局热键失败：%v", err)
-			}
-		}
 	}()
 }
 
@@ -130,18 +154,24 @@ func (c *Core) openPortal() (*shortcuts.Portal, error) {
 	return openPortal(shortcuts.Options{
 		AppID: AppID,
 		OnEvent: func(e shortcuts.Event) {
-			if e.ID != hotkeyAction.ID {
+			h.mu.Lock()
+			events := h.events
+			_, known := h.actions[e.ID]
+			h.mu.Unlock()
+			if !known || events == nil {
 				return
 			}
 			select {
-			case h.events <- e.Pressed:
+			case events <- hotkeyEvent{internal: e.ID, pressed: e.Pressed}:
 			default: // 积压太多（不该发生），丢掉
 			}
 		},
 		OnChanged: func(list []shortcuts.Shortcut) {
 			h.mu.Lock()
-			if h.active {
-				h.trigger = triggerOf(list)
+			for _, s := range list {
+				if a := h.actions[s.ID]; a != nil && a.active {
+					a.trigger = s.Trigger
+				}
 			}
 			h.mu.Unlock()
 			c.emit("changed", nil)
@@ -149,107 +179,212 @@ func (c *Core) openPortal() (*shortcuts.Portal, error) {
 		OnReset: func() {
 			log.Printf("portal 服务重启，重新绑定全局热键")
 			h.mu.Lock()
-			was := h.active
-			h.active, h.trigger = false, ""
+			had := len(h.bound) > 0
+			for _, a := range h.actions {
+				a.active, a.trigger = false, ""
+			}
+			h.bound = nil
 			h.mu.Unlock()
 			c.emit("changed", nil)
-			if was {
+			if had {
 				go func() {
-					if _, err := h.enable(true); err != nil {
-						log.Printf("重新绑定全局热键失败：%v", err)
-					}
+					h.opMu.Lock()
+					defer h.opMu.Unlock()
+					_ = h.syncLocked()
 				}()
 			}
 		},
 	})
 }
 
-func triggerOf(list []shortcuts.Shortcut) string {
-	for _, s := range list {
-		if s.ID == hotkeyAction.ID {
-			return s.Trigger
-		}
+// register 登记一个插件热键动作；同一个插件内动作名不能重复，不同插件的动作按插件标识隔离。
+func (h *hotkeys) register(owner, action, description string) (string, error) {
+	if !plugin.ID(owner) || !plugin.ID(action) || strings.TrimSpace(description) == "" || !plugin.Label(description, 160) {
+		return "", errors.New("热键动作需要有效的标识和说明")
 	}
-	return ""
-}
-
-// status 返回全局热键的状态（不等探测完成）。插件能力和旧核心都读这里。
-func (h *hotkeys) status() HotkeyState {
+	internal := owner + "/" + action
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.actions == nil {
+		h.actions = map[string]*hotkeyAction{}
+	}
+	if old := h.actions[internal]; old != nil {
+		if old.owner != owner {
+			return "", errors.New("热键动作已经被占用")
+		}
+		old.description = description
+		return internal, nil
+	}
+	h.actions[internal] = &hotkeyAction{internal: internal, owner: owner, action: action, description: description}
+	return internal, nil
+}
+
+// removeOwner 撤销一个插件登记的所有热键动作；正在启用的会异步重新绑定剩下的动作。
+func (h *hotkeys) removeOwner(owner string) {
+	h.mu.Lock()
+	changed := false
+	for internal, a := range h.actions {
+		if a.owner == owner {
+			if a.enabled || a.active {
+				changed = true
+			}
+			delete(h.actions, internal)
+		}
+	}
+	h.mu.Unlock()
+	if changed {
+		go func() {
+			h.opMu.Lock()
+			defer h.opMu.Unlock()
+			_ = h.syncLocked()
+		}()
+	}
+}
+
+func (h *hotkeys) waitReady() {
+	h.mu.Lock()
+	ready := h.ready
+	h.mu.Unlock()
+	if ready == nil {
+		h.start()
+		h.mu.Lock()
+		ready = h.ready
+		h.mu.Unlock()
+	}
+	if ready != nil {
+		<-ready
+	}
+}
+
+// status 返回一个热键动作的状态（不等探测完成）。
+func (h *hotkeys) status(internal string) HotkeyState {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ready == nil {
+		return HotkeyState{Checking: true}
+	}
 	select {
 	case <-h.ready:
 	default:
 		return HotkeyState{Checking: true}
 	}
-	st := HotkeyState{Supported: h.portal != nil, Reason: h.reason, Active: h.active, Binding: h.cancelB != nil, Trigger: h.trigger, Error: h.lastError}
+	st := HotkeyState{Supported: h.portal != nil, Reason: h.reason, Binding: h.binding}
 	if h.portal != nil {
 		st.CanConfigure = h.portal.CanConfigure()
+	}
+	if a := h.actions[internal]; a != nil {
+		st.Active, st.Trigger, st.Error = a.active, a.trigger, a.lastError
 	}
 	return st
 }
 
-// Hotkey 返回全局热键的状态（不等探测完成）。
-// Legacy：旧核心 API 兼容包装；插件能力直接使用热键服务的 status。
-func (c *Core) Hotkey() HotkeyState { return c.hk.status() }
-
-// enable 启用（on）或停用全局热键，结果记进设置：成功启用后下次启动自动重新绑定。
-// 启用时桌面可能弹对话框让用户选键，这个调用一直等到用户关掉对话框（最多 10 分钟）；
-// 等待期间再调用停用会放弃这次绑定。
-func (h *hotkeys) enable(on bool) (HotkeyState, error) {
-	c := h.core
-	if c == nil {
-		return h.status(), errors.New("热键服务不可用")
-	}
-	h.mu.Lock()
-	ready := h.ready
-	h.mu.Unlock()
-	if ready != nil {
-		<-ready
-	}
+// enable 启用或停用一个热键动作。启用时桌面可能弹对话框选键，调用会一直等到关闭（最多 10 分钟）。
+func (h *hotkeys) enable(internal string, on bool) (HotkeyState, error) {
 	if !on {
 		h.mu.Lock()
-		p, was := h.portal, h.active
-		if h.cancelB != nil {
-			h.cancelB()
+		if h.bindCancel != nil && h.binding {
+			h.bindCancel()
 		}
-		h.active, h.trigger, h.lastError = false, "", ""
+		if a := h.actions[internal]; a != nil {
+			a.enabled = false
+		}
 		h.mu.Unlock()
-		if was && p != nil {
-			p.Reset() // 不持锁：一次 D-Bus 往返，期间 portal 的回调还要拿这把锁
-		}
-		_, err := c.settings.update(func(s *Settings) error { s.Hotkey = false; return nil })
-		c.emit("changed", nil)
-		return h.status(), err
 	}
-
+	h.waitReady()
+	h.opMu.Lock()
+	defer h.opMu.Unlock()
 	h.mu.Lock()
-	switch {
-	case h.portal == nil:
+	a := h.actions[internal]
+	if a == nil {
+		h.mu.Unlock()
+		return HotkeyState{}, errors.New("请先订阅热键")
+	}
+	if on == a.enabled && (!on || a.active) {
+		st := h.statusLocked(internal)
+		h.mu.Unlock()
+		return st, nil
+	}
+	a.enabled = on
+	if !on {
+		a.lastError = ""
+	}
+	h.mu.Unlock()
+	err := h.syncLocked()
+	st := h.status(internal)
+	if err != nil {
+		h.mu.Lock()
+		if cur := h.actions[internal]; cur != nil {
+			cur.enabled = false
+			cur.lastError = err.Error()
+		}
+		h.mu.Unlock()
+		st = h.status(internal)
+	}
+	return st, err
+}
+
+func (h *hotkeys) statusLocked(internal string) HotkeyState {
+	st := HotkeyState{Supported: h.portal != nil, Reason: h.reason, Binding: h.binding}
+	if h.portal != nil {
+		st.CanConfigure = h.portal.CanConfigure()
+	}
+	if a := h.actions[internal]; a != nil {
+		st.Active, st.Trigger, st.Error = a.active, a.trigger, a.lastError
+	}
+	return st
+}
+
+// syncLocked 按当前启用的动作集合重新绑定 portal。调用方持有 h.opMu。
+func (h *hotkeys) syncLocked() error {
+	c := h.core
+	if c == nil {
+		return errors.New("热键服务不可用")
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return errors.New("Vox 正在退出")
+	}
+	var desired []*hotkeyAction
+	for _, a := range h.actions {
+		if a.enabled {
+			cp := *a
+			desired = append(desired, &cp)
+		}
+	}
+	p := h.portal
+	bound := slices.Clone(h.bound)
+	h.mu.Unlock()
+	slices.SortFunc(desired, func(a, b *hotkeyAction) int { return strings.Compare(a.internal, b.internal) })
+	ids := make([]string, len(desired))
+	for i, a := range desired {
+		ids[i] = a.internal
+	}
+	if slices.Equal(bound, ids) && len(ids) > 0 {
+		return nil // 已经是这一组；动作状态在 portal 会话里有效
+	}
+	if len(ids) == 0 {
+		if p != nil {
+			p.Reset()
+		}
+		h.mu.Lock()
+		for _, a := range h.actions {
+			a.active, a.trigger = false, ""
+		}
+		h.bound = nil
+		h.mu.Unlock()
+		c.emit("changed", nil)
+		return nil
+	}
+	if p == nil {
+		h.mu.Lock()
 		reason := h.reason
 		h.mu.Unlock()
-		return h.status(), errors.New(reason)
-	case h.active:
-		h.mu.Unlock()
-		return h.status(), nil
-	case h.cancelB != nil:
-		h.mu.Unlock()
-		return h.status(), errors.New("正在等桌面的热键对话框，请先在对话框里选好按键")
+		if reason == "" {
+			reason = "当前桌面不支持全局热键"
+		}
+		return errors.New(reason)
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Minute)
-	defer cancel()
-	h.cancelB = cancel
-	h.lastError = ""
-	p := h.portal
-	h.mu.Unlock()
-	c.emit("changed", nil)
-	defer func() {
-		h.mu.Lock()
-		h.cancelB = nil
-		h.mu.Unlock()
-		c.emit("changed", nil)
-	}()
-
 	// portal 只认有同名 .desktop 文件的 app id。没有就补一个，再重连让 portal 重新认（app id 只能在连接开头报）。
 	if p.Registered() != nil {
 		if wrote, err := c.ensureDesktopEntry(); err != nil {
@@ -264,56 +399,86 @@ func (h *hotkeys) enable(on bool) (HotkeyState, error) {
 			}
 		}
 	}
-
-	list, err := p.Bind(ctx, []shortcuts.Shortcut{hotkeyAction}, "")
-	if err != nil && c.ctx.Err() != nil {
-		return h.status(), errors.New("Vox 正在退出") // 退出打断的不算用户放弃，设置不动
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Minute)
+	h.mu.Lock()
+	h.binding = true
+	h.bindCancel = cancel
+	h.mu.Unlock()
+	defer func() {
+		cancel()
+		h.mu.Lock()
+		h.binding = false
+		h.bindCancel = nil
+		h.mu.Unlock()
+		c.emit("changed", nil)
+	}()
+	p.Reset()
+	list := make([]shortcuts.Shortcut, len(desired))
+	for i, a := range desired {
+		list[i] = shortcuts.Shortcut{ID: a.internal, Description: a.description}
 	}
+	got, err := p.Bind(ctx, list, "")
 	if err != nil {
-		p.Reset() // 绑定失败的会话作废，下次换新会话
-		switch {
-		case errors.Is(err, shortcuts.ErrCancelled):
-			err = errors.New("你在桌面的对话框里取消了，全局热键没有启用")
-		case errors.Is(err, context.Canceled):
-			err = errors.New("已放弃启用全局热键")
-		case errors.Is(err, context.DeadlineExceeded):
-			err = errors.New("等了 10 分钟桌面的对话框没有结果，全局热键没有启用")
-		default:
-			err = fmt.Errorf("桌面没有同意绑定全局热键：%v", err)
+		p.Reset()
+		var bindErr error
+		if c.ctx.Err() != nil {
+			bindErr = errors.New("Vox 正在退出")
+		} else {
+			switch {
+			case errors.Is(err, shortcuts.ErrCancelled):
+				bindErr = errors.New("你在桌面的对话框里取消了，全局热键没有启用")
+			case errors.Is(err, context.Canceled):
+				bindErr = errors.New("已放弃启用全局热键")
+			case errors.Is(err, context.DeadlineExceeded):
+				bindErr = errors.New("等了 10 分钟桌面的对话框没有结果，全局热键没有启用")
+			default:
+				bindErr = fmt.Errorf("桌面没有同意绑定全局热键：%v", err)
+			}
 		}
 		h.mu.Lock()
-		h.lastError = err.Error()
+		for _, a := range h.actions {
+			if a.enabled {
+				a.active, a.trigger, a.lastError = false, "", bindErr.Error()
+				if c.ctx.Err() == nil {
+					a.enabled = false
+				}
+			}
+		}
+		h.bound = nil
 		h.mu.Unlock()
-		_, _ = c.settings.update(func(s *Settings) error { s.Hotkey = false; return nil })
-		return h.status(), err
+		c.emit("changed", nil)
+		return bindErr
+	}
+	triggers := map[string]string{}
+	for _, s := range got {
+		triggers[s.ID] = s.Trigger
 	}
 	h.mu.Lock()
-	h.active, h.trigger = true, triggerOf(list)
-	h.mu.Unlock()
-	if _, err := c.settings.update(func(s *Settings) error { s.Hotkey = true; return nil }); err != nil {
-		return h.status(), fmt.Errorf("热键已启用，但没能记进设置（下次启动不会自动启用）：%w", err)
+	for _, a := range h.actions {
+		a.active, a.trigger = false, ""
+		a.lastError = ""
 	}
-	return h.status(), nil
+	for _, d := range desired {
+		if a := h.actions[d.internal]; a != nil {
+			a.active, a.trigger, a.lastError = true, triggers[d.internal], ""
+		}
+	}
+	h.bound = ids
+	h.mu.Unlock()
+	return nil
 }
 
-// EnableHotkey 启用（on）或停用全局热键，结果记进设置。
-// Legacy：旧核心 API 兼容包装；插件热键能力直接使用热键服务。
-func (c *Core) EnableHotkey(on bool) (HotkeyState, error) { return c.hk.enable(on) }
-
-// configure 请桌面弹出改键对话框（portal GlobalShortcuts 版本 ≥ 2）。改完后桌面通知新按键。
-func (h *hotkeys) configure() error {
+// configure 请桌面弹出改键对话框（portal GlobalShortcuts 版本 ≥ 2）。
+func (h *hotkeys) configure(internal string) error {
 	c := h.core
 	if c == nil {
 		return errors.New("热键服务不可用")
 	}
+	h.waitReady()
 	h.mu.Lock()
-	ready := h.ready
-	h.mu.Unlock()
-	if ready != nil {
-		<-ready
-	}
-	h.mu.Lock()
-	p, active := h.portal, h.active
+	a := h.actions[internal]
+	p := h.portal
+	active := a != nil && a.active
 	h.mu.Unlock()
 	if p == nil || !active {
 		return errors.New("请先启用全局热键")
@@ -323,27 +488,28 @@ func (h *hotkeys) configure() error {
 	return p.Configure(ctx, "", "")
 }
 
-// ConfigureHotkey 请桌面弹出改键对话框。
-// Legacy：旧核心 API 兼容包装；插件热键能力直接使用热键服务。
-func (c *Core) ConfigureHotkey() error { return c.hk.configure() }
-
 func (c *Core) closeHotkeys() { c.hk.close() }
 
 func (h *hotkeys) close() {
 	h.mu.Lock()
 	ready := h.ready
+	events := h.events
+	h.events = nil
 	h.mu.Unlock()
 	if ready != nil {
 		<-ready
 	}
 	h.mu.Lock()
+	h.closed = true
 	p := h.portal
 	h.portal = nil
-	if h.cancelB != nil {
-		h.cancelB()
+	for _, a := range h.actions {
+		a.active, a.trigger = false, ""
 	}
-	events := h.events
-	h.events = nil
+	h.bound = nil
+	if h.bindCancel != nil {
+		h.bindCancel()
+	}
 	h.mu.Unlock()
 	if p != nil {
 		p.Close()

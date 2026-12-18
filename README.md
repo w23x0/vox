@@ -103,17 +103,16 @@ set -a; . ../.env; set +a
 ./bin/voxpipe -speak -to en           # 默认麦克风 → 虚拟麦克风
 ```
 
-### 3. voxd（dictate 和插件）
+### 3. voxd（后台宿主和插件）
 
-常驻在后台，按热键说话，文字进当前窗口。需要 Linux，桌面要支持 GlobalShortcuts portal（KDE、Hyprland 等）。
+常驻在后台，托管系统能力（模型、麦克风、文字输出、通知、全局热键）和插件进程；语音输入 `dictate` 等具体应用由[插件](app/plugins)提供。需要 Linux，全局热键需要桌面支持 GlobalShortcuts portal（KDE、Hyprland 等）。
 
 ```sh
 cd app && go build -o ~/.local/bin/voxd ./cmd/voxd
 voxd                                  # 常驻，以下命令在另一个终端运行
 voxd key                              # 粘贴阿里云百炼的密钥，不会显示
-voxd set model=dashscope/qwen-audio-3.1-asr-flash
-voxd hotkey on                        # 在桌面弹出的窗口里选按键
 voxd status                           # voxd help 列出全部命令
+voxd call workspace                   # 查看已安装插件；安装、能力授权和 dictate 设置也走 call，见 docs/dev/plugins.md
 ```
 
 ### 4. 插件验证
