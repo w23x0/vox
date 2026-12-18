@@ -1,6 +1,6 @@
 # 本机插件
 
-插件可以只声明选项由 Vox 画，也可以[自带页面](#自带页面)装进 [Vox 窗口](../../app/ui)，或者完全在外部显示。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
+插件可以只声明选项由 Vox 画，也可以[自带页面](#自带页面)装进 Vox 窗口（窗口前端待重建），或者完全在外部显示。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
 
 ## 安装和信任范围
 
