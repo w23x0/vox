@@ -35,10 +35,7 @@ func TestViewPackageAndRestart(t *testing.T) {
 	pkg := t.TempDir()
 	for _, views := range []string{
 		`[{"id":"read","name":"空"}]`,
-		`[{"id":"read","name":"旧字段","accepts":["text"],"overlay":true}]`,
-		`[{"id":"read","name":"缺文件","html":"index.html"}]`,
-		`[{"id":"read","name":"目录外","html":"../index.html"}]`,
-		`[{"id":"read","name":"只有脚本","accepts":["text"],"script":"app.js"}]`,
+		`[{"id":"read","name":"旧字段","accepts":["text"],"html":"index.html"}]`,
 		`[{"id":"read","name":"甲","accepts":["text"]},{"id":"read","name":"乙","accepts":["voice"]}]`,
 	} {
 		raw := `{"version":1,"id":"invalid","name":"无效声明","views":` + views + `}`
@@ -60,46 +57,6 @@ func TestViewPackageAndRestart(t *testing.T) {
 	enabledPlugin(t, h, id, true)
 	if _, err := h.viewData(r); err == nil {
 		t.Fatal("仍在给旧实例提供数据")
-	}
-}
-
-// 页面文件只来自清单声明，停用后旧页面拿不到内容。
-func TestViewBundle(t *testing.T) {
-	h := testHost(t, t.TempDir())
-	dir := t.TempDir()
-	write := func(name, text string) {
-		t.Helper()
-		mustPlugin(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0600))
-	}
-	write("plugin.json", `{"version":1,"id":"test.page","name":"自带页面","views":[{"id":"main","name":"页面","html":"body.html","script":"app.js"}]}`)
-	write("body.html", "<main>my view</main>")
-	write("ignored", "private")
-	mustPlugin(t, os.Symlink(filepath.Join(dir, "ignored"), filepath.Join(dir, "app.js")))
-	if _, err := h.install(dir); err == nil {
-		t.Fatal("复制了链接到其他文件的脚本")
-	}
-	mustPlugin(t, os.Remove(filepath.Join(dir, "app.js")))
-	write("app.js", "window.vox.onUpdate(() => {})")
-	id := installExample(t, h, dir)
-	if _, err := os.Stat(filepath.Join(h.dir(id), "ignored")); !os.IsNotExist(err) {
-		t.Fatal("复制了未声明文件")
-	}
-	enabledPlugin(t, h, id, true)
-	ref := testView(t, h, id)
-	page, err := h.viewBundle(ref)
-	mustPlugin(t, err)
-	if page.HTML != "<main>my view</main>" || page.Script == "" || page.Interactive {
-		t.Fatal(page)
-	}
-	enabledPlugin(t, h, id, false)
-	enabledPlugin(t, h, id, true)
-	if _, err := h.viewBundle(ref); err == nil {
-		t.Fatal("仍在给旧实例提供页面")
-	}
-	reader := installReader(t, h)
-	enabledPlugin(t, h, reader, true)
-	if _, err := h.viewBundle(testView(t, h, reader)); err == nil {
-		t.Fatal("只有数据的视图给出了空页面")
 	}
 }
 

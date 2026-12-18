@@ -51,7 +51,6 @@ type Port struct {
 type Setting struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
-	Kind    string `json:"kind,omitempty"` // 空是一行文字，language 由 Vox 画成语言选择，值是语种代码
 	Hint    string `json:"hint,omitempty"`
 	Default string `json:"default,omitempty"`
 }
@@ -87,15 +86,10 @@ type Message struct {
 type Candidates = routing.LocalCandidates
 type Option = routing.LocalOption
 
-// View 声明一个本机视图。HTML、CSS、Script 是插件目录内的文件，有 HTML 时由 Vox 窗口装载成
-// 插件自己的页面，布局和交互都归插件。没有 HTML 时只提供数据。
-// Accepts 限制可授权的流类型，视图本身不授予收发权限。
+// View 声明一个本机数据视图。Accepts 限制可授权的流类型，视图本身不授予收发权限。
 type View struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
-	HTML    string   `json:"html,omitempty"`
-	CSS     string   `json:"css,omitempty"`
-	Script  string   `json:"script,omitempty"`
 	Accepts []string `json:"accepts,omitempty"`
 }
 
@@ -161,7 +155,7 @@ func (m Manifest) Validate() error {
 		return errors.New("请检查插件版本、标识、名称和入口文件名")
 	}
 	if m.Entry == "" && (len(m.Views) == 0 || len(m.Inputs)+len(m.Outputs) > 0) {
-		return errors.New("无入口的插件只能声明视图，进程端口需要可执行入口")
+		return errors.New("无入口的插件只能声明数据视图，进程端口需要可执行入口")
 	}
 	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 || len(m.Views) > 12 {
 		return errors.New("插件声明过多")
@@ -183,7 +177,7 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range m.Settings {
-		if !ID(s.ID) || seen[s.ID] || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) || !Label(s.Default, 4096) || s.Kind != "" && s.Kind != "language" || s.Kind == "language" && !Language(s.Default) {
+		if !ID(s.ID) || seen[s.ID] || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) || !Label(s.Default, 4096) {
 			return errors.New("插件设置声明无效")
 		}
 		seen[s.ID] = true
@@ -191,19 +185,11 @@ func (m Manifest) Validate() error {
 	seen = map[string]bool{}
 	for _, v := range m.Views {
 		if !ID(v.ID) || seen[v.ID] || !Label(v.Name, 120) || strings.TrimSpace(v.Name) == "" {
-			return errors.New("视图标识或名称无效")
+			return errors.New("数据视图标识或名称无效")
 		}
 		seen[v.ID] = true
-		if v.HTML == "" && v.CSS+v.Script != "" {
-			return errors.New("视图的样式和脚本需要配合 html 使用")
-		}
-		for _, name := range []string{v.HTML, v.CSS, v.Script} {
-			if name != "" && (!ID(name) || strings.EqualFold(name, "plugin.json") || strings.EqualFold(name, m.Entry)) {
-				return errors.New("页面文件必须是插件目录内的独立文件")
-			}
-		}
-		if m.Entry == "" && v.HTML == "" && len(v.Accepts) == 0 {
-			return errors.New("既没有进程也没有页面的视图需要声明接收类型")
+		if m.Entry == "" && len(v.Accepts) == 0 {
+			return errors.New("无进程的视图需要声明接收类型")
 		}
 		types := map[string]bool{}
 		for _, kind := range v.Accepts {

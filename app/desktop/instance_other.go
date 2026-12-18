@@ -14,7 +14,7 @@ var (
 	ErrNotRunning = errors.New("desktop: Vox 没有在运行")
 )
 
-type Instance struct{ Watching func(open bool) }
+type Instance struct{}
 
 func RuntimeDir() string { return "" }
 
@@ -23,8 +23,6 @@ func Claim(string) (*Instance, error) {
 }
 
 func (*Instance) Serve(func(string, json.RawMessage) (any, error)) {}
-
-func (*Instance) Emit(string, any) {}
 
 func Request(string, string, any, any) error { return ErrNotRunning }
 

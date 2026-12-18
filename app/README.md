@@ -1,6 +1,6 @@
 # Vox 本机服务
 
-`app` 单独编译。根模块的模型、选路和网关可以独立部署。这里有 `voxpipe`、音频、全局热键和可嵌入的 `desktop.Core`。图形窗口在 [`ui/`](ui/README.md)，按需打开，只向 `voxd` 要数据。[`voxd`](cmd/voxd/main.go) 把 `desktop.Core` 跑成常驻程序，用命令控制语音输入和插件。
+`app` 单独编译。根模块的模型、选路和网关可以独立部署。这里有 `voxpipe`、音频、全局热键和可嵌入的 `desktop.Core`，没有图形客户端。[`voxd`](cmd/voxd/main.go) 把 `desktop.Core` 跑成常驻程序，用命令控制语音输入和插件。
 
 ## 桌面原型撤下记录
 

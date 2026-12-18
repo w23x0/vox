@@ -14,7 +14,7 @@ import (
 	"github.com/w23x0/Vox/app/plugin"
 )
 
-// 安装只复制清单、可选的入口程序和各页声明的文件。安装、启用、准许某一场的外发是三个独立操作。
+// 安装只复制清单和可选的入口程序。安装、启用、准许某一场的外发是三个独立操作。
 type pluginConfig struct {
 	Enabled bool              `json:"enabled"`
 	Values  map[string]string `json:"values"`
@@ -59,26 +59,6 @@ func packageText(dir, name string, limit int64) (string, error) {
 		return "", fmt.Errorf("插件文件 %s 需要有效的 UTF-8 内容", name)
 	}
 	return string(b), nil
-}
-
-// readAssets 读出各页声明的文件，键是文件名。
-func readAssets(dir string, m plugin.Manifest) (map[string]string, error) {
-	assets := map[string]string{}
-	remaining := int64(4 << 20)
-	for _, v := range m.Views {
-		for _, name := range []string{v.HTML, v.CSS, v.Script} {
-			if name == "" || assets[name] != "" {
-				continue
-			}
-			text, err := packageText(dir, name, min(2<<20, remaining))
-			if err != nil {
-				return nil, err
-			}
-			remaining -= int64(len(text))
-			assets[name] = text
-		}
-	}
-	return assets, nil
 }
 
 func readPlugin(dir string) (plugin.Manifest, error) {
@@ -168,7 +148,7 @@ func settingsOK(m plugin.Manifest, v map[string]string) bool {
 		return false
 	}
 	for _, s := range m.Settings {
-		if value, ok := v[s.ID]; !ok || !plugin.Label(value, 4096) || s.Kind == "language" && !plugin.Language(value) {
+		if value, ok := v[s.ID]; !ok || !plugin.Label(value, 4096) {
 			return false
 		}
 	}
@@ -180,9 +160,7 @@ func (h *pluginHost) save() error {
 	}
 	f := pluginFile{Paused: h.paused, PersonalLanguage: h.personalLanguage, Plugins: make(map[string]pluginConfig)}
 	for k, p := range h.plugins {
-		if p.builtin == nil {
-			f.Plugins[k] = p.config
-		}
+		f.Plugins[k] = p.config
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -213,17 +191,8 @@ func (h *pluginHost) install(dir string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	assets, err := readAssets(dir, m)
-	if err != nil {
-		return "", err
-	}
 	if err = copyProgram(dir, temp, m.Entry); err != nil {
 		return "", err
-	}
-	for name, text := range assets {
-		if err = os.WriteFile(filepath.Join(temp, name), []byte(text), 0600); err != nil {
-			return "", err
-		}
 	}
 	b, _ := json.Marshal(m)
 	if err = os.WriteFile(filepath.Join(temp, "plugin.json"), b, 0600); err != nil {
@@ -265,9 +234,6 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 	p := h.plugins[id]
 	if h.closed || p == nil {
 		return errors.New("插件不存在")
-	}
-	if p.builtin != nil {
-		return errors.New("这是 Vox 自带的页面，不能停用、移除或改插件设置")
 	}
 	if remove {
 		delete(h.plugins, id)
