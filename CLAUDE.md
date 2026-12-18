@@ -2,7 +2,7 @@
 
 接手、压缩后续做或分派子任务时，先读 [AGENTS.md](AGENTS.md) 中的用户约定和核对方法。产品边界只在那一处维护。
 
-Vox 以 Go 模型调用和网络底座库为主，同一份库可在个人设备和服务器上运行。`app/` 是独立 Go 模块，保留音频、热键、插件宿主、桌面服务和命令行工具 `voxpipe`。桌面窗口前端当前未包含在仓库里，待从干净上下文重建（技术选型仍为 Electron + TypeScript，后端接口见 [本机插件接口](docs/dev/plugins.md)）。
+Vox 以 Go 模型调用和网络底座库为主，同一份库可在个人设备和服务器上运行。`app/` 是独立 Go 模块，保留音频、热键、插件宿主、桌面服务和命令行工具 `voxpipe`。桌面窗口前端在 [`app/ui`](app/ui)，用 Electron + TypeScript，只通过本机套接字向 `voxd` 要数据；后端接口见 [本机插件接口](docs/dev/plugins.md)。
 
 设计以代码为准，不另写设计文档或路线图。目录结构见 `README.md`；`docs/dev/` 是给外部使用者的接口说明（快速开始、鉴权、兼容接口、协议、driver）。
 
@@ -20,6 +20,13 @@ go run ./cmd/vox                         # 默认带 echo 模型，不需要任�
 
 ```sh
 cd app && go vet ./... && go test ./...
+```
+
+窗口前端（`app/ui/`，Electron + TypeScript + Vite）：
+
+```sh
+cd app/ui && npm install && npm run typecheck && npm run build
+npm start          # 先启动 voxd
 ```
 
 插件联调测试需要 Python 3。使用临时配置、模拟设备和本机回环，无需厂商密钥。

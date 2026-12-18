@@ -1,0 +1,42 @@
+{
+  "name": "vox-ui",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Vox 窗口前端：Electron + React + TypeScript",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite --port 5173 --strictPort\" \"wait-on http://127.0.0.1:5173 && npm run build:electron && cross-env VOX_UI_DEV_URL=http://127.0.0.1:5173 electron .\"",
+    "build:electron": "tsc -p electron/tsconfig.json",
+    "build:renderer": "vite build",
+    "build": "tsc --noEmit && npm run build:renderer && npm run build:electron",
+    "start": "electron .",
+    "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.0.0",
+    "@daypicker/react": "^10.0.3",
+    "@fontsource-variable/geist-mono": "^5.2.5",
+    "@fontsource-variable/inter": "^5.2.5",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.555.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwind-merge": "^3.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.17",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "@vitejs/plugin-react": "^5.1.1",
+    "concurrently": "^9.2.1",
+    "cross-env": "^10.1.0",
+    "electron": "^45.8.2",
+    "tailwindcss": "^4.1.17",
+    "tw-animate-css": "^1.5.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.4",
+    "wait-on": "^9.0.1"
+  }
+}
