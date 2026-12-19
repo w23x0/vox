@@ -1,9 +1,9 @@
 import { pagesForPlugin, viewInfoFor } from "@/lib/workspace";
 import type { Workspace } from "@/types";
 
-export type PageKind = "overview" | "dictate" | "plugin" | "plugins" | "settings";
+export type PageKind = "overview" | "plugin" | "plugins" | "settings";
 export type PageGroup = "core" | "pluginPages" | "system";
-export type PageIcon = "home" | "mic" | "plugin" | "puzzle" | "settings";
+export type PageIcon = "home" | "plugin" | "puzzle" | "settings";
 
 export type PageDescriptor = {
   id: string;
@@ -16,10 +16,7 @@ export type PageDescriptor = {
   pluginId?: string;
 };
 
-// dictate 是固定的内置页面名；只有 vox.dictate 的视图真正就绪时才登记出来。
-export const DICTATE_PLUGIN_ID = "vox.dictate";
-export const DICTATE_PAGE_ID = "dictate";
-
+// 宿主自己的页面。插件页面（包括 dictate）全部从插件清单里已就绪的视图动态登记，前端不写死插件标识。
 const CORE_PAGES: PageDescriptor[] = [
   { id: "overview", kind: "overview", title: "信息流", navLabel: "信息流", group: "core", order: 0, icon: "home" },
   { id: "plugins", kind: "plugins", title: "插件", navLabel: "插件", group: "system", order: 100, icon: "puzzle" },
@@ -27,7 +24,6 @@ const CORE_PAGES: PageDescriptor[] = [
 ];
 
 export function buildPages(workspace: Workspace | null): PageDescriptor[] {
-  const dynamicCore: PageDescriptor[] = [];
   const pluginPages: PageDescriptor[] = [];
   let index = 0;
 
@@ -35,20 +31,6 @@ export function buildPages(workspace: Workspace | null): PageDescriptor[] {
     if (!plugin.enabled || !plugin.ready) continue;
     const specs = pagesForPlugin(plugin).filter((spec) => viewInfoFor(plugin, spec.id));
     if (specs.length === 0) continue;
-
-    if (plugin.manifest.id === DICTATE_PLUGIN_ID) {
-      dynamicCore.push({
-        id: DICTATE_PAGE_ID,
-        kind: "dictate",
-        title: "dictate",
-        navLabel: "dictate",
-        group: "core",
-        order: 10,
-        icon: "mic",
-        pluginId: plugin.manifest.id,
-      });
-      continue;
-    }
 
     pluginPages.push({
       id: `plugin:${plugin.manifest.id}`,
@@ -62,9 +44,12 @@ export function buildPages(workspace: Workspace | null): PageDescriptor[] {
     });
   }
 
-  const system = CORE_PAGES.filter((page) => page.group === "system");
-  const overview = CORE_PAGES.filter((page) => page.kind === "overview");
-  return [...overview, ...dynamicCore, ...pluginPages, ...system];
+  const order: PageGroup[] = ["core", "pluginPages", "system"];
+  const pages = [...CORE_PAGES, ...pluginPages];
+  return pages.sort((a, b) => {
+    const groupDiff = order.indexOf(a.group) - order.indexOf(b.group);
+    return groupDiff !== 0 ? groupDiff : a.order - b.order;
+  });
 }
 
 export const PAGE_GROUPS: { id: PageGroup; label: string }[] = [

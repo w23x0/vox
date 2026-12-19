@@ -170,8 +170,6 @@ function PageHost() {
   switch (activePage.kind) {
     case "overview":
       return <OverviewPage />;
-    case "dictate":
-      return <PluginPage key={activePage.id} page={activePage} />;
     case "plugin":
       return <PluginPage key={activePage.id} page={activePage} />;
     case "plugins":

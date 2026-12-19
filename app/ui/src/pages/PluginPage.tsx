@@ -26,7 +26,7 @@ export function PluginPage({ page }: { page: PageDescriptor }) {
     }
   }, [selectedViewId, views]);
 
-  const title = page.kind === "dictate" ? "dictate" : (plugin?.manifest.name ?? page.title);
+  const title = plugin?.manifest.name ?? page.title;
 
   if (!plugin || !plugin.enabled) {
     return (

@@ -29,18 +29,22 @@ npm start
 | `electron/voxd.ts` | `desktop.sock` 请求/回复；`events` 长连接推送和断线重连 |
 | `src/framework/app-state.tsx` | React 状态：连接、`workspace`、`state`、视图调用和工作区操作 |
 | `src/framework/slots.tsx` | 布局槽位登记（顶部、侧栏、右侧辅助区、底栏） |
-| `src/framework/pages.ts` | 页面登记：信息流、插件页面（`dictate` 仅在 `vox.dictate` 视图就绪时登记）、插件管理、设置 |
+| `src/framework/pages.ts` | 页面登记：固定核心页（信息流、插件管理、设置）和所有插件就绪视图 |
 | `src/framework/theme.tsx` | 跟随系统/浅色/深色；把 coss 变量映射为 `--vox-*` 送进插件页面，并同步原生标题栏颜色 |
 | `src/framework/plugin-bridge.ts` | 插件页面沙盒文档生成、CSP、注入 `window.vox` 桥接 |
 | `src/components/PluginView.tsx` | 自带页面 iframe 装载、数据视图（无 HTML）通用渲染、错误提示 |
 | `src/components/PageSources.tsx` | 页头「页面来源」和逐路 `viewSource` 授权 |
 | `src/pages/` | 信息流、插件管理、设置、插件页面宿主 |
 
+## 定位
+
+窗口前端只做 Electron 宿主：窗口生命周期、布局槽位、通用宿主操作（目标语言、暂停外发、请求来源、插件管理与逐项能力授权、设置）和插件页面的装载与沙盒。具体应用功能由插件进程和插件自己的页面承担，前端不内置 `dictate` 或任何具体插件功能，也不按插件标识写死页面。`dictate` 和其他插件一样，只在启用且视图就绪后按插件清单动态登记。
+
 ## 接口约定
 
 - **窗口到 `voxd`**：`electron/voxd.ts` 按 `app/desktop/instance_unix.go` 的规则找 `$XDG_RUNTIME_DIR/vox/desktop.sock`（没有时 `$TMPDIR/vox-<uid>`）。请求是一行 JSON `{method, params}` 和一行回复；事件连接发 `{method:"events"}` 后逐行收事件。主进程只用 Electron IPC 把调用和事件交给渲染层。
 - **布局槽位**：`shell.header.start/center/end`、`shell.sidebar.top/navigation/bottom`、`shell.aside`、`shell.footer`。内置项（品牌、连接状态、暂停按钮、导航）也是通过槽位登记的；后续页面或模块用 `useRegisterSlot` 增加内容。连接状态显示为“后台已连接/后台未运行”，发送徽标区分“空闲 / 正在发送 N 路 / 外发已暂停”，暂停按钮固定在顶部且始终可见，不被页面选项或来源面板挤走。
-- **页面登记**：固定核心页只有 `overview`（信息流）、`plugins`、`settings`。`dictate` 这个固定页面名由 `vox.dictate` 的视图提供，但只在插件启用且视图真正就绪后才登记进侧栏；未安装、停用或未就绪时不会出现空入口。其他插件同理动态登记为 `plugin:<插件标识>`，多个视图在页头下方用页签切换；停用插件后入口消失，实例重启后自动重载。
+- **页面登记**：固定核心页只有 `overview`（信息流）、`plugins`、`settings`。其他页面全部来自已启用且视图就绪的插件，按清单动态登记为 `plugin:<插件标识>`；`dictate` 也走同一套登记，前端没有内置 `dictate` 页面，也不写死 `vox.dictate`。多个视图在页头下方用页签切换；停用插件后入口消失，实例重启后自动重载。
 - **插件页面沙盒**：`viewBundle` 返回的 HTML/CSS/Script 组装进 `srcdoc` iframe，带 `sandbox="allow-scripts"`（不带 `allow-same-origin`）和禁止网络的 CSP，因此与窗口不同源、没有 Node、存储、网络、本机文件和剪贴板。注入的 `window.vox` 提供 `onUpdate`、`send`、`interactive`、`mode="inline"`；默认拦下表单项提交，页面错误显示在页面上方，`Ctrl/Cmd K` 和 `Ctrl/Cmd ,` 按文档转给窗口。主题示例变量实时下发，不重载页面。
 - **视图数据**：打开页面时取 `viewBundle` 和 `viewData`；工作区更新（`workspace` 事件里的 revision 变化）后重新取快照并推给页面。页面 `send` 转成 `viewEvent`，大小按后端限制 64 KiB 前检查；`viewSource` 授权结果直接回写 `workspace`。没有 HTML 的视图由 `DataView` 画出，允许逐路接入来源并显示插件 `value` 和各路快照。
 - **窗口生命周期**：Electron 单实例；每个窗口只开一条事件连接，连接存在时 `voxd` 视窗口为打开；关掉窗口即退出应用，`voxd` 和插件继续运行。没有托盘。

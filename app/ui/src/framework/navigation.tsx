@@ -9,7 +9,6 @@ import {
 } from "react";
 import { buildPages, type PageDescriptor } from "@/framework/pages";
 import { useAppState } from "@/framework/app-state";
-import { DICTATE_PLUGIN_ID, DICTATE_PAGE_ID } from "@/framework/pages";
 
 type NavigationContextValue = {
   pages: PageDescriptor[];
@@ -91,8 +90,4 @@ export function useNavigation(): NavigationContextValue {
   const value = useContext(NavigationContext);
   if (!value) throw new Error("useNavigation 必须在 NavigationProvider 内使用");
   return value;
-}
-
-export function isBuiltinDictate(page: PageDescriptor | undefined): boolean {
-  return page?.kind === "dictate" && page.pluginId === DICTATE_PLUGIN_ID && page.id === DICTATE_PAGE_ID;
 }
