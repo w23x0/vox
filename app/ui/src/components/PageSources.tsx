@@ -21,7 +21,6 @@ function streamDetails(stream: StreamInfo): string {
   if (stream.rate) parts.push(`${stream.rate} Hz`);
   if (stream.speaker) parts.push(stream.speaker);
   if (stream.source) parts.push(stream.source);
-  if (stream.session) parts.push(`会话 ${stream.session}`);
   return parts.join(" · ");
 }
 
@@ -51,8 +50,7 @@ function SourceChecklist({ info, spec }: SourcesProps) {
     <div className="flex flex-col gap-2">
       {candidates.length === 0 ? (
         <p className="text-muted-foreground text-xs">
-          当前没有可接入的内容流。插件声明这个视图可接收：
-          {accepts.map((kind) => kindLabels[kind] ?? kind).join("、")}。
+          当前没有可接入的内容（可接收：{accepts.map((kind) => kindLabels[kind] ?? kind).join("、")}）。
         </p>
       ) : (
         candidates.map((stream) => {
@@ -69,16 +67,13 @@ function SourceChecklist({ info, spec }: SourcesProps) {
               />
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-1.5 text-sm">
-                  <span className="truncate">{stream.name || `流 #${stream.id}`}</span>
+                  <span className="truncate">{stream.name || kindLabels[stream.kind] || "内容"}</span>
                   <Badge size="sm" variant="outline">
                     {kindLabels[stream.kind] ?? stream.kind}
                   </Badge>
-                  <Badge size="sm" variant="secondary">
-                    #{stream.id}
-                  </Badge>
                 </span>
                 <span className="mt-0.5 block text-muted-foreground text-xs">
-                  {streamDetails(stream)}。接入后这一路内容会交给插件页。
+                  {streamDetails(stream)}
                 </span>
               </span>
             </label>
@@ -101,9 +96,7 @@ export function PageSourcesPopover({ plugin, info, spec }: SourcesProps) {
         <div className="flex flex-col gap-2 p-1">
           <div>
             <div className="font-medium text-sm">页面来源</div>
-            <p className="mt-1 text-muted-foreground text-xs">
-              插件不能替用户确认。只在需要时逐路接入，移除后下一份快照不再包含它。
-            </p>
+            <p className="mt-0.5 text-muted-foreground text-xs">选择要交给这个页面的内容，随时可以移除。</p>
           </div>
           <SourceChecklist info={info} plugin={plugin} spec={spec} />
         </div>

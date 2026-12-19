@@ -1,7 +1,58 @@
-import type { Manifest, PluginState, ViewInfo, ViewSpec, Workspace } from "@/types";
+import type { Manifest, PluginState, RequestInfo, ViewInfo, ViewSpec, Workspace } from "@/types";
+
+export type RequestRow = {
+  plugin: PluginState;
+  request: RequestInfo;
+};
+
+export type SendingSummary = {
+  tone: "idle" | "sending" | "paused";
+  label: string;
+  detail: string;
+  variant: "secondary" | "success" | "warning";
+};
 
 export function findPlugin(workspace: Workspace | null, id: string): PluginState | undefined {
   return workspace?.plugins.find((p) => p.manifest.id === id);
+}
+
+export function requestRows(workspace: Workspace | null): RequestRow[] {
+  const rows: RequestRow[] = [];
+  for (const plugin of workspace?.plugins ?? []) {
+    for (const request of plugin.requests ?? []) rows.push({ plugin, request });
+  }
+  return rows;
+}
+
+export function sendingSummary(workspace: Workspace | null): SendingSummary {
+  if (!workspace) {
+    return { tone: "idle", label: "空闲", detail: "正在读取后台状态", variant: "secondary" };
+  }
+  const external = requestRows(workspace).filter((row) => isExternalScope(row.request.port.scope));
+  const active = external.filter((row) => row.request.stream !== 0).length;
+  if (workspace.paused) {
+    return {
+      tone: "paused",
+      label: "外发已暂停",
+      detail: active > 0 ? `有 ${active} 路对外请求，恢复后继续。` : "暂停只停对外发送，本机接收继续。",
+      variant: "warning",
+    };
+  }
+  if (active > 0) {
+    return {
+      tone: "sending",
+      label: `正在发送 ${active} 路`,
+      detail: "正在把内容送交插件的对外去向。",
+      variant: "success",
+    };
+  }
+  const waiting = external.filter((row) => row.request.stream === 0).length;
+  return {
+    tone: "idle",
+    label: "空闲",
+    detail: waiting > 0 ? `有 ${waiting} 项对外请求还没有在发送。` : "当前没有外发内容。",
+    variant: "secondary",
+  };
 }
 
 export function hasViewHtml(spec: ViewSpec | undefined): boolean {
@@ -50,16 +101,16 @@ export const kindLabels: Record<string, string> = {
 
 export const scopeLabels: Record<string, string> = {
   local: "仅本机",
-  private: "发给指定接收者",
+  private: "指定接收者",
   public: "公共区域",
 };
 
 export const capabilityLabels: Record<string, { title: string; description: string }> = {
-  models: { title: "模型", description: "使用宿主配置的识别模型，按个人额度调用。" },
-  output: { title: "文字输出", description: "把文字送到剪贴板或当前窗口。" },
-  notify: { title: "桌面通知", description: "在窗口关着时发送桌面通知。" },
-  microphone: { title: "麦克风", description: "列出输入设备并开始/停止录音。" },
-  hotkey: { title: "全局热键", description: "订阅本插件的按键动作，由桌面弹窗确认按键。" },
+  models: { title: "模型", description: "调用本机配置的识别模型。" },
+  output: { title: "文字输出", description: "写入剪贴板或当前窗口。" },
+  notify: { title: "桌面通知", description: "窗口关着时发送通知。" },
+  microphone: { title: "麦克风", description: "使用麦克风录音。" },
+  hotkey: { title: "全局热键", description: "注册并接收全局热键。" },
 };
 
 export function formatTime(value?: string): string {

@@ -254,6 +254,7 @@ export type VoxHost = {
   startEvents(): void;
   onEvent(listener: (event: VoxdEvent) => void): () => void;
   pickDirectory(): Promise<string | null>;
+  setWindowTheme(colors: { background: string; foreground: string }): void;
 };
 
 declare global {

@@ -45,6 +45,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", resolved === "dark");
     document.documentElement.dataset.theme = resolved;
+    window.voxHost?.setWindowTheme(resolvedColors(resolved));
   }, [resolved]);
 
   const value = useMemo<ThemeContextValue>(() => {
@@ -100,6 +101,13 @@ const VOX_VARIABLES = [
 
 function cssValue(value: string): string {
   return value.trim();
+}
+
+// 原生标题栏控件只稳定接受常规 CSS 颜色，直接给当前 coss neutral 主题的两种底色/前景色。
+export function resolvedColors(resolved: ResolvedTheme): { background: string; foreground: string } {
+  return resolved === "dark"
+    ? { background: "#161616", foreground: "#f5f5f5" }
+    : { background: "#ffffff", foreground: "#262626" };
 }
 
 // 插件页面是不同源的沙盒，拿不到宿主样式表；打开和切换主题时把当前计算值送进去。

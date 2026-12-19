@@ -11,7 +11,6 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -156,12 +155,9 @@ function StreamSnapshot({ stream }: { stream: ViewStream }) {
   return (
     <div className="flex flex-col gap-2 rounded-xl border p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-sm">{stream.source || stream.session || "内容流"}</span>
+        <span className="font-medium text-sm">{stream.received ? "收到的内容" : "本机内容"}</span>
         <Badge size="sm" variant="outline">
           {kindLabels[stream.kind] ?? stream.kind}
-        </Badge>
-        <Badge size="sm" variant="secondary">
-          #{stream.id}
         </Badge>
         {stream.received ? (
           <Badge size="sm" variant="info">
@@ -242,28 +238,24 @@ function DataView({
         ) : null}
         {hasAccepts ? (
           <Card>
-            <CardHeader>
+            <CardHeader className="p-4 pb-2">
               <CardTitle className="flex items-center gap-2">
                 <Cable className="size-4" />
                 页面来源
               </CardTitle>
-              <CardDescription>
-                这个视图没有自带页面，由 Vox 画出。接入前确认会收到哪种内容；插件不能替用户确认。
-              </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="p-4 pt-1">
               <PageSourcesInline info={info} plugin={plugin} spec={spec} />
             </CardContent>
           </Card>
         ) : null}
         <Card>
-          <CardHeader>
-            <CardTitle>插件提交的状态</CardTitle>
-            <CardDescription>来自 viewData 的最近一次 value。</CardDescription>
+          <CardHeader className="p-4 pb-2">
+            <CardTitle>状态</CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className="p-4 pt-1">
             {data?.value === null || data?.value === undefined ? (
-              <p className="text-muted-foreground text-sm">插件还没有提交视图状态。</p>
+              <p className="text-muted-foreground text-sm">暂无状态数据。</p>
             ) : (
               <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-3 font-mono text-xs">
                 {JSON.stringify(data.value, null, 2)}
@@ -272,14 +264,9 @@ function DataView({
           </CardContent>
         </Card>
         <div className="flex flex-col gap-3">
-          <div>
-            <h2 className="font-medium text-sm">内容流快照</h2>
-            <p className="text-muted-foreground text-xs">
-              授权后在当前快照里查看最近的字幕、文字、声音或图片；完整逐帧请用插件进程端口。
-            </p>
-          </div>
+          <h2 className="font-medium text-sm">内容流</h2>
           {!data || data.streams.length === 0 ? (
-            <p className="text-muted-foreground text-sm">还没有授权任何内容流，或最新快照里没有内容。</p>
+            <p className="text-muted-foreground text-sm">还没有收到内容。</p>
           ) : (
             data.streams.map((stream) => <StreamSnapshot key={stream.id} stream={stream} />)
           )}

@@ -1,4 +1,4 @@
-import { pagesForPlugin } from "@/lib/workspace";
+import { pagesForPlugin, viewInfoFor } from "@/lib/workspace";
 import type { Workspace } from "@/types";
 
 export type PageKind = "overview" | "dictate" | "plugin" | "plugins" | "settings";
@@ -16,32 +16,40 @@ export type PageDescriptor = {
   pluginId?: string;
 };
 
-// dictate 是固定的内置页面名；实现由 vox.dictate 插件自带，走和普通插件视图相同的接口。
+// dictate 是固定的内置页面名；只有 vox.dictate 的视图真正就绪时才登记出来。
 export const DICTATE_PLUGIN_ID = "vox.dictate";
 export const DICTATE_PAGE_ID = "dictate";
 
 const CORE_PAGES: PageDescriptor[] = [
   { id: "overview", kind: "overview", title: "信息流", navLabel: "信息流", group: "core", order: 0, icon: "home" },
-  {
-    id: DICTATE_PAGE_ID,
-    kind: "dictate",
-    title: "dictate",
-    navLabel: "dictate",
-    group: "core",
-    order: 10,
-    icon: "mic",
-    pluginId: DICTATE_PLUGIN_ID,
-  },
   { id: "plugins", kind: "plugins", title: "插件", navLabel: "插件", group: "system", order: 100, icon: "puzzle" },
   { id: "settings", kind: "settings", title: "设置", navLabel: "设置", group: "system", order: 110, icon: "settings" },
 ];
 
 export function buildPages(workspace: Workspace | null): PageDescriptor[] {
+  const dynamicCore: PageDescriptor[] = [];
   const pluginPages: PageDescriptor[] = [];
   let index = 0;
+
   for (const plugin of workspace?.plugins ?? []) {
-    if (plugin.manifest.id === DICTATE_PLUGIN_ID) continue;
-    if (!plugin.enabled || pagesForPlugin(plugin).length === 0) continue;
+    if (!plugin.enabled || !plugin.ready) continue;
+    const specs = pagesForPlugin(plugin).filter((spec) => viewInfoFor(plugin, spec.id));
+    if (specs.length === 0) continue;
+
+    if (plugin.manifest.id === DICTATE_PLUGIN_ID) {
+      dynamicCore.push({
+        id: DICTATE_PAGE_ID,
+        kind: "dictate",
+        title: "dictate",
+        navLabel: "dictate",
+        group: "core",
+        order: 10,
+        icon: "mic",
+        pluginId: plugin.manifest.id,
+      });
+      continue;
+    }
+
     pluginPages.push({
       id: `plugin:${plugin.manifest.id}`,
       kind: "plugin",
@@ -53,7 +61,10 @@ export function buildPages(workspace: Workspace | null): PageDescriptor[] {
       pluginId: plugin.manifest.id,
     });
   }
-  return [...CORE_PAGES.filter((page) => page.kind !== "plugins" && page.kind !== "settings"), ...pluginPages, ...CORE_PAGES.filter((page) => page.kind === "plugins" || page.kind === "settings")];
+
+  const system = CORE_PAGES.filter((page) => page.group === "system");
+  const overview = CORE_PAGES.filter((page) => page.kind === "overview");
+  return [...overview, ...dynamicCore, ...pluginPages, ...system];
 }
 
 export const PAGE_GROUPS: { id: PageGroup; label: string }[] = [

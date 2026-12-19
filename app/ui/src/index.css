@@ -280,3 +280,26 @@
     color-scheme: dark;
     }
 }
+
+/* 顶栏就是窗口标题栏的拖动区；交互控件单独标 no-drag。 */
+.vox-drag {
+  -webkit-app-region: drag;
+  }
+.vox-no-drag,
+.vox-no-drag * {
+  -webkit-app-region: no-drag;
+  }
+/* 内容区顶边贴住窗口顶边，让顶栏和系统窗口控件对齐。 */
+.vox-shell-inset {
+  margin-top: 0 !important;
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
+  }
+/* 原生窗口控件叠在右侧，给顶栏留出同样的宽度。 */
+html[data-platform="linux"] .vox-titlebar,
+html[data-platform="win32"] .vox-titlebar {
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  }
+html[data-platform="darwin"] .vox-sidebar-top {
+  padding-left: 72px;
+  }

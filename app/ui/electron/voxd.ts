@@ -17,7 +17,7 @@ function socketPath(): string {
 
 function friendlyConnectionError(err: NodeJS.ErrnoException): Error {
   if (err.code === "ENOENT" || err.code === "ECONNREFUSED" || err.code === "ENOTSOCK") {
-    return new Error("voxd 没有在运行，请先启动 voxd");
+    return new Error("Vox 后台服务没有在运行，请先启动后台服务");
   }
   return new Error(err.message || String(err));
 }
@@ -36,7 +36,7 @@ function parseLine(raw: string): unknown | undefined {
 export function callVoxd(method: string, params?: unknown): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (process.platform === "win32") {
-      reject(new Error("当前平台还没有接入 voxd 的本机套接字"));
+      reject(new Error("当前平台还没有接入本机后台服务"));
       return;
     }
     let settled = false;
@@ -68,7 +68,7 @@ export function callVoxd(method: string, params?: unknown): Promise<unknown> {
       buffer = buffer.slice(newline + 1);
       const parsed = parseLine(line) as { result?: unknown; error?: string } | undefined;
       if (!parsed) {
-        finish(new Error("voxd 的回复无法解析"));
+        finish(new Error("后台服务的回复无法解析"));
         return;
       }
       if (typeof parsed.error === "string" && parsed.error !== "") {
@@ -81,7 +81,7 @@ export function callVoxd(method: string, params?: unknown): Promise<unknown> {
       finish(friendlyConnectionError(err as NodeJS.ErrnoException));
     });
     socket.on("close", () => {
-      if (!settled) finish(new Error("voxd 没有给出结果，可能已经退出"));
+      if (!settled) finish(new Error("后台服务没有给出结果，可能已经退出"));
     });
   });
 }
@@ -121,7 +121,7 @@ export class VoxdEvents {
     this.buffer = "";
     this.lastError = "";
     if (process.platform === "win32") {
-      this.onEvent({ event: "__disconnect", data: { message: "当前平台还没有接入 voxd 的本机套接字" } });
+      this.onEvent({ event: "__disconnect", data: { message: "当前平台还没有接入本机后台服务" } });
       return;
     }
     const socket = net.createConnection({ path: socketPath() });
@@ -152,7 +152,7 @@ export class VoxdEvents {
       if (this.stopped) return;
       this.onEvent({
         event: "__disconnect",
-        data: { message: this.lastError || "voxd 连接已断开" },
+        data: { message: this.lastError || "后台连接已断开" },
       });
       this.timer = setTimeout(() => {
         this.timer = null;

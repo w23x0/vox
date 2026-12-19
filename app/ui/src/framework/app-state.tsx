@@ -141,7 +141,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         case "__disconnect": {
           const data = payload.data as { message?: string } | null;
           setConnection("disconnected");
-          setConnectionMessage(data?.message ?? "voxd 连接已断开");
+          setConnectionMessage(data?.message ?? "后台连接已断开");
           break;
         }
         case "workspace":

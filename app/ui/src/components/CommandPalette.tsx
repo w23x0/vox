@@ -34,7 +34,7 @@ export function CommandPalette() {
       <DialogContent className="max-w-md p-0" showCloseButton={false}>
         <DialogHeader className="pb-3">
           <DialogTitle>跳转页面</DialogTitle>
-          <DialogDescription>选择要打开的页面，或继续输入筛选。</DialogDescription>
+          <DialogDescription>输入名称筛选。</DialogDescription>
         </DialogHeader>
         <DialogPanel className="p-4 pt-0">
           <div className="flex items-center gap-2">

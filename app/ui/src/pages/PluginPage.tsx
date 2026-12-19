@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { PlugZap } from "lucide-react";
 import { useAppState } from "@/framework/app-state";
 import { useNavigation } from "@/framework/navigation";
 import type { PageDescriptor } from "@/framework/pages";
@@ -7,9 +6,8 @@ import { findPlugin, hasViewHtml, pagesForPlugin, viewInfoFor } from "@/lib/work
 import { PageHeader } from "@/components/PageHeader";
 import { PageSourcesPopover } from "@/components/PageSources";
 import { PluginView } from "@/components/PluginView";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -29,60 +27,16 @@ export function PluginPage({ page }: { page: PageDescriptor }) {
   }, [selectedViewId, views]);
 
   const title = page.kind === "dictate" ? "dictate" : (plugin?.manifest.name ?? page.title);
-  const description =
-    page.kind === "dictate"
-      ? "内置页面名为 dictate，由 vox.dictate 插件自带，通过普通插件页面接口装进窗口。"
-      : (plugin?.manifest.description ?? "插件页面通过宿主提供的沙盒接口装载。");
 
-  if (!plugin) {
+  if (!plugin || !plugin.enabled) {
     return (
       <>
-        <PageHeader description={description} title={title} />
-        <div className="min-h-0 flex-1 overflow-auto p-6">
-          <Empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <PlugZap />
-              </EmptyMedia>
-              <EmptyTitle>还没有安装 {page.kind === "dictate" ? "dictate 插件" : "这个插件"}</EmptyTitle>
-              <EmptyDescription>
-                {page.kind === "dictate"
-                  ? "dictate 是固定页面名，实现由 vox.dictate 插件提供。普通安装从 GitHub 仓库的 Release 安装，并逐项授权插件能力。"
-                  : "安装并启用插件后，它的页面会出现在这里。"}
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button onClick={() => navigate("plugins")} variant="outline">
-                打开插件管理
-              </Button>
-            </EmptyContent>
-          </Empty>
-        </div>
-      </>
-    );
-  }
-
-  if (!plugin.enabled) {
-    return (
-      <>
-        <PageHeader description={description} title={title} />
-        <div className="min-h-0 flex-1 overflow-auto p-6">
-          <Empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <PlugZap />
-              </EmptyMedia>
-              <EmptyTitle>插件还没有启用</EmptyTitle>
-              <EmptyDescription>
-                在插件管理里启用 {plugin.manifest.name}，插件启停和授权都由用户控制。
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button onClick={() => navigate("plugins")} variant="outline">
-                打开插件管理
-              </Button>
-            </EmptyContent>
-          </Empty>
+        <PageHeader title={title} />
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 text-center">
+          <p className="text-muted-foreground text-sm">这个页面暂时不可用</p>
+          <Button onClick={() => navigate("plugins")} size="sm" variant="outline">
+            打开插件管理
+          </Button>
         </div>
       </>
     );
@@ -91,17 +45,16 @@ export function PluginPage({ page }: { page: PageDescriptor }) {
   if (!plugin.ready) {
     return (
       <>
-        <PageHeader description={description} title={title} />
-        <div className="min-h-0 flex-1 overflow-auto p-6">
+        <PageHeader title={title} />
+        <div className="min-h-0 flex-1 overflow-auto p-5">
           {plugin.problem ? (
             <Alert variant="error">
-              <AlertTitle>插件没有就绪</AlertTitle>
               <AlertDescription>{plugin.problem}</AlertDescription>
             </Alert>
           ) : (
             <div className="flex items-center gap-2 text-muted-foreground text-sm">
               <Spinner />
-              插件正在启动，等它完成握手后就会显示页面。
+              正在启动插件…
             </div>
           )}
         </div>
@@ -112,11 +65,10 @@ export function PluginPage({ page }: { page: PageDescriptor }) {
   if (!activeSpec) {
     return (
       <>
-        <PageHeader description={description} title={title} />
-        <div className="min-h-0 flex-1 overflow-auto p-6">
+        <PageHeader title={title} />
+        <div className="min-h-0 flex-1 overflow-auto p-5">
           <Alert variant="warning">
-            <AlertTitle>这个插件没有可显示的页面</AlertTitle>
-            <AlertDescription>没有声明自带页面或可接收内容的数据视图。</AlertDescription>
+            <AlertDescription>这个插件没有可显示的页面。</AlertDescription>
           </Alert>
         </div>
       </>
@@ -131,7 +83,6 @@ export function PluginPage({ page }: { page: PageDescriptor }) {
             <PageSourcesPopover info={found.info} plugin={plugin} spec={activeSpec} />
           ) : undefined
         }
-        description={description}
         title={title}
       >
         {views.length > 1 ? (
@@ -155,12 +106,9 @@ export function PluginPage({ page }: { page: PageDescriptor }) {
           spec={found.spec}
         />
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto p-6">
+        <div className="min-h-0 flex-1 overflow-auto p-5">
           <Alert variant="warning">
-            <AlertTitle>视图暂时不可用</AlertTitle>
-            <AlertDescription>
-              {plugin.problem || "插件正在准备这个视图，或它刚刚被重新启动。请稍候或重新启用插件。"}
-            </AlertDescription>
+            <AlertDescription>{plugin.problem || "视图还没有准备好，请稍候。"}</AlertDescription>
           </Alert>
         </div>
       )}

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AudioLines, Pause, Play } from "lucide-react";
 import { useAppState } from "@/framework/app-state";
 import { useNavigation } from "@/framework/navigation";
@@ -10,6 +11,7 @@ import {
   useSlotEntries,
 } from "@/framework/slots";
 import { pageIcon } from "@/components/page-icons";
+import { sendingSummary } from "@/lib/workspace";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,7 +32,6 @@ import { OverviewPage } from "@/pages/OverviewPage";
 import { PluginsPage } from "@/pages/PluginsPage";
 import { PluginPage } from "@/pages/PluginPage";
 import { SettingsPage } from "@/pages/SettingsPage";
-import { useState } from "react";
 
 function ConnectionBadge() {
   const { connection, connectionMessage } = useAppState();
@@ -38,10 +39,10 @@ function ConnectionBadge() {
     connection === "connected" ? "success" : connection === "disconnected" ? "error" : "outline";
   const label =
     connection === "connected"
-      ? "voxd 已连接"
+      ? "后台已连接"
       : connection === "disconnected"
-        ? "voxd 未连接"
-        : "正在连接 voxd";
+        ? "后台未运行"
+        : "正在连接后台";
   return (
     <Badge size="sm" title={connectionMessage || label} variant={variant}>
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
@@ -52,41 +53,41 @@ function ConnectionBadge() {
 
 function HeaderStart() {
   return (
-    <div className="flex items-center gap-2">
+    <div className="vox-no-drag flex items-center gap-2">
       <SidebarTrigger aria-label="切换侧栏" />
       <ConnectionBadge />
     </div>
   );
 }
 
-function PauseControl() {
+function SendingControl() {
   const { workspace, connection, callWorkspace } = useAppState();
   const [busy, setBusy] = useState(false);
   const paused = workspace?.paused ?? false;
+  const ready = Boolean(workspace) && connection === "connected";
+  const summary = sendingSummary(workspace);
+
   const toggle = async () => {
-    if (!workspace || busy) return;
+    if (!ready || busy) return;
     setBusy(true);
     try {
-      await callWorkspace("pauseSending", { paused: !workspace.paused });
+      await callWorkspace("pauseSending", { paused: !paused });
     } catch {
-      // 错误由 AppState 的 workspaceError 显示
+      // 错误在对应页面的提示里展示
     } finally {
       setBusy(false);
     }
   };
+
   return (
     <div className="flex items-center gap-2">
-      {workspace ? (
-        <Badge size="sm" variant={paused ? "warning" : "success"}>
-          {paused ? "外发已暂停" : "正在外发"}
+      {ready ? (
+        <Badge size="sm" title={summary.detail} variant={summary.variant}>
+          {summary.label}
         </Badge>
-      ) : (
-        <Badge size="sm" variant="outline">
-          读取中
-        </Badge>
-      )}
+      ) : null}
       <Button
-        disabled={!workspace || connection !== "connected"}
+        disabled={!ready}
         loading={busy}
         onClick={() => void toggle()}
         size="sm"
@@ -102,8 +103,8 @@ function PauseControl() {
 
 function HeaderEnd() {
   return (
-    <div className="flex items-center gap-2">
-      <PauseControl />
+    <div className="vox-no-drag flex items-center gap-2">
+      <SendingControl />
     </div>
   );
 }
@@ -208,21 +209,21 @@ export function AppShell() {
       <SidebarProvider className="h-svh min-h-0 overflow-hidden">
         <ShellSlots />
         <Sidebar collapsible="icon" variant="inset">
-          <SidebarHeader>
+          <SidebarHeader className="vox-drag vox-sidebar-top">
             <Slot name={SHELL_SLOTS.sidebarTop} />
           </SidebarHeader>
-          <SidebarContent>
+          <SidebarContent className="vox-no-drag">
             <Slot name={SHELL_SLOTS.sidebarNavigation} />
             <Slot name={SHELL_SLOTS.sidebarBottom} />
           </SidebarContent>
         </Sidebar>
-        <SidebarInset className="min-h-0 overflow-hidden">
-          <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+        <SidebarInset className="vox-shell-inset min-h-0 overflow-hidden">
+          <header className="vox-titlebar flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3">
             <Slot name={SHELL_SLOTS.headerStart} />
-            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <div className="vox-no-drag flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
               <Slot name={SHELL_SLOTS.headerCenter} />
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="vox-no-drag flex shrink-0 items-center gap-2">
               <Slot name={SHELL_SLOTS.headerEnd} />
             </div>
           </header>

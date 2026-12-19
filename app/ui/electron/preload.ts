@@ -25,6 +25,9 @@ const voxHost = {
     const result = (await ipcRenderer.invoke("vox:pick-directory")) as { path: string | null };
     return result.path;
   },
+  setWindowTheme: (colors: { background: string; foreground: string }): void => {
+    ipcRenderer.send("vox:window-theme", colors);
+  },
 };
 
 contextBridge.exposeInMainWorld("voxHost", voxHost);

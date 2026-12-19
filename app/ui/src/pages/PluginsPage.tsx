@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, Download, FolderOpen, Puzzle, Trash2 } from "lucide-react";
+import { ChevronDown, Download, FolderOpen, Trash2 } from "lucide-react";
 import { errorMessage, useAppState } from "@/framework/app-state";
 import { formatTime, manifestNeedsProcess, capabilityLabels } from "@/lib/workspace";
 import { PageHeader } from "@/components/PageHeader";
 import type { PluginRelease, PluginState } from "@/types";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -29,12 +29,15 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 
 function PluginCard({ plugin }: { plugin: PluginState }) {
   const { callWorkspace } = useAppState();
   const manifest = plugin.manifest;
+  const settings = manifest.settings ?? [];
+  const orderedCaps = manifest.capabilities ?? [];
+  const hasDetails = settings.length > 0 || orderedCaps.length > 0;
+  const [open, setOpen] = useState(false);
   const [enabledBusy, setEnabledBusy] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -55,10 +58,11 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
   }, [capsKey, plugin.grantedCapabilities]);
 
   const dirtySettings = JSON.stringify(settingsDraft) !== settingsKey;
-  const orderedCaps = manifest.capabilities ?? [];
   const dirtyCaps = orderedCaps.filter((cap) => capsDraft.includes(cap)).join(",") !== capsKey;
   const hasEntry = manifestNeedsProcess(manifest);
-  const settings = manifest.settings ?? [];
+  const source = plugin.source?.repo
+    ? `${plugin.source.repo}${plugin.source.tag ? ` @ ${plugin.source.tag}` : ""}`
+    : "本地安装";
 
   const toggleEnabled = async (checked: boolean) => {
     if (enabledBusy) return;
@@ -83,7 +87,7 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
       const complete: Record<string, string> = {};
       for (const setting of settings) complete[setting.id] = settingsDraft[setting.id] ?? "";
       await callWorkspace("configurePlugin", { id: manifest.id, settings: complete });
-      setLocalMessage(hasEntry ? "设置已保存；进程插件会重启以应用新设置。" : "设置已保存。");
+      setLocalMessage(hasEntry ? "设置已保存，插件已重启。" : "设置已保存。");
     } catch (err) {
       setLocalError(errorMessage(err));
     } finally {
@@ -99,7 +103,7 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
     try {
       const complete = orderedCaps.filter((cap) => capsDraft.includes(cap));
       await callWorkspace("setPluginCapabilities", { id: manifest.id, capabilities: complete });
-      setLocalMessage("能力授权已保存；插件进程按新授权重启，旧的内容授权会被撤销。");
+      setLocalMessage("授权已保存，插件已重启。");
     } catch (err) {
       setLocalError(errorMessage(err));
     } finally {
@@ -124,14 +128,11 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
 
   return (
     <Card data-plugin-id={manifest.id}>
-      <CardHeader>
+      <CardHeader className="p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <CardTitle>{manifest.name}</CardTitle>
-              <Badge size="sm" variant="outline" className="font-mono">
-                {manifest.id}
-              </Badge>
+              <CardTitle className="text-base">{manifest.name}</CardTitle>
               <Badge size="sm" variant={plugin.enabled ? "success" : "secondary"}>
                 {plugin.enabled ? "已启用" : "已停用"}
               </Badge>
@@ -146,48 +147,55 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
                 </Badge>
               ) : null}
             </div>
-            {manifest.description ? <CardDescription className="mt-2">{manifest.description}</CardDescription> : null}
-            <p className="mt-2 text-muted-foreground text-xs">
-              {plugin.source?.repo
-                ? `来源：GitHub ${plugin.source.repo}${plugin.source.tag ? ` @ ${plugin.source.tag}` : ""}`
-                : "来源：本地开发目录或未记录来源"}
-              {plugin.source?.installedAt ? ` · 安装于 ${formatTime(plugin.source.installedAt)}` : ""}
+            {manifest.description ? (
+              <CardDescription className="mt-1 line-clamp-2 text-xs">{manifest.description}</CardDescription>
+            ) : null}
+            <p className="mt-1 text-muted-foreground text-xs">
+              {source}
+              {plugin.source?.installedAt ? ` · ${formatTime(plugin.source.installedAt)}` : ""}
+              {plugin.status ? ` · ${plugin.status}` : ""}
             </p>
-            {plugin.status ? <p className="mt-1 text-muted-foreground text-xs">插件状态：{plugin.status}</p> : null}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="mr-1 flex items-center gap-2">
               <Switch
                 aria-label={`启用 ${manifest.name}`}
                 checked={plugin.enabled}
                 disabled={enabledBusy}
                 onCheckedChange={(checked) => void toggleEnabled(Boolean(checked))}
               />
-              <span className="text-muted-foreground text-sm">{plugin.enabled ? "启用" : "停用"}</span>
             </div>
-            <AlertDialog open={removeOpen} onOpenChange={setRemoveOpen}>
+            {hasDetails ? (
               <Button
-                onClick={() => setRemoveOpen(true)}
+                aria-expanded={open}
+                onClick={() => setOpen((value) => !value)}
                 size="sm"
-                variant="destructive-outline"
+                variant="ghost"
+              >
+                <ChevronDown className={open ? "rotate-180 transition-transform" : "transition-transform"} />
+                设置
+              </Button>
+            ) : null}
+            <AlertDialog onOpenChange={setRemoveOpen} open={removeOpen}>
+              <Button
+                aria-label={`移除 ${manifest.name}`}
+                onClick={() => setRemoveOpen(true)}
+                size="icon-sm"
+                title="移除插件"
+                variant="ghost"
               >
                 <Trash2 />
-                移除
               </Button>
               <AlertDialogContent>
                 <AlertDialogHeader>
                   <AlertDialogTitle>移除 {manifest.name}？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    会停止插件进程并删除已安装文件和设置；可以重新从 Release 或开发目录安装。
+                    会停止插件并删除已安装文件和设置，之后可以重新安装。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogClose render={<Button variant="outline" />}>取消</AlertDialogClose>
-                  <Button
-                    loading={removeBusy}
-                    onClick={() => void remove()}
-                    variant="destructive"
-                  >
+                  <Button loading={removeBusy} onClick={() => void remove()} variant="destructive">
                     移除插件
                   </Button>
                 </AlertDialogFooter>
@@ -196,129 +204,116 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
           </div>
         </div>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {plugin.problem ? (
+      {plugin.problem || localError ? (
+        <div className="px-4 pb-3">
           <Alert variant="error">
-            <AlertTitle>插件有问题</AlertTitle>
-            <AlertDescription>{plugin.problem}</AlertDescription>
+            <AlertDescription>{plugin.problem || localError}</AlertDescription>
           </Alert>
-        ) : null}
-        {localError ? (
-          <Alert variant="error">
-            <AlertTitle>操作没有完成</AlertTitle>
-            <AlertDescription>{localError}</AlertDescription>
-          </Alert>
-        ) : null}
-        {localMessage ? (
-          <Alert variant="success">
-            <AlertDescription>{localMessage}</AlertDescription>
-          </Alert>
-        ) : null}
+        </div>
+      ) : null}
+      {localMessage ? <p className="px-4 pb-3 text-success-foreground text-xs">{localMessage}</p> : null}
 
-        {settings.length > 0 ? (
-          <>
-            <div className="flex flex-col gap-3">
-              <div>
-                <h3 className="font-medium text-sm">设置</h3>
-                <p className="text-muted-foreground text-xs">
-                  {hasEntry ? "设置更新后进程插件会重启。" : "这个插件没有独立进程，设置更新会通知已打开的视图。"}
-                </p>
-              </div>
-              {settings.map((setting) => {
-                const inputId = `${manifest.id}-setting-${setting.id}`;
-                return (
-                  <Field key={setting.id}>
-                    <FieldLabel htmlFor={inputId}>{setting.label}</FieldLabel>
-                    <Input
-                      id={inputId}
-                      placeholder={setting.kind === "language" ? "语种代码，如 zh、en；留空自动识别" : setting.default ?? ""}
-                      value={settingsDraft[setting.id] ?? ""}
-                      onChange={(event) =>
-                        setSettingsDraft((current) => ({
-                          ...current,
-                          [setting.id]: event.target.value,
-                        }))
-                      }
-                    />
-                    {setting.hint ? <FieldDescription>{setting.hint}</FieldDescription> : null}
-                  </Field>
-                );
-              })}
-              <div>
-                <Button
-                  disabled={!dirtySettings || !plugin.enabled && false}
-                  loading={settingsBusy}
-                  onClick={() => void saveSettings()}
-                  size="sm"
-                  variant={dirtySettings ? "default" : "outline"}
-                >
-                  保存设置
-                </Button>
-              </div>
-            </div>
-            {orderedCaps.length > 0 ? <Separator /> : null}
-          </>
-        ) : null}
-
-        {orderedCaps.length > 0 ? (
-          <>
-            <div className="flex flex-col gap-3">
-              <div>
-                <h3 className="font-medium text-sm">能力授权</h3>
-                <p className="text-muted-foreground text-xs">
-                  清单里声明了不等于获准。逐项决定是否授权；撤销会重启插件进程，正在使用的麦克风、热键和识别会话随之清理。
-                </p>
-              </div>
-              <div className="flex flex-col gap-2">
-                {orderedCaps.map((cap) => {
-                  const label = capabilityLabels[cap] ?? { title: cap, description: "插件声明的宿主能力。" };
-                  const checked = capsDraft.includes(cap);
-                  return (
-                    <label
-                      className="flex cursor-pointer items-start gap-2 rounded-md p-2 hover:bg-accent"
-                      key={cap}
+      {hasDetails ? (
+        <Collapsible onOpenChange={setOpen} open={open}>
+          <CollapsibleContent>
+            <CardContent className="flex flex-col gap-4 border-t p-4">
+              <p className="font-mono text-muted-foreground text-xs">{manifest.id}</p>
+              {settings.length > 0 ? (
+                <div className="flex flex-col gap-3">
+                  <h3 className="font-medium text-sm">设置</h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {settings.map((setting) => {
+                      const inputId = `${manifest.id}-setting-${setting.id}`;
+                      return (
+                        <Field key={setting.id}>
+                          <FieldLabel htmlFor={inputId}>{setting.label}</FieldLabel>
+                          <Input
+                            id={inputId}
+                            placeholder={setting.kind === "language" ? "如 zh、en；留空自动识别" : setting.default ?? ""}
+                            value={settingsDraft[setting.id] ?? ""}
+                            onChange={(event) =>
+                              setSettingsDraft((current) => ({
+                                ...current,
+                                [setting.id]: event.target.value,
+                              }))
+                            }
+                          />
+                          {setting.hint ? <FieldDescription>{setting.hint}</FieldDescription> : null}
+                        </Field>
+                      );
+                    })}
+                  </div>
+                  <div>
+                    <Button
+                      disabled={!dirtySettings}
+                      loading={settingsBusy}
+                      onClick={() => void saveSettings()}
+                      size="sm"
+                      variant={dirtySettings ? "default" : "outline"}
                     >
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={(next) =>
-                          setCapsDraft((current) =>
-                            next ? [...new Set([...current, cap])] : current.filter((item) => item !== cap),
-                          )
-                        }
-                      />
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-2 text-sm">
-                          {label.title}
-                          <Badge size="sm" className="font-mono" variant="outline">
-                            {cap}
-                          </Badge>
-                        </span>
-                        <span className="mt-0.5 block text-muted-foreground text-xs">{label.description}</span>
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-              <div>
-                <Button
-                  disabled={!dirtyCaps}
-                  loading={capsBusy}
-                  onClick={() => void saveCapabilities()}
-                  size="sm"
-                  variant={dirtyCaps ? "default" : "outline"}
-                >
-                  保存能力授权
-                </Button>
-              </div>
-            </div>
-            {settings.length > 0 ? null : null}
-          </>
-        ) : null}
+                      保存设置
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
-        {settings.length === 0 && orderedCaps.length === 0 ? (
-          <p className="text-muted-foreground text-sm">这个插件没有声明设置项或需要授权的宿主能力。</p>
-        ) : null}
-      </CardContent>
+              {settings.length > 0 && orderedCaps.length > 0 ? <Separator /> : null}
+
+              {orderedCaps.length > 0 ? (
+                <div className="flex flex-col gap-3">
+                  <div>
+                    <h3 className="font-medium text-sm">能力授权</h3>
+                    <p className="text-muted-foreground text-xs">逐项授权；撤销后插件会重启。</p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {orderedCaps.map((cap) => {
+                      const label = capabilityLabels[cap] ?? { title: cap, description: "" };
+                      const checked = capsDraft.includes(cap);
+                      return (
+                        <label
+                          className="flex cursor-pointer items-start gap-2 rounded-md p-2 hover:bg-accent"
+                          key={cap}
+                        >
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={(next) =>
+                              setCapsDraft((current) =>
+                                next ? [...new Set([...current, cap])] : current.filter((item) => item !== cap),
+                              )
+                            }
+                          />
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-2 text-sm">
+                              {label.title}
+                              <span className="font-mono text-muted-foreground text-xs">{cap}</span>
+                            </span>
+                            {label.description ? (
+                              <span className="mt-0.5 block text-muted-foreground text-xs">
+                                {label.description}
+                              </span>
+                            ) : null}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <div>
+                    <Button
+                      disabled={!dirtyCaps}
+                      loading={capsBusy}
+                      onClick={() => void saveCapabilities()}
+                      size="sm"
+                      variant={dirtyCaps ? "default" : "outline"}
+                    >
+                      保存能力授权
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </CardContent>
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
     </Card>
   );
 }
@@ -376,7 +371,7 @@ function InstallCard() {
     setMessage("");
     try {
       await callWorkspace("installPluginRelease", { repo: loadedRepo, tag: selectedTag });
-      setMessage(`已安装或更新 ${loadedRepo} @ ${selectedTag}。安装后默认停用，请启用并逐项授权能力。`);
+      setMessage(`已安装 ${loadedRepo} @ ${selectedTag}，默认停用。`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -393,7 +388,7 @@ function InstallCard() {
       const path = await window.voxHost.pickDirectory();
       if (!path) return;
       await callWorkspace("installPlugin", { path });
-      setMessage(`已从本地开发目录安装：${path}。安装后默认停用。`);
+      setMessage("已从本地目录安装，默认停用。");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -403,36 +398,27 @@ function InstallCard() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>安装插件</CardTitle>
-        <CardDescription>
-          普通安装从 GitHub 仓库的 Release 选择当前系统对应的包；Vox 会核对附件摘要，不 clone 默认分支。同一仓库的新版本会保留原有设置和能力授权。
-        </CardDescription>
+      <CardHeader className="p-4 pb-3">
+        <CardTitle className="text-base">从 GitHub 安装</CardTitle>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <form className="flex flex-col gap-3" onSubmit={(event) => void loadReleases(event)}>
-          <Field>
-            <FieldLabel htmlFor="plugin-repo">GitHub 仓库</FieldLabel>
-            <div className="flex w-full flex-col gap-2 sm:flex-row">
-              <Input
-                id="plugin-repo"
-                autoComplete="off"
-                placeholder="owner/repo 或 https://github.com/owner/repo"
-                value={repo}
-                onChange={(event) => setRepo(event.target.value)}
-              />
-              <Button disabled={!repo.trim() || loadingReleases} loading={loadingReleases} type="submit">
-                读取发布
-              </Button>
-            </div>
-            <FieldDescription>通过 voxd 的 GitHub API 读取这个仓库的发布版本和附件。</FieldDescription>
-          </Field>
+      <CardContent className="flex flex-col gap-3 p-4 pt-0">
+        <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => void loadReleases(event)}>
+          <Input
+            aria-label="GitHub 仓库"
+            autoComplete="off"
+            id="plugin-repo"
+            placeholder="owner/repo 或 https://github.com/owner/repo"
+            value={repo}
+            onChange={(event) => setRepo(event.target.value)}
+          />
+          <Button disabled={!repo.trim() || loadingReleases} loading={loadingReleases} type="submit">
+            读取发布
+          </Button>
         </form>
 
         {releases && releases.length > 0 ? (
-          <div className="flex flex-col gap-3 rounded-xl border p-4">
-            <Field>
-              <FieldLabel htmlFor="plugin-release">选择发布版本</FieldLabel>
+          <div className="flex flex-col gap-3 rounded-xl border p-3">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <Select
                 items={releaseItems}
                 onValueChange={(next) => {
@@ -440,7 +426,7 @@ function InstallCard() {
                 }}
                 value={selectedTag}
               >
-                <SelectTrigger className="w-full" id="plugin-release">
+                <SelectTrigger aria-label="选择发布版本" className="w-full flex-1" id="plugin-release">
                   <SelectValue placeholder="选择发布版本" />
                 </SelectTrigger>
                 <SelectContent>
@@ -451,56 +437,52 @@ function InstallCard() {
                   ))}
                 </SelectContent>
               </Select>
-            </Field>
+              <Button disabled={!selectedTag} loading={installing} onClick={() => void installRelease()}>
+                <Download />
+                安装所选 Release
+              </Button>
+            </div>
             {selectedRelease ? (
-              <div className="flex flex-col gap-2 text-xs">
+              <div className="flex flex-col gap-1.5">
                 <div className="flex flex-wrap gap-1.5">
-                  {selectedRelease.prerelease ? <Badge size="sm" variant="warning">预发布</Badge> : null}
+                  {selectedRelease.prerelease ? (
+                    <Badge size="sm" variant="warning">
+                      预发布
+                    </Badge>
+                  ) : null}
                   {selectedRelease.assets?.length ? (
                     selectedRelease.assets.map((asset) => (
                       <Badge key={asset.name} size="sm" variant="outline">
-                        {asset.name} · {Math.max(1, Math.round(asset.size / 1024))} KiB
+                        {asset.name}
                       </Badge>
                     ))
                   ) : (
-                    <span className="text-muted-foreground">这个发布没有附件。</span>
+                    <span className="text-muted-foreground text-xs">这个发布没有附件。</span>
                   )}
                 </div>
                 {selectedRelease.body ? (
-                  <p className="max-h-32 overflow-auto whitespace-pre-wrap text-muted-foreground">
+                  <p className="max-h-24 overflow-auto whitespace-pre-wrap text-muted-foreground text-xs">
                     {selectedRelease.body}
                   </p>
                 ) : null}
               </div>
             ) : null}
-            <div>
-              <Button
-                disabled={!selectedTag}
-                loading={installing}
-                onClick={() => void installRelease()}
-              >
-                <Download />
-                安装所选 Release
-              </Button>
-            </div>
           </div>
         ) : releases && releases.length === 0 ? (
-          <p className="text-muted-foreground text-sm">这个仓库还没有发布版本。</p>
+          <p className="text-muted-foreground text-xs">这个仓库还没有发布版本。</p>
         ) : null}
 
         <Collapsible onOpenChange={setDevOpen} open={devOpen}>
-          <CollapsibleTrigger render={<Button size="sm" variant="ghost" />}>
+          <CollapsibleTrigger render={<Button className="text-muted-foreground" size="sm" variant="ghost" />}>
             <ChevronDown className={devOpen ? "rotate-180 transition-transform" : "transition-transform"} />
             <FolderOpen />
-            开发安装：从本地目录加载
+            开发安装：选择本地目录
           </CollapsibleTrigger>
           <CollapsibleContent>
-            <div className="flex flex-col items-start gap-3 p-3">
-              <p className="text-muted-foreground text-xs">
-                仅用于开发插件时加载本机目录，不作为普通安装入口；只复制清单、入口程序和页面文件，本地安装没有 Release 来源记录。
-              </p>
+            <div className="flex flex-col items-start gap-2 p-2">
+              <p className="text-muted-foreground text-xs">仅开发时加载本机插件目录。</p>
               <Button loading={devBusy} onClick={() => void pickLocal()} size="sm" variant="outline">
-                选择本地插件目录…
+                选择目录…
               </Button>
             </div>
           </CollapsibleContent>
@@ -508,15 +490,10 @@ function InstallCard() {
 
         {error ? (
           <Alert variant="error">
-            <AlertTitle>安装没有完成</AlertTitle>
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
-        {message ? (
-          <Alert variant="success">
-            <AlertDescription>{message}</AlertDescription>
-          </Alert>
-        ) : null}
+        {message ? <p className="text-success-foreground text-xs">{message}</p> : null}
       </CardContent>
     </Card>
   );
@@ -528,54 +505,43 @@ export function PluginsPage() {
 
   return (
     <>
-      <PageHeader
-        description="插件在独立进程里工作，可以声明选项、自带页面或没有界面。启停插件和逐项授权宿主能力都由用户决定。"
-        title="插件"
-      />
-      <div className="min-h-0 flex-1 overflow-auto p-6">
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+      <PageHeader title="插件" />
+      <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
           {connection === "disconnected" ? (
             <Alert variant="warning">
-              <AlertTitle>voxd 未连接</AlertTitle>
-              <AlertDescription>{connectionMessage || "启动 voxd 后窗口会自动重连。"}</AlertDescription>
+              <AlertDescription>
+                {connectionMessage || "Vox 后台没有运行，启动后窗口会自动重新连接。"}
+              </AlertDescription>
             </Alert>
           ) : null}
           {workspace?.problem ? (
             <Alert variant="error">
-              <AlertTitle>插件配置无法读取</AlertTitle>
               <AlertDescription>{workspace.problem}</AlertDescription>
             </Alert>
           ) : null}
 
           <InstallCard />
 
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-heading font-semibold text-base">已安装插件</h2>
-              <Badge variant="secondary">{plugins.length}</Badge>
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <h2 className="font-medium text-sm">已安装</h2>
+              <Badge size="sm" variant="secondary">
+                {plugins.length}
+              </Badge>
             </div>
             {plugins.length === 0 ? (
-              <Card>
-                <CardContent className="flex flex-col items-center gap-2 py-12 text-center">
-                  <span className="flex size-9 items-center justify-center rounded-md border bg-card">
-                    <Puzzle className="size-4 text-muted-foreground" />
-                  </span>
-                  <p className="font-medium text-sm">还没有安装插件</p>
-                  <p className="max-w-md text-muted-foreground text-sm">
-                    先从上面的 GitHub 仓库 Release 安装，或者在开发时从本地目录加载。
-                  </p>
-                </CardContent>
-              </Card>
+              <div className="rounded-xl border border-dashed px-6 py-8 text-center text-muted-foreground text-sm">
+                还没有安装插件
+              </div>
             ) : (
-              plugins.map((plugin) => <PluginCard key={plugin.manifest.id} plugin={plugin} />)
+              <div className="flex flex-col gap-2">
+                {plugins.map((plugin) => (
+                  <PluginCard key={plugin.manifest.id} plugin={plugin} />
+                ))}
+              </div>
             )}
           </div>
-          {connection === "connecting" && !workspace ? (
-            <div className="flex items-center gap-2 text-muted-foreground text-sm">
-              <Spinner />
-              正在从 voxd 读取插件状态…
-            </div>
-          ) : null}
         </div>
       </div>
     </>
