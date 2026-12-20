@@ -509,7 +509,7 @@ func (a *app) controller() {
 }
 
 func (a *app) doInit() {
-	_ = a.client.call("hotkey.subscribe", map[string]any{"action": hotkeyAction, "description": "说话（Vox 语音输入）"}, nil)
+	_ = a.client.call("hotkey.subscribe", map[string]any{"action": hotkeyAction, "description": "dictate：说话"}, nil)
 	a.mu.Lock()
 	saved := a.hotkeyOn
 	a.mu.Unlock()
@@ -612,7 +612,7 @@ func (a *app) finishResult(r dictationResult) {
 	if !r.OK || r.Warning {
 		body := r.Message
 		go func() {
-			_ = a.client.call("notify.show", map[string]string{"summary": "Vox 语音输入", "body": body}, nil)
+			_ = a.client.call("notify.show", map[string]string{"summary": "dictate", "body": body}, nil)
 		}()
 	}
 }

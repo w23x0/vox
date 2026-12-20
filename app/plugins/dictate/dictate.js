@@ -4,9 +4,9 @@
   const queryInput = el("query"), problem = el("problem"), history = el("history");
   const preview = el("preview"), hint = el("hint"), hotkeyBox = el("hotkey");
   const startBtn = el("start"), stopBtn = el("stop"), cancelBtn = el("cancel"), retryBtn = el("retry");
-  let value = null;
   let query = "";
   let queryTimer = 0;
+  let shownHistory = "";
 
   const dayName = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "short" });
   const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -22,13 +22,18 @@
     return b;
   }
   function renderHistory(v) {
+    // 录音预览和热键状态也会触发更新，历史没变就不重建，免得打断正在看或正在点的内容。
+    const key = JSON.stringify([v.history, query, v.model, new Date().toDateString()]);
+    if (key === shownHistory) return;
+    shownHistory = key;
+    const atBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 24;
     history.replaceChildren();
     const entries = v.history?.entries ?? [];
     if (!entries.length) {
       const box = document.createElement("div"); box.className = "empty";
       const h = document.createElement("h2"); h.textContent = query ? "没有找到" : "还没有说过话";
       const p = document.createElement("p");
-      p.textContent = query ? `说过的话里没有“${query}”` : (v.model ? "说过的话会按时间留在这里，只存在本机。" : "先在设置里填写模型密钥，再选一个识别模型。");
+      p.textContent = query ? `说过的话里没有“${query}”` : (v.model ? "说过的话会按时间留在这里，只存在本机。" : "先到「插件」页展开 dictate 的设置，填上识别模型。");
       box.append(h, p); history.append(box); return;
     }
     if (v.history.total > entries.length) {
@@ -56,7 +61,7 @@
         history.append(row);
       }
     }
-    history.scrollTop = history.scrollHeight;
+    if (atBottom) history.scrollTop = history.scrollHeight;
   }
   function renderHotkey(v) {
     hotkeyBox.replaceChildren();
@@ -82,7 +87,6 @@
     }
   }
   function render(v) {
-    value = v;
     const d = v.dictation ?? { state: "idle", level: 0 };
     preview.textContent = d.preview || "";
     preview.hidden = !d.preview && d.state !== "recording";
@@ -101,7 +105,7 @@
     } else if (d.state === "transcribing") {
       hint.textContent = "正在识别";
     } else if (!v.model) {
-      hint.textContent = "先在设置里选一个识别模型";
+      hint.textContent = "先到「插件」页给 dictate 填识别模型";
     } else if (v.hotkey?.active) {
       hint.textContent = v.hotkeyMode === "toggle" ? "按一下热键开始说话，文字会进当前窗口" : "按住热键说话，文字会进当前窗口";
     } else {
@@ -128,5 +132,6 @@
   stopBtn.addEventListener("click", () => send({ record: "stop" }));
   cancelBtn.addEventListener("click", () => send({ record: "cancel" }));
   retryBtn.addEventListener("click", () => send({ retry: true }));
-  window.vox.onUpdate((v) => render(v));
+  // onUpdate 给的是整份视图快照，进程提交的内容在 value 里，进程还没提交时是 null。
+  window.vox.onUpdate(({ value }) => { if (value) render(value); });
 })();
