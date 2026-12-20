@@ -7,8 +7,8 @@ Electron + React + TypeScript 窗口，按需打开、关掉即退出，只通�
 ## 运行
 
 ```sh
-# 先在另一个终端运行 voxd
-cd app && go build -o bin/voxd ./cmd/voxd && ./bin/voxd
+# 先在另一个终端编译并运行 voxd；插件编到 app/bin/plugins/，改过插件要重编、重装
+cd app && ./build.sh && ./bin/voxd
 
 cd app/ui
 npm install
@@ -36,21 +36,10 @@ npm start
 | `src/components/PageSources.tsx` | 页头「页面来源」和逐路 `viewSource` 授权 |
 | `src/pages/` | 信息流、插件管理、设置、插件页面宿主 |
 
-## 定位
+## 边界
 
-窗口前端只做 Electron 宿主：窗口生命周期、布局槽位、通用宿主操作（目标语言、暂停外发、请求来源、插件管理与逐项能力授权、设置）和插件页面的装载与沙盒。具体应用功能由插件进程和插件自己的页面承担，前端不内置 `dictate` 或任何具体插件功能，也不按插件标识写死页面。`dictate` 和其他插件一样，只在启用且视图就绪后按插件清单动态登记。
+窗口只做宿主，不认识任何具体插件。插件页面按清单登记，插件作者看到的接口在[本机插件](../../docs/dev/plugins.md#自带页面)。
 
-## 接口约定
+第一版没有渠道与密钥编辑，密钥目前用 `voxd key` 填写。
 
-- **窗口到 `voxd`**：`electron/voxd.ts` 按 `app/desktop/instance_unix.go` 的规则找 `$XDG_RUNTIME_DIR/vox/desktop.sock`（没有时 `$TMPDIR/vox-<uid>`）。请求是一行 JSON `{method, params}` 和一行回复；事件连接发 `{method:"events"}` 后逐行收事件。主进程只用 Electron IPC 把调用和事件交给渲染层。
-- **布局槽位**：`shell.header.start/center/end`、`shell.sidebar.top/navigation/bottom`、`shell.aside`、`shell.footer`。内置项（品牌、连接状态、暂停按钮、导航）也是通过槽位登记的；后续页面或模块用 `useRegisterSlot` 增加内容。连接状态显示为“后台已连接/后台未运行”，发送徽标区分“空闲 / 正在发送 N 路 / 外发已暂停”，暂停按钮固定在顶部且始终可见，不被页面选项或来源面板挤走。
-- **页面登记**：固定核心页只有 `overview`（信息流）、`plugins`、`settings`。其他页面全部来自已启用且视图就绪的插件，按清单动态登记为 `plugin:<插件标识>`；`dictate` 也走同一套登记，前端没有内置 `dictate` 页面，也不写死 `vox.dictate`。多个视图在页头下方用页签切换；停用插件后入口消失，实例重启后自动重载。
-- **插件页面沙盒**：`viewBundle` 返回的 HTML/CSS/Script 组装进 `srcdoc` iframe，带 `sandbox="allow-scripts"`（不带 `allow-same-origin`）和禁止网络的 CSP，因此与窗口不同源、没有 Node、存储、网络、本机文件和剪贴板。注入的 `window.vox` 提供 `onUpdate`、`send`、`interactive`、`mode="inline"`；默认拦下表单项提交，页面错误显示在页面上方，`Ctrl/Cmd K` 和 `Ctrl/Cmd ,` 按文档转给窗口。主题示例变量实时下发，不重载页面。
-- **视图数据**：打开页面时取 `viewBundle` 和 `viewData`；工作区更新（`workspace` 事件里的 revision 变化）后重新取快照并推给页面。页面 `send` 转成 `viewEvent`，大小按后端限制 64 KiB 前检查；`viewSource` 授权结果直接回写 `workspace`。没有 HTML 的视图由 `DataView` 画出，允许逐路接入来源并显示插件 `value` 和各路快照。
-- **窗口生命周期**：Electron 单实例；每个窗口只开一条事件连接，连接存在时 `voxd` 视窗口为打开；关掉窗口即退出应用，`voxd` 和插件继续运行。没有托盘。
-
-## 第一版边界与验证
-
-第一版提供基础框架和宿主通用操作（发送/暂停、个人目标语种、请求来源选择、插件安装/启停/设置/逐项能力授权、插件页面与数据视图、主题与宿主状态），不在这里重做翻译工作台、渠道与密钥编辑、所有业务页面或后端能力。
-
-已验证：`npm run typecheck`、`npm run build`；在 Linux 上用隔离 Xvfb 下的真实 Electron 窗口（测试环境因 SUID helper 权限使用了 `--no-sandbox`）连接隔离配置的真实 `voxd`，实际装载真实 `vox.notebook`、`vox.dictate`、`vox.link`，以及数据视图、多页签和外部去向测试插件，验证了空闲/发送中/暂停状态、暂停时本机继续接收、目标语言下拉、插件页 `send`→进程→`view` 双向通信、主题和原生标题栏深浅同步、来源授权、能力授权、启停与侧栏动态登记、多页签切换、窄窗布局、关窗退出和断线重连；抓取 X 根窗口确认默认菜单栏已消失、原生窗口控件在顶栏右侧且深浅色跟随主题；另外检查了插件页面无法访问父页面、localStorage、网络、本地文件、剪贴板和默认表单提交。未验证：真实桌面/Wayland 交互、物理麦克风、程序声音、真实模型、macOS 和 Windows。
+只在 Linux 隔离环境（Xvfb）里跑过。真实桌面、麦克风、真实模型、macOS 和 Windows 都没测过。

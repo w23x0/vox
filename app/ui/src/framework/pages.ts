@@ -16,7 +16,7 @@ export type PageDescriptor = {
   pluginId?: string;
 };
 
-// 宿主自己的页面。插件页面（包括 dictate）全部从插件清单里已就绪的视图动态登记，前端不写死插件标识。
+// 宿主自己的页面。插件页面全部从插件清单里已就绪的视图动态登记，前端不写死插件标识。
 const CORE_PAGES: PageDescriptor[] = [
   { id: "overview", kind: "overview", title: "信息流", navLabel: "信息流", group: "core", order: 0, icon: "home" },
   { id: "plugins", kind: "plugins", title: "插件", navLabel: "插件", group: "system", order: 100, icon: "puzzle" },

@@ -14,7 +14,6 @@ import (
 )
 
 // explainTranscribeError 把识别错误换成用户能照着处理的话。
-// 宿主模型能力和旧核心语音输入共用，不依赖旧核心状态。
 func explainTranscribeError(err error) string {
 	var ue *contract.UpstreamError
 	var netErr net.Error

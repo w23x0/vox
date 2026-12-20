@@ -30,7 +30,7 @@
 | `microphone` | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止 |
 | `hotkey` | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
 
-`dictate` 就是通过这套能力工作的普通插件（[app/plugins/dictate](../../app/plugins/dictate)），不预置在核心：录音、整段和实时识别、说完静音自动结束、清理文字、输出、热键和历史都在插件进程里，设置和页面也随插件走。预装只是分发方式，不改变它走普通插件接口这一点。
+[`dictate`](../../app/plugins/dictate) 是用到全部这些能力的例子。
 
 ## 从 Go 宿主调用
 
@@ -287,9 +287,7 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 新版 `vox.link` 使用协商订阅，需要同时更新宿主和插件。未使用 `negotiation` 的现有插件沿用原有调用方式。在 `app` 目录中准备独立进程的安装目录。字幕便笺和 VRChat 聊天框需要 Python 3，可直接使用各自的源码目录。
 
 ```sh
-mkdir -p bin/plugins/link
-go build -o bin/plugins/link/voxlink ./plugins/link
-cp plugins/link/plugin.json plugins/link/link.* bin/plugins/link/
+./build.sh    # 从当前源码重编 voxd 和全部插件到 bin/
 ```
 
 1. 安装 `bin/plugins/link`，设置 `url`、`identity`、`session`、`flows` 和 `rate`。身份路径留空时沿用本机 Vox 身份。

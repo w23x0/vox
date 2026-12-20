@@ -545,7 +545,7 @@ func (c *Core) ensureDesktopEntry() (bool, error) {
 			}
 		}
 	}
-	want := "[Desktop Entry]\nType=Application\nName=Vox\nComment=Vox 语音输入\nExec=" + execLine(c.opts.Exec) +
+	want := "[Desktop Entry]\nType=Application\nName=Vox\nComment=Vox 插件的全局热键\nExec=" + execLine(c.opts.Exec) +
 		"\nTerminal=false\nCategories=Utility;\n" + generatedMark + "\n"
 	if old, err := os.ReadFile(own); err == nil {
 		if !strings.Contains(string(old), generatedMark) || string(old) == want {

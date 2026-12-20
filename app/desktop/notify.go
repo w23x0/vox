@@ -8,7 +8,7 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// 桌面通知（org.freedesktop.Notifications）：窗口关着时语音输入失败，用它告诉用户。
+// 桌面通知（org.freedesktop.Notifications）：窗口关着时，插件用它告诉用户结果。
 // 尽力而为：没有会话总线或通知服务时什么也不做。同一时刻只留一条（新的替换旧的）。
 type notifier struct {
 	mu   sync.Mutex

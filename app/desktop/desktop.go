@@ -77,7 +77,7 @@ type Core struct {
 }
 
 // New 建一个 Core。只读不写：普通运行不改用户的任何配置；显式修改设置或切换自启时才写。
-// 建好后调用 Start 开始语音输入和全局热键，退出前调用 Close。
+// 建好后调用 Start 启动全局热键和已启用的插件，退出前调用 Close。
 func New(o Options) (*Core, error) {
 	o.Processors = maps.Clone(o.Processors)
 	for id, p := range o.Processors {
@@ -147,9 +147,7 @@ func New(o Options) (*Core, error) {
 
 // OnEvent 设置推送给宿主的事件（在核心的协程里调用，要立即返回）：
 //
-//	"dictation"  DictationStatus  语音输入状态变了（录音电平约每 100 ms 一次）
 //	"changed"    nil              配置、热键等变了，宿主重新取 state
-//	"history"    nil              历史多了一条，宿主重新取历史
 //	"workspace"  Workspace        插件状态、来源或授权发生变化
 //	"listening"  Listening        本机实时翻译开始或停止
 func (c *Core) OnEvent(fn func(name string, data any)) {
@@ -208,7 +206,7 @@ type State struct {
 	Autostart    AutostartState     `json:"autostart"`
 	Channels     ChannelsState      `json:"channels"`
 	Protocols    []channel.Protocol `json:"protocols"`
-	Models       []TranscribeModel  `json:"models"`       // 能做语音输入的模型
+	Models       []TranscribeModel  `json:"models"`       // 能做整段识别的模型
 	Translations []TranslationModel `json:"translations"` // 能做实时翻译的模型
 	Output       OutputTools        `json:"output"`
 }

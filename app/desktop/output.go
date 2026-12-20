@@ -17,7 +17,7 @@ const (
 	OutputHistory   = "history"   // 只记历史
 )
 
-// Output 把文字送进剪贴板、模拟粘贴到当前拿焦点的窗口。和 dictate 一样借系统里已有的命令行工具：
+// Output 把文字送进剪贴板、模拟粘贴到当前拿焦点的窗口。借系统里已有的命令行工具：
 //
 //	剪贴板  Wayland：wl-copy；X11：xclip → xsel
 //	粘贴    Wayland：ydotool（走 /dev/uinput，要 ydotoold 在跑）→ wtype（要合成器支持虚拟键盘协议，GNOME 不支持）
