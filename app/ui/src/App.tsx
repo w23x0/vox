@@ -1,17 +1,12 @@
 import { AppStateProvider } from "@/framework/app-state";
-import { NavigationProvider } from "@/framework/navigation";
 import { ThemeProvider } from "@/framework/theme";
-import { AppShell } from "@/components/AppShell";
-import { CommandPalette } from "@/components/CommandPalette";
 
+// 界面从头做，见 issue #11。这里只留和后台、主题的连接，还没有任何页面。
 export function App() {
   return (
     <ThemeProvider>
       <AppStateProvider>
-        <NavigationProvider>
-          <AppShell />
-          <CommandPalette />
-        </NavigationProvider>
+        <div className="vox-drag h-full" />
       </AppStateProvider>
     </ThemeProvider>
   );

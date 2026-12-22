@@ -4,6 +4,8 @@
 
 Electron + React + TypeScript，按需打开、关掉即退出，只通过本机 Unix 套接字向 `voxd` 要数据和事件。外观用 [coss ui](https://coss.com/ui) 的默认组件（`src/components/ui/`）和变量（`src/index.css`）。界面文案不出现 `voxd` 等内部程序名。
 
+界面正在从头做，见 [#11](https://github.com/w23x0/vox/issues/11)。现在只有外壳和下面这些接口，打开是空白窗口，配置先用 `voxd` 命令。
+
 ## 运行
 
 ```sh
@@ -23,6 +25,7 @@ npm start
 ## 和其他部分的接口
 
 - `electron/` 负责窗口生命周期，并通过 `window.voxHost` 把 `voxd` 的请求和事件交给页面。可调用的方法见[本机插件接口](../../docs/dev/plugins.md#从-go-宿主调用)。
-- `src/framework/plugin-bridge.ts` 把插件页面装进沙盒，提供 `window.vox`。插件作者看到的接口见[自带页面](../../docs/dev/plugins.md#自带页面)。
+- `src/framework/app-state.tsx` 保存后台的最新状态，并提供各种调用。
+- `src/framework/SandboxFrame.tsx` 和 `plugin-bridge.ts` 把插件页面装进沙盒，提供 `window.vox`。插件作者看到的接口见[自带页面](../../docs/dev/plugins.md#自带页面)。
 
 只在 Linux 隔离环境（Xvfb）里跑过。真实桌面、麦克风、真实模型、macOS 和 Windows 都没测过。

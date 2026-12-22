@@ -229,8 +229,8 @@
 }
 
 /*
- * 窗口自己只增加骨架布局需要的尺寸规则，颜色、圆角、字体、组件外观全部沿用
- * coss ui 默认变量和默认组件。插件页面用下面这组 --vox-* 变量与宿主同步。
+ * 颜色、圆角、字体、组件外观全部沿用 coss ui 默认变量和默认组件。
+ * 插件页面用下面这组 --vox-* 变量与宿主同步。
  */
 :root {
   --vox-live: var(--color-emerald-500);
@@ -289,17 +289,8 @@
 .vox-no-drag * {
   -webkit-app-region: no-drag;
   }
-/* 内容区顶边贴住窗口顶边，让顶栏和系统窗口控件对齐。 */
-.vox-shell-inset {
-  margin-top: 0 !important;
-  border-top-left-radius: 0 !important;
-  border-top-right-radius: 0 !important;
-  }
 /* 原生窗口控件叠在右侧，给顶栏留出同样的宽度。 */
 html[data-platform="linux"] .vox-titlebar,
 html[data-platform="win32"] .vox-titlebar {
   padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
-  }
-html[data-platform="darwin"] .vox-sidebar-top {
-  padding-left: 72px;
   }

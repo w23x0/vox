@@ -123,17 +123,17 @@
 
 `viewData` 返回 `{revision, value, settings, streams}`。`value` 为进程最近一次通过 `view` 提交的 JSON，初始为 null。`streams` 按来源提供流编号、类型、说话人、语种等信息和 `samples`。样本带跨来源排序的 `order` 和下表所列的 `value`。字幕缓存本次流最近六条，修订沿用原顺序。其他类型只保留获准后最新一帧。要逐帧处理或接收完整事件序列，请使用进程端口。
 
-没有 `html` 的视图由 Vox 窗口画出：在那一页可以逐路接入或移除来源，授权后看到插件提交的 `value` 和各路快照。接入前用户能看到会收到哪类内容。
+没有 `html` 的视图由 Vox 窗口画出插件提交的 `value` 和各路快照，来源由用户逐路接入或移除。
 
 ## 自带页面
 
-给视图加上 `html`，它就成为 Vox 窗口里的一页，布局和交互由插件决定。有多页时在页头下面用页签切换。页面占满窗口主体（最窄 400 像素左右），请让布局适应。`css` 和 `script` 可省略。
+给视图加上 `html`，它就成为 Vox 窗口里的一页，布局和交互由插件决定。页面大小随窗口变化，请让布局适应。`css` 和 `script` 可省略。
 
 ```json
 {"id":"board","name":"看板","html":"board.html","css":"board.css","script":"board.js","accepts":["text","image"]}
 ```
 
-`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)、[协作连接](../../app/plugins/link)和 [dictate 页面](../../app/plugins/dictate/dictate.html)。视图声明了 `accepts` 时，页头的「页面来源」按钮让用户逐路接入或移除获准的来源；插件自己不能替用户确认。
+`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)、[协作连接](../../app/plugins/link)和 [dictate 页面](../../app/plugins/dictate/dictate.html)。视图声明了 `accepts` 时，由用户在 Vox 窗口里逐路接入或移除来源，插件不能替用户确认。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -145,7 +145,6 @@
 - 页面装在沙盒里，和 Vox 窗口、其他插件页面都不同源，不在同一个进程。没有网络、本机文件、浏览器存储、剪贴板和麦克风，要这些请交给自己的进程。表单的默认提交会被拦下，请自己处理回车，并留意输入法的 `isComposing`。
 - 页面关掉或切走就卸载，状态要留在进程里。窗口关掉后进程继续运行，再打开时从 `onUpdate` 拿到最新状态。
 - 页面里没有处理的错误会显示在页面上方。
-- 焦点在页面里时，`Ctrl K`、`Ctrl ,` 会转给 Vox 窗口。页面自己要用就调用 `preventDefault`。
 
 ### 外观变量
 
@@ -181,7 +180,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
 - 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
-- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码，有对外去向时还会直接显示在总览里。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
+- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
 
 ## 消息
 

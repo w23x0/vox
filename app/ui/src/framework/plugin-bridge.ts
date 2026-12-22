@@ -8,8 +8,7 @@ export const HOST_MESSAGE_SOURCE = "vox-host";
 export type ViewToHostMessage =
   | { source: typeof VIEW_MESSAGE_SOURCE; token: string; type: "ready" }
   | { source: typeof VIEW_MESSAGE_SOURCE; token: string; type: "send"; value: unknown }
-  | { source: typeof VIEW_MESSAGE_SOURCE; token: string; type: "error"; message: string }
-  | { source: typeof VIEW_MESSAGE_SOURCE; token: string; type: "shortcut"; key: string };
+  | { source: typeof VIEW_MESSAGE_SOURCE; token: string; type: "error"; message: string };
 
 export type HostToViewMessage =
   | { source: typeof HOST_MESSAGE_SOURCE; token: string; type: "data"; value: unknown }
@@ -104,16 +103,6 @@ function bridgeScript(token: string, interactive: boolean): string {
   });
   window.addEventListener("unhandledrejection", function (event) {
     report(event.reason || "页面脚本出错");
-  });
-  // 焦点在页面里时把 Ctrl/Cmd K、Ctrl/Cmd , 转给 Vox 窗口。
-  window.addEventListener("keydown", function (event) {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    var key = event.key.toLowerCase();
-    if (key !== "k" && key !== ",") return;
-    setTimeout(function () {
-      if (event.defaultPrevented) return;
-      try { parent.postMessage({ source: "vox-view", token: TOKEN, type: "shortcut", key: key }, "*"); } catch (_) {}
-    }, 0);
   });
   parent.postMessage({ source: "vox-view", token: TOKEN, type: "ready" }, "*");
 })();`;
