@@ -36,12 +36,13 @@ func (t *Translator) Serve(ctx context.Context, sc *node.ServerConn) error {
 		sc.Reject(err)
 		return err
 	}
-	defer t.release(b)
 	dst, err := t.server.join(ctx, sc, tr.Route, true)
 	if err != nil {
+		t.release(b) // 先还名额再回复，对方立刻重试不会误报额度已满
 		sc.Reject(err)
 		return err
 	}
+	defer t.release(b)
 	defer sc.Close()
 	defer dst.stop(node.ErrOffline)
 	ctx, timeout := context.WithTimeoutCause(ctx, time.Duration(t.policy.MaxSessionSeconds)*time.Second, node.ErrLimit)
