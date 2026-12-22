@@ -1,6 +1,4 @@
 @import "tailwindcss";
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -11,9 +9,9 @@
     --animate-toast-success-even: toast-success-even 0.32s cubic-bezier(0.5, 1, 0.89, 1);
     --animate-toast-error-odd: toast-error-odd 0.28s cubic-bezier(0.5, 1, 0.89, 1);
     --animate-toast-error-even: toast-error-even 0.28s cubic-bezier(0.5, 1, 0.89, 1);
-    --font-heading: 'Inter Variable', sans-serif;
-    --font-mono: 'Geist Mono Variable', monospace;
-    --font-sans: 'Inter Variable', sans-serif;
+    --font-heading: var(--font-sans);
+    --font-mono: ui-monospace, monospace;
+    --font-sans: system-ui, sans-serif;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
     --color-sidebar-primary: var(--sidebar-primary);
@@ -229,7 +227,8 @@
 }
 
 /*
- * 颜色、圆角、字体、组件外观全部沿用 coss ui 默认变量和默认组件。
+ * 颜色、圆角、组件外观沿用 coss ui 默认变量和默认组件。字体跟随用户的系统，不自带：
+ * 自带的西文字体没有中文，中文会落到系统字体上，两种混在一起。
  * 插件页面用下面这组 --vox-* 变量与宿主同步。
  */
 :root {

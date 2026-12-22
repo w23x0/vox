@@ -87,9 +87,12 @@ function createWindow(): void {
   mainWindow = win;
   win.setMenuBarVisibility(false);
 
-  win.once("ready-to-show", () => {
-    win.show();
-  });
+  // 等第一帧画好再显示，免得闪白。Wayland 上藏着的窗口有时等不到 ready-to-show，页面加载完也显示。
+  const reveal = () => {
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
+  };
+  win.once("ready-to-show", reveal);
+  win.webContents.once("did-finish-load", reveal);
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
