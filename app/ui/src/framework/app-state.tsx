@@ -4,17 +4,18 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type {
   ConnectionState,
-  PluginRelease,
   ProgramInfo,
   State,
   ViewBundle,
   ViewData,
   ViewRef,
+  ViewStream,
   Workspace,
 } from "@/types";
 
@@ -26,8 +27,10 @@ type AppStateValue = {
   programs: ProgramInfo[];
   programsError: string;
   loadPrograms: () => Promise<void>;
-  workspaceError: string;
-  clearWorkspaceError: () => void;
+  /** 等后台走到某一步。读到的总是最新状态，过了时限给 null。 */
+  until<T>(pick: (workspace: Workspace) => T | null, ms: number): Promise<T | null>;
+  /** 此刻最新的状态，给跨越多次调用的流程用，不受这次渲染的旧值影响。 */
+  current: () => { workspace: Workspace | null; state: State | null };
   call<T = unknown>(method: string, params?: unknown): Promise<T>;
   callWorkspace(method: string, params?: unknown): Promise<Workspace | null>;
   refreshWorkspace: () => Promise<Workspace | null>;
@@ -36,7 +39,7 @@ type AppStateValue = {
   viewData: (ref: ViewRef) => Promise<ViewData>;
   viewEvent: (ref: ViewRef, value: unknown) => Promise<void>;
   viewSource: (ref: ViewRef, stream: number, enabled: boolean) => Promise<void>;
-  pluginReleases: (repo: string) => Promise<PluginRelease[]>;
+  routeData: (id: string, port: string) => Promise<ViewStream | null>;
 };
 
 const AppStateContext = createContext<AppStateValue | null>(null);
@@ -63,7 +66,36 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null);
   const [programs, setPrograms] = useState<ProgramInfo[]>([]);
   const [programsError, setProgramsError] = useState("");
-  const [workspaceError, setWorkspaceError] = useState("");
+  const latest = useRef<{ workspace: Workspace | null; state: State | null }>({ workspace: null, state: null });
+  const watchers = useRef(new Set<() => void>());
+
+  // 调用的回复和事件走不同的连接，旧的可能后到，不能盖掉新的。
+  const accept = useCallback((next: Workspace) => {
+    const old = latest.current.workspace;
+    if (old && next.revision < old.revision) return;
+    latest.current.workspace = next;
+    setWorkspace(next);
+    for (const check of [...watchers.current]) check();
+  }, []);
+
+  const current = useCallback(() => latest.current, []);
+
+  const until = useCallback(<T,>(pick: (workspace: Workspace) => T | null, ms: number): Promise<T | null> => {
+    return new Promise((resolve) => {
+      const finish = (value: T | null) => {
+        clearTimeout(timer);
+        watchers.current.delete(check);
+        resolve(value);
+      };
+      const check = () => {
+        const found = latest.current.workspace && pick(latest.current.workspace);
+        if (found) finish(found);
+      };
+      const timer = setTimeout(() => finish(null), ms);
+      watchers.current.add(check);
+      check();
+    });
+  }, []);
 
   const call = useCallback(async <T,>(method: string, params?: unknown): Promise<T> => {
     return (await window.voxHost.call(method, params)) as T;
@@ -71,30 +103,23 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   const callWorkspace = useCallback(
     async (method: string, params?: unknown): Promise<Workspace | null> => {
-      try {
-        const result = await call(method, params);
-        if (isWorkspace(result)) {
-          setWorkspace(result);
-          setWorkspaceError("");
-          return result;
-        }
-        return null;
-      } catch (err) {
-        setWorkspaceError(messageOf(err));
-        throw err;
-      }
+      const result = await call(method, params);
+      if (!isWorkspace(result)) return null;
+      accept(result);
+      return result;
     },
-    [call],
+    [call, accept],
   );
 
   const refreshWorkspace = useCallback(async (): Promise<Workspace | null> => {
     const result = await call<Workspace>("workspace", {});
-    setWorkspace(result);
+    accept(result);
     return result;
-  }, [call]);
+  }, [call, accept]);
 
   const refreshState = useCallback(async (): Promise<State | null> => {
     const result = await call<State>("state", {});
+    latest.current.state = result;
     setState(result);
     return result;
   }, [call]);
@@ -118,7 +143,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const viewSource = useCallback(async (ref: ViewRef, stream: number, enabled: boolean) => {
     await callWorkspace("viewSource", { ...ref, stream, enabled });
   }, [callWorkspace]);
-  const pluginReleases = useCallback(async (repo: string) => call<PluginRelease[]>("pluginReleases", { repo }), [call]);
+  const routeData = useCallback(async (id: string, port: string) => call<ViewStream | null>("routeData", { id, port }), [call]);
 
   useEffect(() => {
     let active = true;
@@ -127,13 +152,15 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         await Promise.all([refreshWorkspace(), refreshState()]);
         if (active) setConnectionMessage("");
       } catch (err) {
-        if (active) setWorkspaceError(messageOf(err));
+        if (active) setConnectionMessage(messageOf(err));
       }
     };
     const off = window.voxHost.onEvent((payload) => {
       if (!active) return;
       switch (payload.event) {
         case "ready":
+          // 后台可能是重新启动的，编号从头算。
+          latest.current.workspace = null;
           setConnection("connected");
           setConnectionMessage("");
           void refreshAll();
@@ -146,7 +173,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         }
         case "workspace":
           if (isWorkspace(payload.data)) {
-            setWorkspace(payload.data);
+            accept(payload.data);
             setConnection("connected");
           } else {
             void refreshWorkspace().catch(() => undefined);
@@ -166,7 +193,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       active = false;
       off();
     };
-  }, [refreshState, refreshWorkspace]);
+  }, [accept, refreshState, refreshWorkspace]);
 
   const value = useMemo<AppStateValue>(
     () => ({
@@ -177,8 +204,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       programs,
       programsError,
       loadPrograms,
-      workspaceError,
-      clearWorkspaceError: () => setWorkspaceError(""),
+      until,
+      current,
       call,
       callWorkspace,
       refreshWorkspace,
@@ -187,7 +214,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       viewData,
       viewEvent,
       viewSource,
-      pluginReleases,
+      routeData,
     }),
     [
       connection,
@@ -197,7 +224,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       programs,
       programsError,
       loadPrograms,
-      workspaceError,
+      until,
+      current,
       call,
       callWorkspace,
       refreshWorkspace,
@@ -206,7 +234,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       viewData,
       viewEvent,
       viewSource,
-      pluginReleases,
+      routeData,
     ],
   );
 

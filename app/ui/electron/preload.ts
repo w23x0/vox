@@ -9,6 +9,9 @@ const voxHost = {
     if (!reply.ok) throw new Error(reply.error);
     return reply.value;
   },
+  startBackend: async (): Promise<void> => {
+    await ipcRenderer.invoke("vox:start-backend");
+  },
   startEvents: (): void => {
     ipcRenderer.send("vox:events-start");
   },

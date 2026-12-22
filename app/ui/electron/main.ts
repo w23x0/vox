@@ -149,6 +149,9 @@ if (!gotLock) {
       }
     });
 
+    // 后台断开后由用户点了才再启动，连接会自己接上。
+    ipcMain.handle("vox:start-backend", () => ensureVoxd());
+
     ipcMain.on("vox:events-start", (event) => {
       if (events) {
         // 渲染层热重载后重新订阅：连接还在就把 ready 补发给新的订阅者。
@@ -191,7 +194,7 @@ if (!gotLock) {
     ipcMain.handle("vox:pick-directory", async () => {
       const win = mainWindow;
       const options: Electron.OpenDialogOptions = {
-        title: "选择本机插件目录（开发用）",
+        title: "选择插件目录",
         properties: ["openDirectory"],
       };
       const result = win

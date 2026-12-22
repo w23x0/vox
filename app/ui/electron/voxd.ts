@@ -48,7 +48,7 @@ function voxdProgram(): string {
 }
 
 // 打开窗口时后台没在运行就启动它。它独立于窗口，关窗后继续运行。
-// 只在打开时试一次：之后断开可能是用户自己停的，不替用户再开。
+// 只在打开时和用户要求时启动：断开可能是用户自己停的，不替用户再开。
 export function ensureVoxd(): Promise<void> {
   return new Promise((resolve) => {
     if (process.platform === "win32") {

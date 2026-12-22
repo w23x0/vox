@@ -17,6 +17,7 @@ export type Setting = {
   hint?: string;
   default?: string;
   models?: string[];
+  required?: boolean;
 };
 
 export type ViewSpec = {
@@ -88,6 +89,7 @@ export type RequestInfo = {
   pending?: boolean;
   source?: string;
   model?: string;
+  translate?: string;
   problem?: string;
 };
 
@@ -222,6 +224,7 @@ export type ConnectionState = "connecting" | "connected" | "disconnected";
 export type VoxHost = {
   platform: string;
   call(method: string, params?: unknown): Promise<unknown>;
+  startBackend(): Promise<void>;
   startEvents(): void;
   onEvent(listener: (event: VoxdEvent) => void): () => void;
   pickDirectory(): Promise<string | null>;
