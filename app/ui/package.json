@@ -2,7 +2,7 @@
   "name": "vox-ui",
   "private": true,
   "version": "0.1.0",
-  "description": "Vox 窗口前端：Electron + React + TypeScript",
+  "description": "Vox 前端：Electron + React + TypeScript",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite --port 5173 --strictPort\" \"wait-on http://127.0.0.1:5173 && npm run build:electron && cross-env VOX_UI_DEV_URL=http://127.0.0.1:5173 electron .\"",
