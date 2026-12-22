@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -15,9 +17,16 @@ function socketPath(): string {
   return path.join(runtimeDir(), "desktop.sock");
 }
 
+function notRunning(err: NodeJS.ErrnoException): boolean {
+  return err.code === "ENOENT" || err.code === "ECONNREFUSED";
+}
+
+// 起不来的原因。为空表示没试过，或者已经启动。
+let startProblem = "";
+
 function friendlyConnectionError(err: NodeJS.ErrnoException): Error {
-  if (err.code === "ENOENT" || err.code === "ECONNREFUSED" || err.code === "ENOTSOCK") {
-    return new Error("Vox 后台服务没有在运行，请先启动后台服务");
+  if (notRunning(err)) {
+    return new Error(startProblem || "Vox 后台没有在运行");
   }
   return new Error(err.message || String(err));
 }
@@ -30,6 +39,46 @@ function parseLine(raw: string): unknown | undefined {
   } catch {
     return undefined;
   }
+}
+
+// 打包后和窗口放在一起；开发时用 app/build.sh 编出来的；都没有就找系统里装的。
+function voxdProgram(): string {
+  const bundled = [path.join(process.resourcesPath ?? "", "voxd"), path.join(__dirname, "..", "..", "bin", "voxd")];
+  return bundled.find((file) => existsSync(file)) ?? "voxd";
+}
+
+// 打开窗口时后台没在运行就启动它。它独立于窗口，关窗后继续运行。
+// 只在打开时试一次：之后断开可能是用户自己停的，不替用户再开。
+export function ensureVoxd(): Promise<void> {
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      resolve();
+      return;
+    }
+    const probe = net.createConnection({ path: socketPath() });
+    probe.on("connect", () => {
+      probe.destroy();
+      resolve();
+    });
+    probe.on("error", (err: NodeJS.ErrnoException) => {
+      if (!notRunning(err)) {
+        resolve();
+        return;
+      }
+      const child = spawn(voxdProgram(), ["--background"], { cwd: os.homedir(), detached: true, stdio: "ignore" });
+      child.on("spawn", () => {
+        child.unref();
+        resolve();
+      });
+      child.on("error", (reason: NodeJS.ErrnoException) => {
+        startProblem = reason.code === "ENOENT" ? "找不到 Vox 后台程序，请重新安装" : `Vox 后台启动失败：${reason.message}`;
+        resolve();
+      });
+      child.on("exit", (code) => {
+        if (code) startProblem = "Vox 后台启动后就退出了，请在终端运行 voxd 查看原因";
+      });
+    });
+  });
 }
 
 // 一次请求一个连接，一行请求、一行回复；与 desktop.Request 一致。

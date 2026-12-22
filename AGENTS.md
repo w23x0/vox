@@ -71,5 +71,5 @@ cd app && go vet ./... && go test ./...
 
 # 窗口
 cd app/ui && npm install && npm run typecheck && npm run build
-npm start                                # 先启动 voxd
+npm start                                # 会启动 app/bin/voxd，已经在运行就直接连
 ```

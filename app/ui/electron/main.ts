@@ -1,6 +1,6 @@
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from "electron";
-import { callVoxd, VoxdEvents } from "./voxd";
+import { callVoxd, ensureVoxd, VoxdEvents } from "./voxd";
 
 // 窗口只是 Vox 后台的界面：按需打开，关掉即退出；不驻留托盘。
 app.setName("Vox");
@@ -199,6 +199,7 @@ if (!gotLock) {
       };
     });
 
+    void ensureVoxd();
     createWindow();
   });
 

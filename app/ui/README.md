@@ -9,8 +9,9 @@ Electron + React + TypeScript，按需打开、关掉即退出，只通过本机
 ## 运行
 
 ```sh
-# 先在另一个终端编译并运行 voxd；插件编到 app/bin/plugins/，改过插件要重编、重装
-cd app && ./build.sh && ./bin/voxd
+# 编译 voxd 和插件到 app/bin/，打开窗口时会自动启动它。
+# 改过 Go 代码要先 ./bin/voxd quit 再重编，改过插件还要重装
+cd app && ./build.sh
 
 cd app/ui
 npm install
@@ -24,7 +25,7 @@ npm start
 
 ## 和其他部分的接口
 
-- `electron/` 负责窗口生命周期，并通过 `window.voxHost` 把 `voxd` 的请求和事件交给页面。可调用的方法见[本机插件接口](../../docs/dev/plugins.md#从-go-宿主调用)。
+- `electron/` 负责窗口生命周期，打开时后台没在运行就启动它（关窗后后台继续运行，用 `voxd quit` 停止），并通过 `window.voxHost` 把 `voxd` 的请求和事件交给页面。可调用的方法见[本机插件接口](../../docs/dev/plugins.md#从-go-宿主调用)。
 - `src/framework/app-state.tsx` 保存后台的最新状态，并提供各种调用。
 - `src/framework/SandboxFrame.tsx` 和 `plugin-bridge.ts` 把插件页面装进沙盒，提供 `window.vox`。插件作者看到的接口见[自带页面](../../docs/dev/plugins.md#自带页面)。
 
