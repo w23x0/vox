@@ -31,7 +31,7 @@ for raw in sys.stdin:
         settings = msg.get("settings", {})
         send("ready")
         open_stream()
-        send("subscribe", id="read")
+        send("subscribe", id="read", model=settings["model"])
     elif isinstance(event.get("write"), str):
         text = event["write"].strip()[:2000]
         if text:

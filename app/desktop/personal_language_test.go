@@ -21,9 +21,6 @@ func TestPersonalLanguageSettings(t *testing.T) {
 			t.Fatalf("accepted %s", bad)
 		}
 	}
-	if _, err = c.requestListening(ListenOptions{Program: "game", UsePersonalLanguage: true, Language: "en"}); err == nil {
-		t.Fatal("同时指定了两种语言")
-	}
 	h := newPluginHost(t.Context(), dir, nil)
 	defer h.close()
 	if w := h.snapshot(); w.PersonalLanguage != "zh-hant" || w.Problem != "" {

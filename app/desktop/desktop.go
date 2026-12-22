@@ -10,14 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/engine"
 )
@@ -34,9 +32,6 @@ type Options struct {
 	GitHubAPI string
 	// HTTPClient 用于下载插件发布包；nil 用默认客户端（两分钟超时）。
 	HTTPClient *http.Client
-
-	// Processors 按宿主指定的本地标识注册，只有 bindOutput 明确列出才能参与选路。
-	Processors map[string]Processor
 
 	// 下面这些换成假的就能在测试里不碰真实的麦克风、剪贴板、按键和通知。
 	Recorder Recorder                   // 缺省录系统默认输入设备
@@ -61,8 +56,6 @@ type Core struct {
 	chMu   sync.Mutex // 串行化渠道的读-改-写和重建
 	built  atomic.Pointer[built]
 
-	sources    audioSources
-	listen     listener
 	plugins    *pluginHost
 	routes     routes
 	hk         hotkeys
@@ -79,12 +72,6 @@ type Core struct {
 // New 建一个 Core。只读不写：普通运行不改用户的任何配置；显式修改设置或切换自启时才写。
 // 建好后调用 Start 启动全局热键和已启用的插件，退出前调用 Close。
 func New(o Options) (*Core, error) {
-	o.Processors = maps.Clone(o.Processors)
-	for id, p := range o.Processors {
-		if !plugin.ID(id) || !p.valid() {
-			return nil, errors.New("本机处理器的标识或能力声明无效")
-		}
-	}
 	if o.ConfigDir == "" {
 		dir, err := channel.DefaultDir()
 		if err != nil {
@@ -131,12 +118,6 @@ func New(o Options) (*Core, error) {
 	c.plugins.core = c
 	c.plugins.githubAPI = o.GitHubAPI
 	c.plugins.httpClient = o.HTTPClient
-	for _, id := range sortedKeys(o.Processors) {
-		p := o.Processors[id]
-		c.plugins.processors = append(c.plugins.processors, ProcessorInfo{
-			ID: id, Input: formatInfo(p.Input, p.InputRate), Output: formatInfo(p.Output, p.OutputRate),
-		})
-	}
 	c.hk.core = c
 	c.routes.wake = make(chan struct{}, 1)
 	c.chMu.Lock()
@@ -149,7 +130,6 @@ func New(o Options) (*Core, error) {
 //
 //	"changed"    nil              配置、热键等变了，宿主重新取 state
 //	"workspace"  Workspace        插件状态、来源或授权发生变化
-//	"listening"  Listening        本机实时翻译开始或停止
 func (c *Core) OnEvent(fn func(name string, data any)) {
 	c.evMu.Lock()
 	c.onEvent = fn
@@ -181,8 +161,7 @@ func (c *Core) Close() {
 	if c.closing.Swap(true) {
 		return
 	}
-	c.setCollaborationMic(false)
-	c.stopListening()
+	c.closeSources()
 	c.plugins.close()
 	c.cancel()
 	if c.started2.Load() {
@@ -200,22 +179,21 @@ func (c *Core) SetWindowOpen(open bool) { c.windowOpen.Store(open) }
 
 // State 是桌面服务的状态，不含密钥。
 type State struct {
-	Shell        string             `json:"shell"`
-	PID          int                `json:"pid"`
-	Started      time.Time          `json:"started"`
-	Autostart    AutostartState     `json:"autostart"`
-	Channels     ChannelsState      `json:"channels"`
-	Protocols    []channel.Protocol `json:"protocols"`
-	Models       []AvailableModel   `json:"models"`       // 配置过的全部模型
-	Translations []TranslationModel `json:"translations"` // 能做实时翻译的模型
-	Output       OutputTools        `json:"output"`
+	Shell     string             `json:"shell"`
+	PID       int                `json:"pid"`
+	Started   time.Time          `json:"started"`
+	Autostart AutostartState     `json:"autostart"`
+	Channels  ChannelsState      `json:"channels"`
+	Protocols []channel.Protocol `json:"protocols"`
+	Models    []AvailableModel   `json:"models"` // 配置过的全部模型
+	Output    OutputTools        `json:"output"`
 }
 
 // State 读取当前状态。
 func (c *Core) State() State {
 	b := c.current()
 	return State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
-		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models, Translations: append([]TranslationModel{}, b.translations...),
+		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
 		Output: c.output.Tools()}
 }
 
@@ -236,13 +214,16 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.State(), nil
 	}
 	switch method {
-	case "listening", "programs", "listen", "stopListening":
-		return c.listeningCall(method, params)
+	case "programs":
+		if err := decode(params, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return c.Programs()
 	case "viewBundle", "viewData", "viewEvent", "viewSource":
 		return c.plugins.viewCall(method, params)
 	case "setRoute":
 		return c.routeCall(params)
-	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginReleases", "installPluginRelease", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginReleases", "installPluginRelease", "pauseSending", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil

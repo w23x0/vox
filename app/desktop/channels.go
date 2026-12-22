@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -55,13 +54,11 @@ type AvailableModel struct {
 
 // built 是一次重建的结果。
 type built struct {
-	generation   string // 重建后，本机同名模型不能接续旧的协商
-	stamp        string // 重建时两个配置文件的修改时间和大小：变了（别处改过）就重建
-	state        ChannelsState
-	chs          []channel.Channel
-	entries      []channel.Entry
-	models       []AvailableModel // 同名的只列会用到的那个
-	translations []TranslationModel
+	stamp   string // 重建时两个配置文件的修改时间和大小：变了（别处改过）就重建
+	state   ChannelsState
+	chs     []channel.Channel
+	entries []channel.Entry
+	models  []AvailableModel // 同名的只列会用到的那个
 }
 
 func (c *Core) fileStamp() string {
@@ -99,7 +96,7 @@ func newTenant() (*engine.Engine, *engine.Tenant, error) {
 // rebuild 重读渠道和密钥，换掉租户里的模型，列出配置过的模型。调用方持有 c.chMu。
 // notify：推 changed 事件（界面里改的要推；读状态时发现文件变了顺手重建的不推，免得界面刷新又触发刷新）。
 func (c *Core) rebuild(notify bool) {
-	b := &built{generation: rand.Text(), stamp: c.fileStamp(), state: ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}, models: []AvailableModel{}}
+	b := &built{stamp: c.fileStamp(), state: ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}, models: []AvailableModel{}}
 	defer func() {
 		c.built.Store(b)
 		if notify {
@@ -137,9 +134,6 @@ func (c *Core) rebuild(notify bool) {
 			p := channel.ProfileName(ch.ID, m.ID)
 			info.Models = append(info.Models, ModelInfo{ID: m.ID, Title: m.Title, API: m.API, Unavailable: why[p]})
 			spec := c.channelSpec(ch, m, why[p])
-			if model, ok := translationModel(p, ch.Name+" / "+m.Label(), why[p], spec); ok {
-				b.translations = append(b.translations, model)
-			}
 			b.addModel(AvailableModel{Model: m.ID, Title: m.Title, Spec: spec, Unavailable: why[p]})
 		}
 		b.state.List = append(b.state.List, info)

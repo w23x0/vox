@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -13,12 +14,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/contract"
-	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/gateway/nodegw"
@@ -76,11 +77,36 @@ func getPlugin(w Workspace, id string) PluginState {
 	}
 	return PluginState{}
 }
+
+// bindStream 直接把一路现成内容接给插件，stream 为 0 时撤销。
+func bindStream(h *pluginHost, id, port string, revision, stream uint64) error {
+	ref := requestRef{id, port, revision}
+	if stream == 0 {
+		return h.revoke(ref)
+	}
+	h.mu.Lock()
+	s := h.streams[stream]
+	h.mu.Unlock()
+	if s == nil {
+		return errors.New("没有这一路内容")
+	}
+	return h.bind(ref, s, nil, "")
+}
+
+// routePlugin 像窗口那样给插件唯一的一项需求选来源。
+func routePlugin(t *testing.T, c *Core, id, source string) RequestInfo {
+	t.Helper()
+	w := awaitWorkspace(t, c.plugins, func(w Workspace) bool { return len(getPlugin(w, id).Requests) == 1 })
+	r := getPlugin(w, id).Requests[0]
+	mustPlugin(t, c.setRoute(routeChoice{ID: id, Port: r.Port.ID, Revision: r.Revision, Source: source}))
+	return getPlugin(c.plugins.snapshot(), id).Requests[0]
+}
+
 func bindPlugin(t *testing.T, h *pluginHost, id string, stream uint64) RequestInfo {
 	t.Helper()
 	w := awaitWorkspace(t, h, func(w Workspace) bool { return len(getPlugin(w, id).Requests) > 0 })
 	r := getPlugin(w, id).Requests[0]
-	mustPlugin(t, h.bind(id, r.Port.ID, r.Revision, stream))
+	mustPlugin(t, bindStream(h, id, r.Port.ID, r.Revision, stream))
 	return getPlugin(h.snapshot(), id).Requests[0]
 }
 func awaitLinkBinding(t *testing.T, h *pluginHost) RequestInfo {
@@ -170,7 +196,7 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	awaitWorkspace(t, h, func(w Workspace) bool {
 		return len(w.Streams) == 1 && w.Streams[0].ID != s && len(display.lines()) == 0 && getPlugin(w, id).Requests[0].Stream == 0
 	})
-	if h.bind(id, req.Port.ID, req.Revision, s) == nil {
+	if bindStream(h, id, req.Port.ID, req.Revision, s) == nil {
 		t.Fatal("复用了上一场的授权")
 	}
 	mustPlugin(t, h.pause(true))
@@ -233,6 +259,9 @@ func linkPackage(t *testing.T) string {
 	return dir
 }
 
+// pluginModel 是自带插件支持的第一个翻译模型，测试里换成假的。
+const pluginModel = "qwen3.8-livetranslate-flash-realtime"
+
 type linkUser struct {
 	h    *pluginHost
 	id   *stream.Identity
@@ -257,7 +286,7 @@ func (u linkUser) connect(t *testing.T, pkg, url string, server *stream.Identity
 	mustPlugin(t, os.WriteFile(filepath.Join(u.root, "room.flow"), []byte(p.String()), 0600))
 	id := installExample(t, u.h, pkg)
 	on := true
-	settings := map[string]string{"url": url, "identity": filepath.Join(u.root, "identity"), "session": session, "flows": u.root, "rate": "16000"}
+	settings := map[string]string{"url": url, "identity": filepath.Join(u.root, "identity"), "session": session, "flows": u.root, "rate": "16000", "model": pluginModel}
 	mustPlugin(t, u.h.configure(id, &on, settings, false))
 	ref := testView(t, u.h, id)
 	pluginEvent(t, u.h, id, "connect")
@@ -322,7 +351,7 @@ func TestPluginsShareOneResult(t *testing.T) {
 	mustPlugin(t, a.h.pause(true))
 	osc := installExample(t, a.h, "osc")
 	on := true
-	mustPlugin(t, a.h.configure(osc, &on, map[string]string{"language": "", "port": strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)}, false))
+	mustPlugin(t, a.h.configure(osc, &on, map[string]string{"language": "", "model": pluginModel, "port": strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)}, false))
 	bindPlugin(t, a.h, osc, local)
 	write("不发送")
 	mustPlugin(t, a.h.pause(false))
@@ -390,19 +419,22 @@ func TestRevokedPluginDoesNotDrainQueue(t *testing.T) {
 type collaborationRecorder struct {
 	Recorder
 	put func([]byte)
+	on  atomic.Bool
 }
 
 func (r *collaborationRecorder) Record(device string, rate int, put func([]byte)) (func() error, error) {
 	r.put = put
-	return func() error { r.put = nil; return nil }, nil
+	r.on.Store(true)
+	return func() error { r.on.Store(false); return nil }, nil
 }
 func (*collaborationRecorder) Close() {}
 
 func TestDesktopSharedTranslation(t *testing.T) {
+	noPortal(t)
 	pkg := linkPackage(t)
 	service, _ := newCore(t)
 	defer service.Close()
-	mustPlugin(t, service.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+	useModels(t, service, liveModels("live"))
 	translator, err := captiongw.NewTranslator(new(captiongw.Server), service.tenant, captiongw.TranslationPolicy{Service: []string{"live"}, MaxConcurrent: 1, MaxCalls: 1, MaxSessionSeconds: 30, MaxAudioSeconds: 30}, nil)
 	mustPlugin(t, err)
 	sid, err := stream.NewIdentity()
@@ -417,7 +449,7 @@ func TestDesktopSharedTranslation(t *testing.T) {
 	defer client.Close()
 	mic := &collaborationRecorder{}
 	client.recorder = mic
-	client.plugins.start()
+	client.Start()
 	identity, err := stream.LoadOrCreateIdentity(filepath.Join(dir, "identity"))
 	mustPlugin(t, err)
 	a := &linkUser{client.plugins, identity, dir}
@@ -434,9 +466,8 @@ func TestDesktopSharedTranslation(t *testing.T) {
 		rs := getPlugin(w, "vox.link").Requests
 		return len(rs) == 1 && strings.Contains(rs[0].Target, b.id.ID()) && strings.Contains(rs[0].Target, c.id.ID())
 	})
-	mustPlugin(t, client.setCollaborationMic(true))
 	mustPlugin(t, a.h.pause(true))
-	r := bindPlugin(t, a.h, "vox.link", a.h.snapshot().Streams[0].ID)
+	r := routePlugin(t, client, "vox.link", "microphone")
 	if r.Port.Kind != "voice" || !strings.Contains(r.Target, "服务方额度") {
 		t.Fatal("缺少原声或费用提示")
 	}
@@ -478,15 +509,13 @@ func TestDesktopSharedTranslation(t *testing.T) {
 	awaitWorkspace(t, a.h, func(w Workspace) bool {
 		return len(service.tenant.Sessions()) == 0 && len(getPlugin(w, "vox.link").Requests) == 0
 	})
-	if !a.h.snapshot().MicrophoneOn() {
-		t.Fatal("远端退出改变了本机麦克风")
-	}
-	mustPlugin(t, client.setCollaborationMic(false))
+	awaitWorkspace(t, a.h, func(w Workspace) bool { return len(w.Streams) == 0 && !mic.on.Load() })
 }
 
-// 服务只获准中继字幕。宿主为该订阅选中本机原声和模型，另开的本机
-// 需求应共用结果。远端退出只能撤回该出口的使用权。
-func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
+// 服务只中继字幕，译文由发送方用插件写明的模型在本机翻。本机便笺看的是同一份译文，
+// 不重复调用。远端退出只撤回它自己那份。
+func TestLinkTranslatesLocally(t *testing.T) {
+	noPortal(t)
 	pkg := linkPackage(t)
 	sid, err := stream.NewIdentity()
 	mustPlugin(t, err)
@@ -500,11 +529,8 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 	defer c.Close()
 	mic := &collaborationRecorder{}
 	c.recorder = mic
-	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{
-		"live":         {Driver: "desktop-listening-test"},
-		"private-slow": {Driver: "desktop-listening-test"},
-	}))
-	c.plugins.start()
+	useModels(t, c, liveModels(pluginModel))
+	c.Start()
 	id, err := stream.LoadOrCreateIdentity(filepath.Join(dir, "identity"))
 	mustPlugin(t, err)
 	a, b, late := linkUser{c.plugins, id, dir}, newLinkUser(t), newLinkUser(t)
@@ -512,46 +538,43 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 	peers := []string{b.id.ID(), late.id.ID()}
 	a.connect(t, pkg, url, sid, strings.Join(peers, ","), flowgw.Permit{Topic: topic, Channel: "up", Audience: peers})
 	b.connect(t, pkg, url, sid, id.ID(), flowgw.Permit{Topic: topic, Channel: "down"})
-	mustPlugin(t, c.setCollaborationMic(true))
-	w := awaitWorkspace(t, a.h, func(w Workspace) bool { return len(getPlugin(w, "vox.link").Requests) == 1 })
-	r := getPlugin(w, "vox.link").Requests[0]
-	source := w.Streams[0].ID
-	if r.Port.Kind != "captions" || r.Language != "zh" || len(c.tenant.Sessions()) != 0 {
-		t.Fatal(r)
-	}
-	if len(b.h.snapshot().Streams) != 0 {
-		t.Fatal("未选择来源时接收方就已开流")
-	}
-	// 相同输入上两次过往的分段样本。跨节点协商应选择第二项，接收者能
-	// 看到真实的分段和估算，却看不到这两个本机 profile。
-	for name, delay := range map[string]int{"private-slow": 75, "live": 15} {
-		transform, err := c.translation(name, "zh", translateCaptions)
-		mustPlugin(t, err)
-		a.h.mu.Lock()
-		transform.origin = a.h.streams[source]
-		a.h.timings.samples.Record(transform.timingKey(), nil, time.Now(), routing.Timing{First: timingMS(delay), Final: timingMS(delay + 55)})
-		a.h.mu.Unlock()
-	}
+	awaitWorkspace(t, a.h, func(w Workspace) bool { return len(getPlugin(w, "vox.link").Requests) == 1 })
+
+	// 自己先看着译文，留下这一路来源的耗时样本。
 	before := listenTestCalls.Load()
-	grant := outputBinding{ID: "vox.link", Port: r.Port.ID, Revision: r.Revision, Stream: source, Profiles: []string{"private-slow", "live"}}
-	mustPlugin(t, c.bindOutput(grant))
+	mustPlugin(t, a.h.setPersonalLanguage("zh"))
+	book := installExample(t, a.h, "notebook")
+	enabledPlugin(t, a.h, book, true)
+	own := routePlugin(t, c, book, "microphone")
+	a.h.mu.Lock()
+	var source *liveStream
+	for _, s := range a.h.streams {
+		if s.Microphone {
+			source = s
+		}
+	}
+	call := source.translations[0]
+	source.samples.Record(call.output("captions").sampleKey(), nil, time.Now(), routing.Timing{First: timingMS(15), Final: timingMS(70)})
+	a.h.mu.Unlock()
+	if len(b.h.snapshot().Streams) != 0 {
+		t.Fatal("没给协作选来源，接收方就已开流")
+	}
+
+	routePlugin(t, c, "vox.link", "microphone")
 	bound := awaitLinkBinding(t, a.h)
+	if bound.Stream != own.Stream || bound.Model != pluginModel {
+		t.Fatal("没有共用本机正在翻的那一份", bound, own)
+	}
 	bw := awaitWorkspace(t, b.h, func(w Workspace) bool { return len(w.Streams) == 1 })
 	display := selectDisplay(t, b.h, bw.Streams[0].ID)
 	timing := checkLinkTiming(t, b.h)
-	// 接收端将上游的计时交给下一次本机选择。已有字幕再次交付不再加一遍网络。
-	notebook := installExample(t, b.h, "notebook")
-	enabledPlugin(t, b.h, notebook, true)
-	awaitWorkspace(t, b.h, func(w Workspace) bool { return len(getPlugin(w, notebook).Requests) > 0 })
-	reader := bindPlugin(t, b.h, notebook, bw.Streams[0].ID)
-	if reader.Path == nil || len(reader.Path.Steps) != 0 || reader.Path.Timing != timing || bw.Streams[0].Utterance != "sentence-1" {
-		t.Fatal("接收端丢失发言编号、已有耗时或重复计入上游处理", reader, bw.Streams[0])
+	b.h.mu.Lock()
+	remote := b.h.streams[bw.Streams[0].ID].elapsed()
+	b.h.mu.Unlock()
+	if remote != timing || bw.Streams[0].Utterance != "sentence-1" {
+		t.Fatal("接收端丢了发言编号或已有耗时", remote, timing)
 	}
-	// 另一个本机需求恰好在使用落选模型。加入新成员不能让原获选模型
-	// 被关闭，更不能因为只剩另一个可复用，就改用它或导致无法重新授权。
-	_, err = c.requestListening(ListenOptions{Profile: "private-slow", Stream: source, Language: "zh"})
-	mustPlugin(t, err)
-	awaitWorkspace(t, a.h, func(Workspace) bool { return len(c.tenant.Sessions()) == 2 && listenTestCalls.Load() == before+2 })
+
 	late.connect(t, pkg, url, sid, id.ID(), flowgw.Permit{Topic: topic, Channel: "down"})
 	var extra RequestInfo
 	awaitWorkspace(t, a.h, func(w Workspace) bool {
@@ -563,36 +586,29 @@ func TestLinkUsesApprovedLocalProcessing(t *testing.T) {
 		}
 		return false
 	})
-	if len(c.tenant.Sessions()) != 2 || len(late.h.snapshot().Streams) != 0 {
-		t.Fatal("等待新名单授权期间重置了模型或提前开流")
+	if len(late.h.snapshot().Streams) != 0 {
+		t.Fatal("没为新成员重新选来源就提前开流")
 	}
-	grant.Port, grant.Revision = extra.Port.ID, extra.Revision
-	mustPlugin(t, c.bindOutput(grant))
+	mustPlugin(t, c.setRoute(routeChoice{ID: "vox.link", Port: extra.Port.ID, Revision: extra.Revision, Source: "microphone"}))
 	if joined := awaitLinkBinding(t, a.h); joined.Stream != bound.Stream || joined.Port.ID != extra.Port.ID {
 		t.Fatal("新订阅没能接手同一处理", joined)
 	}
 	awaitWorkspace(t, late.h, func(w Workspace) bool { return len(w.Streams) == 1 })
 	enabledPlugin(t, late.h, "vox.link", false)
-	c.stopListening()
-	own, err := c.requestListening(ListenOptions{Profile: "live", Stream: source, Language: "zh"})
-	mustPlugin(t, err)
-	if own.Output != bound.Stream || source == bound.Stream {
-		t.Fatal(own, bound)
-	}
 	mic.put([]byte{1, 2})
 	awaitWorkspace(t, b.h, func(Workspace) bool { return display.has("下一句") })
-	if listenTestCalls.Load() != before+2 || len(c.tenant.Sessions()) != 1 {
+	if listenTestCalls.Load() != before+1 || len(c.tenant.Sessions()) != 1 {
 		t.Fatal("重复调用模型")
 	}
 	enabledPlugin(t, b.h, "vox.link", false)
 	awaitWorkspace(t, a.h, func(w Workspace) bool { return len(getPlugin(w, "vox.link").Requests) == 0 })
-	if len(c.tenant.Sessions()) != 1 {
-		t.Fatal("接收者离开中断本机处理")
+	if len(c.tenant.Sessions()) != 1 || !mic.on.Load() {
+		t.Fatal("接收者离开中断了本机的翻译")
 	}
-	c.stopListening()
-	if len(c.tenant.Sessions()) != 0 || !a.h.snapshot().MicrophoneOn() {
-		t.Fatal("本机请求退出未释放模型或关闭了独立来源")
-	}
+	enabledPlugin(t, a.h, book, false)
+	awaitWorkspace(t, a.h, func(w Workspace) bool {
+		return len(c.tenant.Sessions()) == 0 && len(w.Streams) == 0 && !mic.on.Load()
+	})
 }
 
 // 在真实进程的接收端检查协商结果和各段计时，不能仅凭宿主选到的本机模型断言。
@@ -614,7 +630,7 @@ func checkLinkTiming(t *testing.T, h *pluginHost) routing.Timing {
 		return err == nil && json.Unmarshal(data.Value, &panel) == nil && len(panel.Transfers) == 1 && len(panel.Transfers[0].Routes) == 1
 	})
 	r := panel.Transfers[0].Routes[0]
-	if r.Reason == "" || strings.Contains(r.Reason, "private-slow") || strings.Contains(r.Reason, "live (") ||
+	if r.Reason == "" || strings.Contains(r.Reason, pluginModel) ||
 		len(r.Processing) != 1 || r.Processing[0].First != timingMS(15) || r.Processing[0].Final != timingMS(70) ||
 		r.Input.First != timingMS(0) || len(r.Transport) != 2 || r.Transport[0].Basis != routing.Estimated || r.Transport[1].Basis != routing.Estimated {
 		t.Fatal("协商没有选中预期的匿名本机处理或缺少分段", r)

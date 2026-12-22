@@ -144,15 +144,12 @@ function RequestCard({
             程序声音不可用
           </span>
         ) : null}
-        {request.profile ? (
-          <span className="text-muted-foreground text-xs">模型 {request.profile}</span>
+        {request.model ? (
+          <span className="text-muted-foreground text-xs">用 {request.model} 翻译</span>
         ) : null}
         {busy ? <span className="text-muted-foreground text-xs">切换中…</span> : null}
       </div>
       {request.problem ? <p className="text-destructive-foreground text-xs">{request.problem}</p> : null}
-      {request.reason && !request.problem ? (
-        <p className="text-muted-foreground text-xs">{request.reason}</p>
-      ) : null}
       {localError ? <p className="text-destructive-foreground text-xs">{localError}</p> : null}
     </div>
   );

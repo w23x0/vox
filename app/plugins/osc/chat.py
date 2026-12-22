@@ -23,7 +23,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                 raise ValueError("无效端口")
             send("ready")
             wanted = {"language": msg["settings"]["language"]} if msg["settings"].get("language") else {}
-            send("subscribe", id="chat", target="游戏里附近的所有人", **wanted)
+            send("subscribe", id="chat", target="游戏里附近的所有人", model=msg["settings"]["model"], **wanted)
         elif msg["op"] == "deliver":
             line = msg["value"]
             if line["role"] == "target" and line["final"] and line["text"].strip():

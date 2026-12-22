@@ -55,8 +55,8 @@ func TestLinkRecoveryRequiresNewBinding(t *testing.T) {
 			t.Fatalf("选择来源前已开放接收流 %+v", streams)
 		}
 		// 即使端口换了，也要用新端口单独验证旧版本无效。
-		if old.Revision != 0 && (a.h.bind(link, old.Port.ID, old.Revision, source) == nil ||
-			a.h.bind(link, r.Port.ID, old.Revision, source) == nil) {
+		if old.Revision != 0 && (bindStream(a.h, link, old.Port.ID, old.Revision, source) == nil ||
+			bindStream(a.h, link, r.Port.ID, old.Revision, source) == nil) {
 			t.Fatalf("新请求 %+v 仍能使用旧授权 %+v", r, old)
 		}
 		return r
@@ -68,7 +68,7 @@ func TestLinkRecoveryRequiresNewBinding(t *testing.T) {
 		if len(u.h.snapshot().Streams) != 0 {
 			t.Fatalf("%s重新授权前已开放接收流", step)
 		}
-		mustPlugin(t, a.h.bind(link, r.Port.ID, r.Revision, source))
+		mustPlugin(t, bindStream(a.h, link, r.Port.ID, r.Revision, source))
 		bound := awaitLinkBinding(t, a.h)
 		if bound.Stream != source || bound.Input != source {
 			t.Fatalf("%s未绑定原来的本机输入 %+v", step, bound)
@@ -125,7 +125,7 @@ func TestLinkRecoveryRequiresNewBinding(t *testing.T) {
 	first := resume(pending, "connect", "等待绑定时断开后重连")
 	pluginEvent(t, b.h, link, "disconnect")
 	second := resume(first, "connect", "传输中断开后重连")
-	mustPlugin(t, a.h.bind(link, second.Port.ID, second.Revision, 0))
+	mustPlugin(t, bindStream(a.h, link, second.Port.ID, second.Revision, 0))
 	third := resume(second, "retry", "宿主撤权后重试")
 
 	// 新成员也在凭证受众内，仍需为新的接收名单重新选择同一个输入。
@@ -135,7 +135,7 @@ func TestLinkRecoveryRequiresNewBinding(t *testing.T) {
 	a.h.mu.Lock()
 	other := a.h.openStream(StreamInfo{Kind: "captions"}, routing.Source{})
 	a.h.mu.Unlock()
-	mustPlugin(t, a.h.bind(link, expanded.Port.ID, expanded.Revision, other.ID))
+	mustPlugin(t, bindStream(a.h, link, expanded.Port.ID, expanded.Revision, other.ID))
 	approve(c, expanded, "新成员加入")
 	joined := selectDisplay(t, c.h, received(c))
 	write("共同接收")

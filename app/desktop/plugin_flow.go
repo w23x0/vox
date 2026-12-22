@@ -1,9 +1,11 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,20 +17,22 @@ import (
 
 type liveStream struct {
 	StreamInfo
-	owner      *process
-	input      string
-	serial     uint64
-	source     routing.Source
-	lines      []captionLine
-	finals     map[captionKey]bool
-	recent     []captionKey
-	closed     bool
-	done       chan struct{}
-	cause      error
-	exposures  int // 请求将处理结果提供给本机的使用者数量
-	processing map[processKey]*processOutput
-	prior      *timing.Sample // 只属于这一条 open 的输入，不按来源文字跨实例复用
-	producer   *processOutput // 仅限本机处理派生的流，沿实际处理步骤计算此前耗时
+	owner  *process
+	input  string
+	serial uint64
+	source routing.Source
+	lines  []captionLine
+	finals map[captionKey]bool
+	recent []captionKey
+	closed bool
+	cause  error
+	prior  *timing.Sample // 只属于这一条 open 的输入，不按来源文字跨实例复用
+
+	producer     *translated             // 仅限翻译得到的流
+	translations []*translation          // 正在翻译这一路声音的调用
+	samples      timing.Cache[sampleKey] // 这一路声音以往翻译的耗时
+	hold         bool                    // 程序的声音在开始翻译前先存着，免得丢掉开头
+	held         []contract.Frame
 }
 type captionKey struct{ role, id string }
 type captionLine struct {
@@ -47,7 +51,8 @@ type subscription struct {
 	problem          string
 	negotiation      string
 	pending          *pendingOutput
-	source, profile  string // 用户经 setRoute 选的来源和为此启用的模型
+	model            string // 需要翻译时用的模型，由插件写明
+	source           string // 用户选的来源
 }
 
 // 只有本机宿主能看到来源插件和最后一次准许的去向。
@@ -76,10 +81,8 @@ type RequestInfo struct {
 	Input               uint64      `json:"input,omitempty"`
 	Rate                int         `json:"rate,omitempty"`
 	Pending             bool        `json:"pending,omitempty"`
-	Reason              string      `json:"reason,omitempty"`
-	Path                *OutputPath `json:"path,omitempty"`
-	Source              string      `json:"source,omitempty"`  // 用户经 setRoute 选的来源
-	Profile             string      `json:"profile,omitempty"` // 为这个来源启用的翻译模型，用的是个人额度
+	Source              string      `json:"source,omitempty"` // 用户选的来源
+	Model               string      `json:"model,omitempty"`  // 正在用的翻译模型，空 = 原样交付
 	Problem             string      `json:"problem,omitempty"`
 }
 
@@ -127,6 +130,9 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 	}
 	if m.UsePersonalLanguage && m.Op != "subscribe" {
 		return errors.New("只有订阅能请求个人目标语种")
+	}
+	if m.Model != "" && (m.Op != "subscribe" || !plugin.Label(m.Model, 200)) {
+		return errors.New("只有订阅能写明翻译用的模型")
 	}
 	if m.Op == "ready" && !r.ready {
 		r.ready = true
@@ -198,7 +204,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if m.Negotiation != "" && !plugin.ID(m.Negotiation) {
 				return errors.New("无效的协商标识")
 			}
-			sub := &subscription{port: p, personal: m.UsePersonalLanguage, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation}
+			sub := &subscription{port: p, personal: m.UsePersonalLanguage, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation, model: m.Model}
 			if m.Stream != 0 {
 				for _, src := range r.inputs {
 					if src.serial == m.Stream {
@@ -278,8 +284,7 @@ func (h *pluginHost) newStream(info StreamInfo, source routing.Source) *liveStre
 	if source.Track == "" {
 		source.Track = strconv.FormatUint(info.ID, 10)
 	}
-	return &liveStream{StreamInfo: info, source: source, done: make(chan struct{}),
-		processing: map[processKey]*processOutput{}, finals: map[captionKey]bool{}}
+	return &liveStream{StreamInfo: info, source: source, finals: map[captionKey]bool{}}
 }
 func (h *pluginHost) expose(s *liveStream) {
 	if !s.closed && h.streams[s.ID] == nil {
@@ -297,9 +302,8 @@ func (h *pluginHost) endStream(s *liveStream, cause error) {
 	}
 	s.closed = true
 	s.cause = cause
-	close(s.done)
-	for _, p := range s.processing {
-		h.endProcess(p.localProcess, cause)
+	for len(s.translations) > 0 {
+		h.endTranslation(s.translations[0], cause)
 	}
 	if s.owner != nil {
 		delete(s.owner.inputs, s.input)
@@ -325,11 +329,13 @@ func (h *pluginHost) conceal(s *liveStream) {
 				if sub.required == s {
 					h.unbind(r, sub)
 					delete(r.requests, key)
-				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s || sub.pending != nil && sub.pending.plan.input == s {
-					if s.cause != nil && sub.result != nil && len(sub.result.steps) != 0 {
-						sub.problem = "来源或处理已结束，请重新选择"
-					}
+				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s || sub.pending != nil && sub.pending.input == s {
+					// 翻译自己断掉时告诉用户原因。用户主动停止或只是来源结束不算出错。
+					failed := s.cause != nil && !errors.Is(s.cause, context.Canceled) && sub.result != nil && sub.result.output != nil
 					h.unbind(r, sub)
+					if failed {
+						sub.problem = s.cause.Error() + "，请重新选择来源"
+					}
 				}
 			}
 		}
@@ -375,6 +381,13 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 	if s.closed || h.closed {
 		return
 	}
+	if s.hold {
+		if len(s.held) >= 100 {
+			s.held = s.held[1:]
+		}
+		s.held = append(s.held, f)
+		return
+	}
 	var sample ViewSample
 	if s.Kind == "captions" {
 		var c contract.Caption
@@ -386,17 +399,14 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 			return
 		}
 	}
-	for _, p := range s.processing {
-		if p != p.outputs[0] {
-			continue // 同一次调用只送一次输入
-		}
+	for _, call := range slices.Clone(s.translations) {
 		select {
-		case p.frames <- f:
-			for _, o := range p.outputs {
-				o.timing.begin()
+		case call.frames <- f:
+			for _, o := range call.outputs {
+				o.clock.begin()
 			}
 		default:
-			h.endProcess(p.localProcess, errors.New("本机处理跟不上输入，已停止"))
+			h.endTranslation(call, errors.New("翻译跟不上声音，已停止"))
 		}
 	}
 	if h.streams[s.ID] != s {

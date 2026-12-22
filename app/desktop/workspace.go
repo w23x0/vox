@@ -10,13 +10,12 @@ import (
 )
 
 type Workspace struct {
-	PersonalLanguage string          `json:"personalLanguage,omitempty"`
-	Revision         uint64          `json:"revision"`
-	Paused           bool            `json:"paused"`
-	Problem          string          `json:"problem,omitempty"`
-	Plugins          []PluginState   `json:"plugins"`
-	Streams          []StreamInfo    `json:"streams"`
-	Processors       []ProcessorInfo `json:"processors,omitempty"`
+	PersonalLanguage string        `json:"personalLanguage,omitempty"`
+	Revision         uint64        `json:"revision"`
+	Paused           bool          `json:"paused"`
+	Problem          string        `json:"problem,omitempty"`
+	Plugins          []PluginState `json:"plugins"`
+	Streams          []StreamInfo  `json:"streams"`
 }
 type PluginState struct {
 	Manifest plugin.Manifest   `json:"manifest"`
@@ -49,7 +48,7 @@ func manifestSnapshot(m plugin.Manifest) plugin.Manifest {
 func (h *pluginHost) snapshot() Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	w := Workspace{PersonalLanguage: h.personalLanguage, Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}, Processors: slices.Clone(h.processors)}
+	w := Workspace{PersonalLanguage: h.personalLanguage, Revision: h.revision, Paused: h.paused, Problem: h.problem, Plugins: []PluginState{}, Streams: []StreamInfo{}}
 	for _, id := range sortedKeys(h.plugins) {
 		p := h.plugins[id]
 		var src *pluginSource
@@ -134,14 +133,6 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 		if err = decode(params, &p); err == nil {
 			err = h.configure(p.ID, nil, nil, true)
 		}
-	case "planOutput", "bindOutput":
-		var b outputBinding
-		if err = decode(params, &b); err == nil {
-			if method == "planOutput" {
-				return c.planOutput(b)
-			}
-			err = c.bindOutput(b)
-		}
 	case "setPersonalLanguage":
 		var p struct{ Language *string }
 		if err = decode(params, &p); err == nil {
@@ -157,14 +148,6 @@ func (c *Core) workspaceCall(method string, params json.RawMessage) (any, error)
 				return nil, errors.New("缺少暂停状态")
 			}
 			err = h.pause(*p.Paused)
-		}
-	case "collaborationMic":
-		var p struct{ Enabled *bool }
-		if err = decode(params, &p); err == nil {
-			if p.Enabled == nil {
-				return nil, errors.New("缺少麦克风状态")
-			}
-			err = c.setCollaborationMic(*p.Enabled)
 		}
 	}
 	if err != nil {

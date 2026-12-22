@@ -31,8 +31,6 @@ type pluginHost struct {
 	changed               chan struct{}
 	notify                func(string, any)
 	workers               sync.WaitGroup
-	timings               localTimings
-	processors            []ProcessorInfo
 	core                  *Core
 	hotkeySubs            map[string]hotkeySub // 内部动作 ID -> 订阅它的进程
 	githubAPI             string

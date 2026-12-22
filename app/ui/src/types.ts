@@ -76,21 +76,6 @@ export type StreamInfo = {
   microphone?: boolean;
 };
 
-export type OutputStep = {
-  processor?: string;
-  profile?: string;
-  input: { kind: string; language?: string; rate?: number };
-  output: { kind: string; language?: string; rate?: number };
-  elapsed?: unknown;
-  payment?: unknown;
-};
-
-export type OutputPath = {
-  steps: OutputStep[];
-  timing?: unknown;
-  excluded?: string;
-};
-
 export type RequestInfo = {
   usePersonalLanguage?: boolean;
   port: Port;
@@ -101,10 +86,8 @@ export type RequestInfo = {
   input?: number;
   rate?: number;
   pending?: boolean;
-  reason?: string;
-  path?: OutputPath;
   source?: string;
-  profile?: string;
+  model?: string;
   problem?: string;
 };
 
@@ -121,12 +104,6 @@ export type PluginState = {
   requests: RequestInfo[];
 };
 
-export type ProcessorInfo = {
-  id: string;
-  input: { kind: string; language?: string; rate?: number };
-  output: { kind: string; language?: string; rate?: number };
-};
-
 export type Workspace = {
   personalLanguage?: string;
   revision: number;
@@ -134,7 +111,6 @@ export type Workspace = {
   problem?: string;
   plugins: PluginState[];
   streams: StreamInfo[];
-  processors?: ProcessorInfo[];
 };
 
 export type ViewBundle = {
@@ -198,15 +174,6 @@ export type AvailableModel = {
   unavailable?: string;
 };
 
-export type TranslationModel = {
-  profile: string;
-  label: string;
-  rate: number;
-  playback: boolean;
-  ability?: unknown;
-  unavailable?: string;
-};
-
 export type State = {
   shell: string;
   pid: number;
@@ -220,7 +187,6 @@ export type State = {
   };
   protocols: unknown[];
   models: AvailableModel[];
-  translations: TranslationModel[];
   output: {
     session: string;
     clipboard: string[];

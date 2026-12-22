@@ -157,11 +157,6 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
           void refreshState().catch(() => undefined);
           void refreshWorkspace().catch(() => undefined);
           break;
-        case "listening":
-        case "history":
-        case "dictation":
-          // 第一版基础框架不直接消费这些事件；需要时由页面或后续模块单独订阅。
-          break;
         default:
           break;
       }

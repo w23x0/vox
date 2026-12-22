@@ -49,19 +49,19 @@ for raw in sys.stdin:
         for track, serial in tracks.items():
             timing = {"elapsed":{"First":{"Duration":35000000, "Basis":"estimated"}}} if track == "left" else {}
             send("open", port="audio", id=track, track=track, stream=serial, **timing)
-        send("subscribe", id="read", stream=tracks["left"])
+        send("subscribe", id="read", stream=tracks["left"], model="live")
     elif msg["op"] == "event":
         event = msg["value"]
         if event == "change":
-            send("subscribe", id="read", port="other", language="en")
+            send("subscribe", id="read", port="other", language="en", model="live")
         elif event == "personal":
-            send("subscribe", id="read", port="personal", usePersonalLanguage=True, stream=tracks["left"])
+            send("subscribe", id="read", port="personal", usePersonalLanguage=True, stream=tracks["left"], model="live")
         elif event == "conflict":
             send("subscribe", id="read", usePersonalLanguage=True)
         elif event == "withdraw":
             send("unsubscribe", id="read")
-        elif event == "authorize":
-            send("subscribe", id="read", language="zh", stream=tracks["left"], profiles=["live"])
+        elif event == "model":
+            send("data", id="left", stream=tracks["left"], value="AQI=", model="live")
         elif event == "rate":
             send("open", port="audio", id="bad", stream=903, rate=48000)
         elif event == "timing":
@@ -80,7 +80,7 @@ for raw in sys.stdin:
 
 	c, _ := newCore(t)
 	t.Cleanup(c.Close)
-	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
+	useModels(t, c, liveModels("live"))
 	h := c.plugins
 	changed := make(chan struct{}, 1)
 	c.OnEvent(func(name string, _ any) {
@@ -116,7 +116,7 @@ func (d demandFixture) wait(t *testing.T, check func(PluginState) bool) PluginSt
 }
 
 func TestPluginDemandRejectsInvalidSubscribe(t *testing.T) {
-	for _, event := range []string{"authorize", "unopened", "rate", "timing", "conflict"} {
+	for _, event := range []string{"model", "unopened", "rate", "timing", "conflict"} {
 		t.Run(event, func(t *testing.T) {
 			before := listenTestCalls.Load()
 			d := startDemandPlugin(t)
@@ -169,15 +169,15 @@ func TestPluginDemandIntegration(t *testing.T) {
 		req.Port.Kind != "captions" || req.Language != "zh" {
 		t.Fatalf("原声或初始字幕需求错误 %v %+v", tracks, req)
 	}
-	bind := func(r RequestInfo, input uint64, profiles ...string) (Workspace, error) {
+	bind := func(r RequestInfo, input uint64) (Workspace, error) {
 		t.Helper()
-		args := map[string]any{"id": id, "port": r.Port.ID, "revision": r.Revision, "stream": input}
-		if profiles != nil {
-			args["profiles"] = profiles
+		source := ""
+		if input != 0 {
+			source = "stream:" + jsonNumber(input)
 		}
-		raw, err := json.Marshal(args)
+		raw, err := json.Marshal(map[string]any{"id": id, "port": r.Port.ID, "revision": r.Revision, "source": source})
 		mustPlugin(t, err)
-		result, err := c.Call("bindOutput", raw)
+		result, err := c.Call("setRoute", raw)
 		if err != nil {
 			return Workspace{}, err
 		}
@@ -185,11 +185,11 @@ func TestPluginDemandIntegration(t *testing.T) {
 	}
 	approve := func(r RequestInfo, input uint64) (RequestInfo, *engine.Session) {
 		t.Helper()
-		w, err := bind(r, input, "live")
+		w, err := bind(r, input)
 		mustPlugin(t, err)
 		bound := getPlugin(w, id).Requests[0]
 		sessions := c.tenant.Sessions()
-		if bound.Input != input || bound.Stream == 0 || bound.Stream == input || len(sessions) != 1 || sessions[0].Profile != "live" {
+		if bound.Input != input || bound.Stream == 0 || bound.Stream == input || bound.Model != "live" || len(sessions) != 1 || sessions[0].Profile != "live" {
 			t.Fatalf("原声与处理结果或会话不符 %+v %+v", bound, sessions)
 		}
 		session, ok := c.tenant.Session(sessions[0].ID)
@@ -220,31 +220,13 @@ func TestPluginDemandIntegration(t *testing.T) {
 		}
 	}
 
-	b := outputBinding{ID: id, Port: req.Port.ID, Revision: req.Revision, Stream: left, Profiles: []string{"unconfigured", "live"}}
-	preview := previewBinding(t, c, b)
-	if preview.Index != 0 || len(preview.Unavailable) != 1 || preview.Unavailable[0].Profile != "unconfigured" || preview.Unavailable[0].Problem == "" ||
-		len(preview.Paths) != 1 || len(preview.Paths[0].Steps) != 1 ||
-		preview.Paths[0].Steps[0].Profile != "live" || preview.Paths[0].Steps[0].Payment != "own" || preview.Paths[0].Steps[0].Input.Rate != 16000 ||
-		preview.Elapsed.First.Duration != 35*time.Millisecond || preview.Elapsed.First.Basis != "estimated" || preview.Paths[0].Timing.First.Known() {
-		t.Fatalf("预检丢失了模型、端口格式或前段耗时 %+v", preview)
-	}
-	b.Stream = right
-	if _, err := c.planOutput(b); err == nil {
-		t.Fatal("预检绕过了本次订阅的输入限定")
-	}
-	if _, err := bind(req, left); err == nil {
-		t.Fatal("选择原声就取得了模型权限")
-	}
-	if _, err := bind(req, right, "live"); err == nil {
+	if _, err := bind(req, right); err == nil {
 		t.Fatal("绑定了订阅指定之外的输入")
 	}
 	if listenTestCalls.Load() != before || len(c.tenant.Sessions()) != 0 {
-		t.Fatal("未获准就调用了模型")
+		t.Fatal("没选好来源就调用了模型")
 	}
 	first, session := approve(req, left)
-	if first.Reason != preview.Reason {
-		t.Fatalf("预检与实际处理不符 %s %s", first.Reason, preview.Reason)
-	}
 	// 模拟模型每帧复用字幕 ID。用本机视图确认暂停期间确实产生了定稿，
 	// 再恢复外发并检查进程的收件记录。下一份需求使用新的字幕流。
 	display := selectDisplay(t, h, first.Stream)
@@ -265,15 +247,11 @@ func TestPluginDemandIntegration(t *testing.T) {
 	if next.Stream != 0 || next.Input != 0 || next.Revision == first.Revision {
 		t.Fatalf("更新需求沿用了旧授权 %+v", next)
 	}
-	if _, err := bind(first, left, "live"); err == nil {
+	if _, err := bind(first, left); err == nil {
 		t.Fatal("旧版本仍能授权")
 	}
 
 	// 新订阅省略 stream，由宿主选择另一路原声。恢复后同一绑定应能交付新内容。
-	b.Revision = next.Revision
-	if p := previewBinding(t, c, b); p.Elapsed.First.Known() {
-		t.Fatal("左右两路输入共用了时间", p)
-	}
 	second, session := approve(next, right)
 	pause(true)
 	pause(false)
@@ -299,9 +277,6 @@ func TestPluginDemandIntegration(t *testing.T) {
 	if receive("end").Stream != second.Stream || pending.Stream != 0 || pending.Input != 0 || pending.Revision == second.Revision {
 		t.Fatalf("宿主撤销后仍有旧绑定 %+v", pending)
 	}
-	if _, err := bind(pending, right); err == nil {
-		t.Fatal("重新绑定沿用了已撤销的模型权限")
-	}
 	third, session := approve(pending, right)
 	pluginEvent(t, h, id, "withdraw")
 	d.wait(t, func(p PluginState) bool { return len(p.Requests) == 0 })
@@ -316,7 +291,7 @@ func TestPluginDemandIntegration(t *testing.T) {
 	released(session, nil)
 }
 
-// 用独立插件验证从请求个人语种到宿主预检、授权、复用与释放的全过程。
+// 用独立插件验证从请求个人语种到选来源、翻译与释放的全过程。
 func TestPersonalLanguageSubscription(t *testing.T) {
 	d := startDemandPlugin(t)
 	c, h := d.core, d.core.plugins
@@ -337,44 +312,34 @@ func TestPersonalLanguageSubscription(t *testing.T) {
 	pluginEvent(t, h, d.id, "personal")
 	p = d.wait(t, func(p PluginState) bool { return len(p.Requests) == 1 && p.Requests[0].UsePersonalLanguage })
 	req := p.Requests[0]
-	b := outputBinding{ID: d.id, Port: req.Port.ID, Revision: req.Revision, Stream: req.Input, Profiles: []string{"live"}}
-	if err := c.bindOutput(b); err != errNoPersonalLanguage {
+	choose := func(revision uint64) error {
+		return c.setRoute(routeChoice{ID: d.id, Port: req.Port.ID, Revision: revision, Source: "stream:" + jsonNumber(req.Input)})
+	}
+	if err := choose(req.Revision); err != errNoPersonalLanguage {
 		t.Fatalf("未设置时错误为 %v", err)
 	}
 	en := set(" EN ")
 	if en.Language != "en" || en.Revision == req.Revision || en.Input != req.Input || en.Stream != 0 {
 		t.Fatal(en)
 	}
-	b.Revision = en.Revision
-	if p := previewBinding(t, c, b); p.Index < 0 || p.Paths[p.Index].Steps[0].Output.Language != "en" {
-		t.Fatal(p)
-	}
 	zh := set("zh")
-	if err := c.bindOutput(b); err == nil || len(c.tenant.Sessions()) != 0 {
+	if err := choose(en.Revision); err == nil || len(c.tenant.Sessions()) != 0 {
 		t.Fatal("旧版本启动了另一种处理")
 	}
-	b.Revision = zh.Revision
-	mustPlugin(t, c.bindOutput(b))
+	mustPlugin(t, choose(zh.Revision))
 	bound := getPlugin(h.snapshot(), d.id).Requests[0]
 	if bound.Stream == 0 || bound.Language != "zh" {
 		t.Fatal(bound)
-	}
-	state, err := c.requestListening(ListenOptions{Profile: "live", Stream: req.Input, UsePersonalLanguage: true})
-	mustPlugin(t, err)
-	if state.Output != bound.Stream || state.Options.Language != "zh" || len(c.tenant.Sessions()) != 1 {
-		t.Fatal("两个入口没有复用同一语种的获准处理", state)
 	}
 	after := set("en")
 	if after.Stream != bound.Stream || after.Revision != bound.Revision || after.Language != "zh" {
 		t.Fatal("已有处理应继续使用原授权", after)
 	}
-	mustPlugin(t, c.bindOutput(outputBinding{ID: d.id, Port: req.Port.ID, Revision: after.Revision}))
+	mustPlugin(t, h.revoke(requestRef{d.id, req.Port.ID, after.Revision}))
 	free := getPlugin(h.snapshot(), d.id).Requests[0]
 	if free.Stream != 0 || free.Language != "en" || free.Revision == after.Revision {
 		t.Fatal(free)
 	}
-	_, err = c.listeningState(state.ID, true)
-	mustPlugin(t, err)
 	if len(c.tenant.Sessions()) != 0 {
 		t.Fatal("会话未释放")
 	}

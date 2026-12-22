@@ -6,6 +6,7 @@
   "entry": "chat.py",
   "settings": [
     {"id": "language", "label": "发成哪种语言", "kind": "language", "hint": "用麦克风说话时翻成这种语言。不选时只转发现成的文字"},
+    {"id": "model", "label": "翻译模型", "kind": "model", "models": ["qwen3.8-livetranslate-flash-realtime", "qwen3.5-livetranslate-flash-realtime"]},
     {"id": "port", "label": "本机 UDP 端口", "default": "9000"}
   ],
   "outputs": [{"id": "chat", "name": "游戏聊天框", "kind": "captions", "scope": "public"}]

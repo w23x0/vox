@@ -100,6 +100,7 @@ func (s Setting) valid() bool {
 // 单调递增的流编号。Vox 向进程交付时另编流号，永不传来源插件的标识。
 type Message struct {
 	UsePersonalLanguage bool              `json:"usePersonalLanguage,omitempty"` // 仅 subscribe 可请求按本机个人目标语种处理
+	Model               string            `json:"model,omitempty"`               // 仅 subscribe：来源是声音而插件要译文或译音时，用哪个模型翻
 	Port                string            `json:"port,omitempty"`                // 可用同一声明开多路，ID 标识实例
 	Op                  string            `json:"op"`
 	ID                  string            `json:"id,omitempty"`

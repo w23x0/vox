@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/w23x0/Vox/app/audio"
+	"github.com/w23x0/Vox/app/pipeline"
 )
 
 // pulseRecorder 经音频服务器（PipeWire 的 pipewire-pulse 或 PulseAudio）录音。
@@ -77,18 +78,10 @@ func (r *pulseRecorder) Programs() ([]audio.Program, error) {
 	return sys.Programs()
 }
 
-func (r *pulseRecorder) CaptureProgram(id string, rate int, data func([]byte)) (listenCapture, error) {
+func (r *pulseRecorder) CaptureProgram(id string, rate int, data func([]byte)) (pipeline.Device, error) {
 	sys, err := r.system()
 	if err != nil {
 		return nil, err
 	}
 	return sys.CaptureProgram(id, rate, data)
-}
-
-func (r *pulseRecorder) ListenPlayer(rate int) (listenPlayer, error) {
-	sys, err := r.system()
-	if err != nil {
-		return nil, err
-	}
-	return sys.Play("", rate, "Vox 译音")
 }

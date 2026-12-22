@@ -11,8 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/w23x0/Vox/engine"
 )
 
 // 麦克风和游戏声音都是假的，开关次数由测试核对。
@@ -46,15 +44,7 @@ func TestRouteOwnsDevices(t *testing.T) {
 	defer c.Close()
 	device := &routeDevice{}
 	c.recorder = device
-	mustPlugin(t, c.tenant.Replace(map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}}))
-	b := *c.current()
-	spec := listenTestModel{}.Spec()
-	m, ok := translationModel("live", "测试模型", "", &spec)
-	if !ok {
-		t.Fatal("测试模型不能翻译")
-	}
-	b.translations = []TranslationModel{m}
-	c.built.Store(&b)
+	useModels(t, c, liveModels(pluginModel))
 	c.Start()
 	h := c.plugins
 
@@ -64,7 +54,7 @@ func TestRouteOwnsDevices(t *testing.T) {
 	chat, book := installExample(t, h, "osc"), installExample(t, h, "notebook")
 	on := true
 	port := strconv.Itoa(udp.LocalAddr().(*net.UDPAddr).Port)
-	mustPlugin(t, h.configure(chat, &on, map[string]string{"language": "en", "port": port}, false))
+	mustPlugin(t, h.configure(chat, &on, map[string]string{"language": "en", "model": pluginModel, "port": port}, false))
 	enabledPlugin(t, h, book, true)
 	request := func(id string) RequestInfo {
 		t.Helper()
@@ -89,7 +79,7 @@ func TestRouteOwnsDevices(t *testing.T) {
 
 	// 麦克风翻成英文发到聊天框，选择会留在状态里。
 	mustPlugin(t, route(chat, "microphone"))
-	if r := request(chat); r.Source != "microphone" || r.Profile != "live" || !device.mic.Load() {
+	if r := request(chat); r.Source != "microphone" || r.Model != pluginModel || !device.mic.Load() {
 		t.Fatalf("没有接上麦克风 %+v", r)
 	}
 	packet := make([]byte, 1024)
@@ -112,6 +102,11 @@ func TestRouteOwnsDevices(t *testing.T) {
 	off("失败后有遗留")
 	mustPlugin(t, h.setPersonalLanguage("zh"))
 	mustPlugin(t, route(book, "program:game"))
+	for _, s := range h.snapshot().Streams {
+		if s.Kind == "voice" {
+			t.Fatal("程序的原声出现在来源列表里")
+		}
+	}
 	awaitWorkspace(t, h, func(w Workspace) bool { return len(readBook(h, w, book)) == 2 })
 	if r := request(book); r.Source != "program:game" || device.mic.Load() {
 		t.Fatalf("程序声音不该打开麦克风 %+v", r)
@@ -123,14 +118,6 @@ func TestRouteOwnsDevices(t *testing.T) {
 	mustPlugin(t, route(book, ""))
 	off("换过来源后有遗留")
 
-	// 用户用命令单独打开的麦克风不归这里关。
-	mustPlugin(t, c.setCollaborationMic(true))
-	mustPlugin(t, route(book, "microphone"))
-	mustPlugin(t, route(book, ""))
-	time.Sleep(50 * time.Millisecond)
-	if !device.mic.Load() {
-		t.Fatal("关掉了用户单独打开的麦克风")
-	}
 	for _, bad := range []string{"camera", "program:", "stream:x", "stream:999"} {
 		if route(book, bad) == nil {
 			t.Fatal("接受了无效来源", bad)

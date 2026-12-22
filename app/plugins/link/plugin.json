@@ -10,6 +10,7 @@
     {"id":"identity","label":"设备身份文件","hint":"留空使用本机 Vox 身份"},
     {"id":"session","label":"会话凭证文件","hint":"服务方签发的 .session 文件路径"},
     {"id":"flows","label":"收发凭证目录","hint":"只载入当前会话的 .flow 文件"},
+    {"id":"model","label":"翻译模型","kind":"model","models":["qwen3.8-livetranslate-flash-realtime", "qwen3.5-livetranslate-flash-realtime"],"hint":"共享译文而来源是声音时，在本机用它翻译"},
     {"id":"rate","label":"原声采样率","default":"16000","hint":"仅用于 PCM16 声音传输，收发两端保持一致"}
   ],
   "inputs": [

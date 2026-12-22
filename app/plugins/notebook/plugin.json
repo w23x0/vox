@@ -7,7 +7,8 @@
   "views": [{"id":"book","name":"便笺","html":"book.html","css":"book.css","script":"book.js"}],
   "settings": [
     {"id": "speaker", "label": "我的署名", "default": "我"},
-    {"id": "language", "label": "打字用的语言", "kind": "language"}
+    {"id": "language", "label": "打字用的语言", "kind": "language"},
+    {"id": "model", "label": "翻译模型", "kind": "model", "models": ["qwen3.8-livetranslate-flash-realtime", "qwen3.5-livetranslate-flash-realtime"], "hint": "选麦克风或程序声音时，用它翻成你的目标语言"}
   ],
   "inputs": [{"id": "typed", "name": "键入的字幕", "kind": "captions"}],
   "outputs": [{"id": "read", "name": "便笺记录", "kind": "captions", "scope": "local"}]

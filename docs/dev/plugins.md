@@ -61,9 +61,8 @@
 | `configurePlugin` | `id` 和 `settings`，按清单提供完整的字符串设置 |
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
-| `planOutput` | 使用和 `bindOutput` 相同的参数，`stream` 必须非零。只检查指定输入和能力，返回 [OutputPlan](../../app/desktop/output_plan.go) |
-| `bindOutput` | `id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`。`stream` 填获准的本次输入流编号，填 0 撤销。允许加工时另传 `profiles` 或 `processors` |
-| `setRoute` | `id`、`port`、`revision` 同 `bindOutput`，`source` 是用户选的来源：`microphone`、`program:程序标识`、`stream:流编号`，空串停止。Vox 窗口用它，见下文 |
+| `setRoute` | 给插件的一项需求选来源。`id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`，`source` 是 `microphone`、`program:程序标识`（见 `programs`）或 `stream:流编号`，空串停止。见[选来源和翻译](#选来源和翻译) |
+| `programs` | 列出正在出声的程序 |
 | `setPersonalLanguage` | 传 `{"language":"zh"}` 设置个人目标语种，空字符串清除。读取 `workspace.personalLanguage` 查看当前设置 |
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
 | `viewBundle` | 传入本次的 `id`、`instance`、`view`，读取该页的文件内容 |
@@ -80,75 +79,32 @@
 ```
 
 - `usePersonalLanguage` 只能用于订阅，不能再指定 `language` 或使用已限定语种的端口。原有固定语种、未指定语种的请求行为不变。该选项需要新版宿主。
-- 未设置时，需求仍可见，预检和授权会提示先设置。改动偏好会刷新尚未授权请求的 `language` 和 `revision`。请从工作区重新读取版本。单独设置语种不会开启处理、连接服务器或授权发送。
-- 已授权（含等待协商确认）的需求保持获准的语种，撤回后再按当前偏好选择。宿主调用 `listen` 时也可用 `"usePersonalLanguage":true` 代替 `language`，返回的选项记录实际语种。
+- 未设置时，需求仍可见，选来源时会提示先设置。改动偏好会刷新还没选来源的请求的 `language` 和 `revision`。请从工作区重新读取版本。单独设置语种不会开始翻译、连接服务器或发送内容。
+- 已授权（含等待协商确认）的需求保持获准的语种，撤回后再按当前偏好选择。
 
-### 只选来源
+### 选来源和翻译
 
-`setRoute` 适合让用户直接选来源的界面。宿主负责其余的事：
+插件在 `subscribe` 里说明自己要哪类内容，需要翻译时用哪个模型。用户只选来源。
 
-- 现成内容能直接用就直接交付。不行时选第一个能翻成目标语种的本机模型，用个人额度。目标语种取请求指定的，没有指定且去向只有本人可见时取个人目标语种。
-- 按需打开麦克风或抓取程序的声音。插件停用、换来源或撤销后，没有去向在用就自动关掉，不依赖窗口开着。用 `collaborationMic` 单独打开的麦克风不受影响。
-- 选好的来源和用到的模型记在该请求的 `source`、`profile` 里。程序的声音只能在本机翻成字幕。
-
-要指定模型或处理器、先比较各条路径时，用下面的 `planOutput` 和 `bindOutput`。
-
-### 绑定前检查
-
-宿主从 `workspace.processors` 取得注册的处理器及其输入输出格式，从 `listening` 取得本机翻译模型。检查某一份请求时，用它的当前版本、一个输入和准备授权的能力调用 `planOutput`。只读检查不会预留模型、进入协商、发送内容或改变请求版本。进程插件无权调用这个接口。
-
-```go
-// core 是本机 *desktop.Core，编号取自当前 workspace。
-args := json.RawMessage(`{"id":"example.reader","port":"reader","revision":18,"stream":12,"profiles":["live"]}`)
-value, err := core.Call("planOutput", args)
-if err != nil {
-    return err
-}
-plan := value.(desktop.OutputPlan)
-if plan.Index < 0 {
-    return errors.New(plan.Reason)
-}
-chosen := plan.Paths[plan.Index]
-fmt.Println(plan.Reason, chosen.Timing, plan.NeedsNegotiation)
+```json
+{"op":"subscribe","id":"reader","language":"en","model":"qwen3.8-livetranslate-flash-realtime","target":"本机阅读"}
 ```
 
-- `paths` 是本次本机选择考虑的路径，`index` 从 0 开始。空的 `steps` 表示原样交付。每一步列出处理器或模型、额度来源、输入输出格式和已有耗时。可复用已获准的完整处理时，`reuse` 为真，优先在可复用的处理里选择。
-- 没有可用路径时，`index` 为 -1，查看 `reason`、各路径的 `excluded` 以及模型的 `unavailable`。例如订阅要求 16000 Hz，某条路径只能输出 48000 Hz，两项数值都会出现在排除说明里。指定了未知处理器、过期请求或不属于该请求的输入时，调用直接返回错误。
-- `needsNegotiation` 为真时，本机选择还要参与协商。确认授权后另调 `bindOutput`，宿主按届时的输入、配置和需求重新核对。预检结果不能作为执行许可。
+- 来源本身就是插件要的类型和语种时原样交付，不调用模型。没有语种信息的内容不能满足指定了语种的需求。
+- 来源是声音，而插件要 `captions` 或 `voice` 时，用 `model` 翻成 `language`。译文和译音不互相顶替。没写 `model`、模型没配置或翻不了时，选来源会报错说明原因，不换别的模型。没有指定 `language` 且去向只有本人可见时，用个人目标语种。
+- 模型名通常来自插件的 `model` 设置，让用户从支持的模型里选。费用算在用户自己的渠道上。
+- 麦克风和程序声音由 Vox 按需打开，没有去向在用就自动关掉，不依赖窗口开着。程序的原声只在本机翻译，不交给插件，也不出现在来源列表里。
+- 同一路声音、同一个模型和语种的多项需求共用一次调用，最后一项离开才停。读取现成译文的订阅不维持调用。
+- 当前状态在 `workspace` 的请求里：`source` 是用户选的来源，`input` 是来源的流编号，`stream` 是实际交付的流编号，`model` 是正在用的翻译模型（空表示原样交付），`problem` 是出错原因。
 
-### 按订阅授权处理
-
-插件用现有的 `subscribe` 提出需求。输出端口决定结果类型和去向范围。插件可以把需求限定在自己本次打开的一路输入上。下面的进程先声明一路声音，再请求英文字幕。清单需要预先声明输入端口 `sound` 和字幕输出端口 `reader`。
+插件可以把需求限定在自己打开的一路输入上。下面先打开一路声音，再请求它的英文字幕，此处的 71 只在本进程内有效。插件不能点名别的插件，也不能替用户选来源。
 
 ```json
 {"op":"open","id":"sound","stream":71,"rate":16000}
-{"op":"subscribe","id":"reader","stream":71,"language":"en","target":"本机阅读"}
+{"op":"subscribe","id":"reader","stream":71,"language":"en","model":"qwen3.8-livetranslate-flash-realtime"}
 ```
 
-此处的 71 只在该进程内有效。插件也可以省略订阅中的 `stream`，由宿主根据用户的操作选择输入。它无法点名另一个插件、选择模型或替用户授权。
-
-Go 宿主从 `workspace` 取该订阅当前的 `revision` 和 `input`。没有指定输入时，从 `streams` 选择用户批准的那一路。假设宿主给上述输入分配的编号是 12，当前订阅版本是 18，下面是宿主传给 `Core.Call("bindOutput", …)` 的参数。
-
-```json
-{"id":"example.reader","port":"reader","revision":18,"stream":12,"profiles":["live"]}
-```
-
-- 省略 `profiles` 和 `processors` 时只准交付已有结果。没有匹配的内容就拒绝绑定。
-- `profiles` 只授权其中列出的本机直连实时翻译模型，使用个人额度。输入采样率和目标语种必须受支持。插件要哪类由输出端口的 `kind` 决定，`captions` 得到译文，`voice` 得到译音，不会互相顶替。译音采用模型的输出采样率，端口固定了别的采样率时会拒绝。译音的调用同时带有译文，再有订阅要译文时共用这一次。先只要译文时模型不生成声音，之后要译音会另开一次调用。模型参数和凭证不交给插件。
-- `processors` 指定 Go 宿主在 [`desktop.Options.Processors`](../../app/desktop/plugin_demand.go) 注册的处理能力。每项声明输入、输出、涉及声音时的采样率和 `Run`。宿主根据声明组合步骤。回调应响应上下文取消，交付后不再修改帧内容。注册能力本身不会启动处理。
-- 订阅返回的 `input` 是宿主输入编号，`stream` 是实际交付的结果编号，`reason` 说明选路依据。绑定后 `path.steps` 记录实际执行的本机步骤，`path.timing` 给出从输入原始起点到当前结果的时间。每个本机步骤的首次有效输出、同句定稿会更新 `workspace`。实际处理尚未产生样本时保留未知。只向获准的去向交付结果，中间步骤不随之公开。处理意外结束时检查 `problem`。插件收到的 `deliver` 不带模型、配置或来源插件身份。
-
-同一输入正在处理的结果只有本次授权仍然覆盖对应步骤时才能复用。模型重建后，尚未确认的旧候选失效。已有订阅可以继续，新订阅需重新授权，同名模型也使用新别名。首次输入到首个有效输出、同一句译文定稿的分段耗时可参与后续选择。样本仅在当前来源实例和配置下复用，在内存保留 10 分钟，至多 128 条。无法确定输入此前的耗时时，端到端时间仍为未知。
-
-重新发送同一 `id` 的 `subscribe` 会撤回旧绑定。用 `unsubscribe` 取消需求，或由宿主用当前版本与 `stream: 0` 撤权。绑定本进程输入的订阅随该输入关闭而撤回，重新打开同名输入需重新订阅。最后一份处理需求结束会释放模型。读取已有结果的订阅不会延长计费。完整示例见[真实插件进程测试](../../app/desktop/plugin_demand_integration_test.go)和[处理器组合测试](../../app/desktop/plugin_demand_test.go)。
-
-### 本机来源与处理
-
-用 `collaborationMic` 的 `enabled` 控制协作麦克风。开启只在本机创建一路声音。停止会撤回该次采集关联的绑定，按键听写独立工作。
-
-`listen` 要求在 `program` 和已选声音的 `stream` 编号中指定一项，并提供 `profile` 与目标语种（`language` 或 `usePersonalLanguage`）。需要播放译音时显式传 `playback: true`。当前只接受本机已配置的直连模型，已有声音的采样率必须与模型相符。
-
-`listen` 返回的 `id` 标识本次请求，`output` 标识交付的流。相同输入实例、模型、额度、配置和输出要求可共用处理，分别取得请求编号。用 `listening` 和 `stopListening` 传 `{"id":12}` 查询或停止指定请求。只有一个请求时可以省略编号。最后一份处理请求结束后释放模型，读取已有结果的订阅不会延长计费。两个插件即使声明相同来源和音轨，也不会自动合并。
+重新发送同一 `id` 的 `subscribe` 会撤回旧的选择，用 `unsubscribe` 取消需求。限定了输入的订阅随该输入关闭而取消，重新打开同名输入要重新订阅。渠道或密钥改动后，已经在用的翻译会继续，之后新选的来源用新配置。完整示例见[真实插件进程测试](../../app/desktop/plugin_demand_integration_test.go)。
 
 ### 数据视图
 
@@ -238,7 +194,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 | `open` | 使用已声明的输入 `id` 和本进程单调递增的正整数 `stream` 打开来源。可填写 `session`、`track`、`source`、`speaker`、`utterance`、`language` 和已有耗时 `elapsed`。声音需由清单或消息指定 `rate` |
 | `data` | 按 `id`、`stream` 提交 `value`。同一输入重新打开后，旧编号的数据会丢弃 |
 | `close` | 结束该 `id` 和 `stream`，同时撤回依赖它的去向与本机处理 |
-| `subscribe` | 声明输出 `id`、可选 `language` 和实际可知的接收者 `target`。可用 `stream` 限定本进程已打开的输入。声音输出可用 `rate` 指定采样率。再次声明撤销旧授权 |
+| `subscribe` | 声明输出 `id`、可选 `language`、需要翻译时用的 `model` 和实际可知的接收者 `target`。可用 `stream` 限定本进程已打开的输入。声音输出可用 `rate` 指定采样率。再次声明撤销旧授权 |
 | `activate` | 仅用于[需要协商的订阅](#需要协商的订阅)。回传本次的 `id`、`revision` 和获选的 `choice` |
 | `unsubscribe` | 撤回该输出 `id` 的请求 |
 | `status` | 用 `status` 提供简短运行状态 |
@@ -284,8 +240,8 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 {"op":"subscribe","id":"out-1","port":"captions","language":"en","target":"设备 A","negotiation":"session-7"}
 ```
 
-1. 先由宿主用 `bindOutput` 选择来源及允许的能力。这时 `workspace` 中该订阅的 `pending` 为真，`input` 已选定，`stream` 仍为 0。这份需求暂不启动模型，也不接收正文。
-2. 插件收到 `candidates`，用 [plugin.Candidates](../../app/plugin/protocol.go) 解析 `value`。其中 `input` 是匿名别名，`info` 和 `elapsed` 分别是输入格式和已有耗时。每个 `options` 项提供一条已批准的完整本机转换的 `id` 和分段 `elapsed`。有选项时只能交付转换结果。没有选项时按原样交付。
+1. 先由用户用 `setRoute` 选择来源。这时 `workspace` 中该订阅的 `pending` 为真，`input` 已选定，`stream` 仍为 0。这份需求暂不启动模型，也不接收正文。
+2. 插件收到 `candidates`，用 [plugin.Candidates](../../app/plugin/protocol.go) 解析 `value`。其中 `input` 是匿名别名，`info` 和 `elapsed` 分别是输入格式和已有耗时。来源要先在本机翻译时，`options` 有一项，给出它的 `id` 和以往实测的 `elapsed`，只能交付译文。没有选项时按原样交付。
 3. 使用 Vox 节点服务时，把解码后的候选原样传给 `Endpoint.OfferCandidates`。`Exchange.Match` 返回通道和本次选中的别名。按[协商流程](collaboration.md#多人信息流)确认路径，收到并核实 `Ready` 后才能发 `activate`。回传 `candidates` 中的订阅 `id` 和 `revision`，`choice` 填获选别名。原样交付时返回的是输入别名。举例假设本次版本是 42，获选别名是 `c861fe57`。
 
 ```json
@@ -306,8 +262,8 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 
 1. 安装 `bin/plugins/link`，设置 `url`、`identity`、`session`、`flows` 和 `rate`。身份路径留空时沿用本机 Vox 身份。
 2. 启用 `vox.link`。向 `connection` 视图发送 `"connect"` 事件，发布方先连，接收方随后连接。若发布方上线较晚，接收方可发 `"retry"`。用 `viewData` 读取当前连接状态，断开时发 `"disconnect"`。
-3. 发布方核对订阅的类型、语种、目标和额度来源后，使用 `bindOutput` 选择本机来源和本次允许使用的能力。先完成这一步，接收方才会出现可供绑定的流。插件支持字幕中继和使用服务方额度的代译。受限的用户临时额度可通过[命令行](collaboration.md#使用用户临时授权)使用。
-4. 接收方可以通过 `viewSource` 授权读取字幕，或通过 `bindOutput` 交给本机进程。切换接收端不会重复调用模型，断开服务也不会停止独立运行的本机抓音。
+3. 发布方核对订阅的类型、语种、目标和额度来源后，用 `setRoute` 选择本机来源。先完成这一步，接收方才会出现可供绑定的流。插件支持字幕中继和使用服务方额度的代译。受限的用户临时额度可通过[命令行](collaboration.md#使用用户临时授权)使用。
+4. 接收方可以通过 `viewSource` 授权读取字幕，或用 `setRoute` 交给本机插件。切换接收端不会重复调用模型。
 
 同一目录内只有来源、授权受众、信息、模型和费用归属一致的通道才作为同一需求的候选。文件名不决定通道。若同一需求匹配多组不同授权，插件拒绝该需求。同一范围内的通道 ID 对应多张不同凭证时，需要明确保留一张。命令行始终只使用 `-token-file` 指定的凭证。
 
@@ -315,6 +271,6 @@ Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `str
 
 每项传输的 `failures` 记录尚未解决的问题。发布端的 `receiver` 指向具体接收成员，`reason` 给出本机可确认的原因。重试成功只清除对应问题，`message` 保留第一条未解决的提示。断开重连会重新开始记录。
 
-`routes` 按实际就绪的接收者给出 `reason`、输入已有耗时 `input`、处理耗时 `processing`、各段传输耗时 `transport` 和合计 `total`。每项时间里的 `Duration` 单位是纳秒。`Basis` 为 `measured` 表示实测，`estimated` 表示估算，空值表示未知。协作麦克风从采集起点计时，来历不明的已有内容不按零耗时处理。
+`routes` 按实际就绪的接收者给出 `reason`、输入已有耗时 `input`、处理耗时 `processing`、各段传输耗时 `transport` 和合计 `total`。每项时间里的 `Duration` 单位是纳秒。`Basis` 为 `measured` 表示实测，`estimated` 表示估算，空值表示未知。麦克风从采集起点计时，来历不明的已有内容不按零耗时处理。
 
 等待选择和确认超过 30 秒会结束本次需求。双方已确认时，静默与暂停不会因首帧迟到而结束协商。上行在有实际内容可发时才接入。需求超时或授权失效后，接收方可向原连接发送 `"retry"` 重新申请。整个连接断开后需先 `"connect"`。发布方重新选择，旧的订阅编号、输入授权和队列不会转移到新请求。

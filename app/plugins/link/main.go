@@ -136,6 +136,7 @@ type config struct {
 	session node.DialOptions
 	grants  []node.DialOptions
 	rate    int
+	model   string // 共享译文而来源是声音时，本机翻译用的模型
 }
 
 func token(path string, id *stream.Identity) (node.DialOptions, *stream.Token, error) {
@@ -162,6 +163,7 @@ func load(v map[string]string, id *stream.Identity) (config, error) {
 	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "wss" && !(u.Scheme == "ws" && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())) {
 		return c, errors.New("请填写 wss:// 节点地址。仅本机可用 ws://，地址中不能包含凭证")
 	}
+	c.model = v["model"]
 	c.rate, e = strconv.Atoi(v["rate"])
 	if e != nil || c.rate < 8000 || c.rate > 192000 {
 		return c, errors.New("采样率应在 8000 到 192000 Hz 之间")
