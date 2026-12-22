@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useAppState } from "@/framework/app-state";
 import { useAction } from "@/lib/use-action";
 import { Problem, Row, Section } from "@/parts/layout";
@@ -5,11 +6,14 @@ import { LanguagePick, Pick } from "@/parts/Pick";
 import { TextSetting } from "@/parts/TextSetting";
 import type { PluginState, Setting, State } from "@/types";
 
-function modelProblem(state: State | null, model: string): string {
-  if (!state || !model) return "";
-  const found = state.models.find((item) => item.model === model);
-  if (!found) return "还没有渠道配了这个模型";
-  return found.unavailable ?? "";
+// 模型用不了时，旁边给一个去设置里处理的按钮；缺密钥一看按钮就懂，其他原因才写出来。
+function modelTrouble(state: State | null, model: string): { button: string; reason: string } | null {
+  if (!state) return null;
+  const channel = state.channels.list.find((item) => item.models.some((m) => m.id === model));
+  if (!channel) return { button: "去添加", reason: "还没有渠道配了这个模型" };
+  const reason = state.models.find((item) => item.model === model)?.unavailable;
+  if (!reason) return null;
+  return channel.key ? { button: "去设置", reason } : { button: "填密钥", reason: "" };
 }
 
 // 插件在清单里声明的选项，由 Vox 画出来，改了就生效。
@@ -41,16 +45,17 @@ export function PluginSettings({ plugin, openModel }: { plugin: PluginState; ope
 
   return (
     <div className="flex flex-col gap-2">
-      <Section title="选项" note={plugin.running ? "改动后插件会重启，来源要重新选。" : undefined}>
+      <Section title="选项">
         {settings.map((item) => {
           const model = item.kind === "model" ? (plugin.settings[item.id] ?? "") : "";
+          const trouble = model ? modelTrouble(state, model) : null;
           return (
-            <Row
-              key={item.id}
-              title={item.label}
-              note={item.hint}
-              below={<Problem text={modelProblem(state, model)} action="去配置" onAction={() => openModel(model)} />}
-            >
+            <Row key={item.id} title={item.label} note={item.hint} below={<Problem text={trouble?.reason} />}>
+              {trouble ? (
+                <Button variant="outline" onClick={() => openModel(model)}>
+                  {trouble.button}
+                </Button>
+              ) : null}
               {control(item)}
             </Row>
           );

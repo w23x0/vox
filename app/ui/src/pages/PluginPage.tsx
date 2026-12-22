@@ -26,7 +26,7 @@ export function PluginPage({ plugin, go }: { plugin: PluginState; go: (page: Tar
   const spec = views.find((item) => item.id === tab);
   const info = plugin.views.find((item) => item.view === tab);
 
-  const problem = <Problem className="px-4" text={error || plugin.problem} />;
+  const problem = error || plugin.problem ? <Problem className="px-4" text={error || plugin.problem} /> : null;
   const requests =
     plugin.requests.length > 0 ? (
       <Section>
@@ -66,7 +66,7 @@ export function PluginPage({ plugin, go }: { plugin: PluginState; go: (page: Tar
     >
       {spec ? (
         <>
-          {requests || error || plugin.problem ? (
+          {requests || problem ? (
             <div className="mx-auto flex w-full max-w-184 flex-col gap-2 px-5 pt-1 pb-3">
               {problem}
               {requests}
@@ -76,18 +76,12 @@ export function PluginPage({ plugin, go }: { plugin: PluginState; go: (page: Tar
         </>
       ) : (
         <>
-          <div className="flex flex-col gap-2">
-            {manifest.description ? (
-              <p className="px-4 text-muted-foreground text-sm leading-relaxed">{manifest.description}</p>
-            ) : null}
-            {plugin.ready && plugin.status ? <p className="px-4 text-sm">{plugin.status}</p> : null}
-            {problem}
-          </div>
+          {problem}
           {requests}
           <PluginSettings plugin={plugin} openModel={(model) => go({ name: "settings", model })} />
           {plugin.source?.repo ? <Releases source={{ repo: plugin.source.repo, tag: plugin.source.tag }} /> : null}
           <Section>
-            <Row title="移除插件" note="插件和它的选项会从 Vox 删掉。">
+            <Row title="移除插件">
               <Confirm
                 trigger={<Button variant="destructive-outline" disabled={busy} />}
                 title={`移除 ${manifest.name}？`}

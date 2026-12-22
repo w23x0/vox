@@ -36,7 +36,6 @@ export function Settings({ state, model }: { state: State; model?: string }) {
       <div className="flex flex-col gap-2">
         <Section
           title="渠道和密钥"
-          note="所有插件共用。插件只按模型名调用，看不到密钥。"
           action={<NewChannel protocols={state.protocols} channels={channels} />}
         >
           {channels.map((item) => (
@@ -69,7 +68,7 @@ function General({ state }: { state: State }) {
           onCheckedChange={(enabled) => void act("setAutostart", { enabled })}
         />
       </Row>
-      <Row title="退出 Vox" note="只关掉这个界面，Vox 仍在后台运行。退出后所有插件都会停下。">
+      <Row title="退出 Vox">
         <Confirm
           trigger={<Button variant="outline" disabled={busy} />}
           title="退出 Vox？"
@@ -121,7 +120,7 @@ function Channel({
       </CollapsibleTrigger>
       <CollapsiblePanel>
         <div className="border-t ps-7 *:not-first:border-t">
-          <Row title="密钥" note={channel.key ? "已保存，不会再显示出来。" : undefined} below={<Problem text={error} />}>
+          <Row title="密钥" below={<Problem text={error} />}>
             <form
               className="flex gap-2"
               onSubmit={(event) => {
@@ -133,7 +132,7 @@ function Channel({
                 aria-label={`${channel.name} 的密钥`}
                 autoComplete="off"
                 className="w-72"
-                placeholder={channel.key ? "填新的来更换" : "粘贴密钥"}
+                placeholder={channel.key ? "已保存，填新的来更换" : "粘贴密钥"}
                 type="password"
                 value={key}
                 onChange={(event) => setKey(event.currentTarget.value)}
@@ -157,7 +156,7 @@ function Channel({
               onSave={(name) => void save({ name })}
             />
           </Row>
-          <Row title="地址" note="留空用官方地址。">
+          <Row title="地址">
             <TextSetting
               label={`${channel.name} 的地址`}
               value={channel.endpoint ?? ""}
@@ -167,7 +166,7 @@ function Channel({
             />
           </Row>
           <Models channel={channel} protocol={protocol} busy={busy} onSave={(models) => save({ models })} />
-          <Row title="删除渠道" note="连同它的模型和密钥。">
+          <Row title="删除渠道">
             <Confirm
               trigger={<Button variant="destructive-outline" disabled={busy} />}
               title={`删除 ${channel.name}？`}

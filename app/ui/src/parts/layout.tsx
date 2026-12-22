@@ -88,27 +88,12 @@ export function Row({
   );
 }
 
-// 出了什么问题，能处理的话后面跟着下一步。
-export function Problem({
-  text,
-  action,
-  onAction,
-  className,
-}: {
-  text: string | undefined;
-  action?: string;
-  onAction?: () => void;
-  className?: string;
-}) {
+// 出错的原因。能处理的话，下一步是旁边的按钮。
+export function Problem({ text, className }: { text: string | undefined; className?: string }) {
   if (!text) return null;
   return (
     <p role="alert" className={cn("text-destructive-foreground text-xs leading-relaxed wrap-anywhere", className)}>
       {text}
-      {action ? (
-        <button type="button" className="ms-2 cursor-pointer text-foreground underline underline-offset-3" onClick={onAction}>
-          {action}
-        </button>
-      ) : null}
     </p>
   );
 }

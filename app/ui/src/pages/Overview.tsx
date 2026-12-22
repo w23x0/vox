@@ -17,7 +17,7 @@ export function Overview({ workspace, go }: { workspace: Workspace; go: (page: T
     <Page title="总览">
       <Problem text={workspace.problem} />
       <Section>
-        <Row title="我的语言" note="别人说的话会翻成这种语言给你。" below={<Problem text={error} />}>
+        <Row title="我的语言" below={<Problem text={error} />}>
           <LanguagePick
             label="我的语言"
             value={workspace.personalLanguage ?? ""}
@@ -28,12 +28,12 @@ export function Overview({ workspace, go }: { workspace: Workspace; go: (page: T
       </Section>
       {workspace.plugins.length === 0 ? (
         <Section title="插件">
-          <Row title="还没有插件" note="Vox 靠插件接入聊天、游戏等应用。">
+          <Row title="还没有插件">
             <Button onClick={() => go({ name: "add" })}>添加插件</Button>
           </Row>
         </Section>
       ) : (
-        <Section title="内容去向" note="插件要的内容，各自从哪里来。">
+        <Section title="内容去向">
           {failed.map((plugin) => (
             <Row key={plugin.manifest.id} title={plugin.manifest.name} below={<Problem text={plugin.problem} />}>
               <Button variant="outline" onClick={() => go({ name: "plugin", id: plugin.manifest.id })}>

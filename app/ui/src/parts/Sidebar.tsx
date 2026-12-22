@@ -35,15 +35,14 @@ export function Sidebar({ page, go }: { page: Page; go: (page: Page) => void }) 
             key={item.manifest.id}
             active={page.name === "plugin" && page.id === item.manifest.id}
             dim={!item.enabled}
-            icon={<Monogram name={item.manifest.name} />}
-            mark={<Mark plugin={item} />}
+            icon={<Mark plugin={item} />}
             onClick={() => go({ name: "plugin", id: item.manifest.id })}
           >
             {item.manifest.name}
           </Entry>
         ))}
       </div>
-      <div className="flex flex-col gap-1 p-2">
+      <div className="flex flex-col gap-0.5 p-2">
         {workspace && connection === "connected" ? <Sending workspace={workspace} /> : null}
         <Entry active={page.name === "settings"} icon={<SettingsIcon />} onClick={() => go({ name: "settings" })}>
           设置
@@ -57,14 +56,12 @@ function Entry({
   active,
   dim,
   icon,
-  mark,
   children,
   onClick,
 }: {
   active: boolean;
   dim?: boolean;
   icon: ReactNode;
-  mark?: ReactNode;
   children: ReactNode;
   onClick: () => void;
 }) {
@@ -83,79 +80,42 @@ function Entry({
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{children}</span>
-      {mark}
     </button>
   );
 }
 
-function Monogram({ name }: { name: string }) {
+// 插件开没开、有没有问题，占图标的位置。
+function Mark({ plugin }: { plugin: PluginState }) {
+  const bad = plugin.problem || plugin.requests.some((item) => item.problem);
+  const [color, title] = !plugin.enabled
+    ? ["border border-muted-foreground/50", "已停用"]
+    : bad
+      ? ["bg-destructive", "有问题"]
+      : plugin.ready
+        ? ["bg-success", "已启用"]
+        : ["bg-warning", "启动中"];
   return (
-    <span
-      aria-hidden
-      className="-mx-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/8 text-[0.6875rem] leading-none"
-    >
-      {[...name][0]?.toUpperCase()}
+    <span className="flex size-4 shrink-0 items-center justify-center">
+      <span role="img" aria-label={title} title={title} className={cn("size-2 rounded-full", color)} />
     </span>
   );
 }
 
-function Mark({ plugin }: { plugin: PluginState }) {
-  if (!plugin.enabled) return null;
-  const bad = plugin.problem || plugin.requests.some((item) => item.problem);
-  const [color, title] = bad
-    ? ["bg-destructive", "有问题"]
-    : plugin.ready
-      ? ["bg-success", "已启用"]
-      : ["bg-warning", "启动中"];
-  return <span role="img" aria-label={title} title={title} className={cn("size-1.5 shrink-0 rounded-full", color)} />;
-}
-
-// 经 Vox 发给别人的内容去了哪里，随时能暂停。
+// 暂停经 Vox 发给别人的内容。具体发给谁在总览里。
 function Sending({ workspace }: { workspace: Workspace }) {
   const { callWorkspace } = useAppState();
-  const { busy, error, run } = useAction();
-  const targets = workspace.plugins.flatMap((plugin) =>
-    plugin.requests
-      .filter((item) => item.port.scope !== "local" && item.stream > 0)
-      .map((item) => ({ key: `${plugin.manifest.id}/${item.port.id}`, name: item.target || item.port.name })),
-  );
+  const { error, run } = useAction();
   const { paused } = workspace;
-  const live = targets.length > 0 && !paused;
   return (
-    <div
-      className="rounded-lg border px-2.5 py-2"
-      title="只管经 Vox 交出去的内容。插件自己联网发送的，以及发给模型厂商的，不受这里控制。"
-    >
-      <div className="flex items-center gap-2.5">
-        <span
-          className={cn(
-            "mx-1 size-2 shrink-0 rounded-full",
-            paused ? "bg-warning" : live ? "bg-success" : "bg-muted-foreground/40",
-          )}
-        />
-        <span className="min-w-0 flex-1 truncate text-xs">{paused ? "已暂停发送" : live ? "正在发给" : "没有内容发出"}</span>
-        <Button
-          aria-label={paused ? "恢复发送" : "暂停发送"}
-          size="icon-xs"
-          title={paused ? "恢复发送" : "暂停发送"}
-          variant="ghost"
-          disabled={busy}
-          onClick={() => void run(() => callWorkspace("pauseSending", { paused: !paused }))}
-        >
-          {paused ? <PlayIcon /> : <PauseIcon />}
-        </Button>
-      </div>
-      {live ? (
-        <ul className="ms-6.5 space-y-0.5 text-muted-foreground text-xs">
-          {targets.slice(0, 3).map((item) => (
-            <li key={item.key} className="truncate">
-              {item.name}
-            </li>
-          ))}
-          {targets.length > 3 ? <li>另有 {targets.length - 3} 处</li> : null}
-        </ul>
-      ) : null}
-      <Problem text={error} />
-    </div>
+    <>
+      <Problem className="px-2.5" text={error} />
+      <Entry
+        active={false}
+        icon={paused ? <PlayIcon className="text-warning" /> : <PauseIcon />}
+        onClick={() => void run(() => callWorkspace("pauseSending", { paused: !paused }))}
+      >
+        {paused ? <span className="text-warning-foreground">恢复发送</span> : "暂停发送"}
+      </Entry>
+    </>
   );
 }

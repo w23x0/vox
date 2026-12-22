@@ -28,7 +28,7 @@ export function Releases({
   return (
     <Section
       title={source ? "版本" : "从 GitHub 安装"}
-      note={source ? undefined : "只装你信任的插件。启用后它能用你的模型（会产生费用）、麦克风和热键，也能访问你的文件和网络。"}
+      note={source ? undefined : "插件能用你的模型、麦克风和文件，只装信任的。"}
     >
       {source ? (
         <Row title={source.tag || "未知版本"} note={source.repo} below={problem}>

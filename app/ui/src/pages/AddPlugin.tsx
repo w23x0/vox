@@ -25,7 +25,7 @@ export function AddPlugin({ workspace, go }: { workspace: Workspace; go: (page: 
     <Page title="添加插件">
       <Releases onInstalled={openNew} />
       <Section title="开发">
-        <Row title="从本机目录加载" note="选包含 plugin.json 的目录。" below={<Problem text={error} />}>
+        <Row title="从本机目录加载" below={<Problem text={error} />}>
           <Button variant="outline" disabled={busy} onClick={loadLocal}>
             选择目录
           </Button>
