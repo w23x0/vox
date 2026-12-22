@@ -62,6 +62,7 @@
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
 | `setRoute` | 给插件的一项需求选来源。`id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`，`source` 是 `microphone`、`program:程序标识`（见 `programs`）或 `stream:流编号`，空串停止。见[选来源和翻译](#选来源和翻译) |
+| `routeData` | `id` 和 `port`，读取正在交给这项需求的内容，格式同 `viewData` 的一项 `streams`。字幕给出最近六条，其他类型只有说明，还没有内容时为 null |
 | `programs` | 列出正在出声的程序 |
 | `setPersonalLanguage` | 传 `{"language":"zh"}` 设置个人目标语种，空字符串清除。读取 `workspace.personalLanguage` 查看当前设置 |
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
@@ -95,7 +96,7 @@
 - 模型名通常来自插件的 `model` 设置，让用户从支持的模型里选。费用算在用户自己的渠道上。
 - 麦克风和程序声音由 Vox 按需打开，没有去向在用就自动关掉，不依赖窗口开着。程序的原声只在本机翻译，不交给插件，也不出现在来源列表里。
 - 同一路声音、同一个模型和语种的多项需求共用一次调用，最后一项离开才停。读取现成译文的订阅不维持调用。
-- 当前状态在 `workspace` 的请求里：`source` 是用户选的来源，`input` 是来源的流编号，`stream` 是实际交付的流编号，`model` 是正在用的翻译模型（空表示原样交付），`problem` 是出错原因。
+- 当前状态在 `workspace` 的请求里：`source` 是用户选的来源，`input` 是来源的流编号，`stream` 是实际交付的流编号，`model` 是正在用的翻译模型（空表示原样交付），`translate` 是插件写明的翻译模型，`problem` 是出错原因。
 
 插件可以把需求限定在自己打开的一路输入上。下面先打开一路声音，再请求它的英文字幕，此处的 71 只在本进程内有效。插件不能点名别的插件，也不能替用户选来源。
 
@@ -180,7 +181,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
 - 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
-- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
+- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。不填就用不了的选项写 `"required":true`，没填时插件不会启动，用户点开始时 Vox 当场要。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
 
 ## 消息
 

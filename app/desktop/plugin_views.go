@@ -95,6 +95,32 @@ func (h *pluginHost) findView(ref ViewRef) (*process, *viewRun, error) {
 	return nil, nil, errors.New("插件视图已关闭或已重新启动")
 }
 
+// view 是这一路的说明和最近几条字幕。其他类型不缓存正文。
+func (s *liveStream) view() ViewStream {
+	v := ViewStream{ID: s.ID, Kind: s.Kind, Language: s.Language, Rate: s.Rate, Received: s.Received,
+		Session: s.Session, Source: s.Source, Track: s.Track, Speaker: s.Speaker, Samples: []ViewSample{}}
+	for _, line := range s.lines {
+		v.Samples = append(v.Samples, ViewSample{line.Order, slices.Clone(line.Value)})
+	}
+	return v
+}
+
+// routeData 给出正在交给插件某项需求的内容，让没有页面的插件也能看清它收到了什么。还没有内容时为空。
+func (h *pluginHost) routeData(id, port string) (*ViewStream, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.plugins[id]
+	if p == nil || p.run == nil || p.run.requests[port] == nil {
+		return nil, errors.New("插件没有在要这份内容")
+	}
+	s := h.streams[p.run.requests[port].stream]
+	if s == nil {
+		return nil, nil
+	}
+	v := s.view()
+	return &v, nil
+}
+
 func (h *pluginHost) viewDataLocked(r *process, v *viewRun) ViewData {
 	out := ViewData{Revision: v.revision, Value: slices.Clone(v.value), Settings: maps.Clone(r.p.config.Values), Streams: []ViewStream{}}
 	for _, id := range sortedKeys(v.sources) {
@@ -102,17 +128,9 @@ func (h *pluginHost) viewDataLocked(r *process, v *viewRun) ViewData {
 		if s == nil {
 			continue
 		}
-		part := ViewStream{ID: id, Kind: s.Kind, Language: s.Language, Rate: s.Rate, Received: s.Received,
-			Session: s.Session, Source: s.Source, Track: s.Track, Speaker: s.Speaker, Samples: []ViewSample{}}
-		if s.Kind == "captions" {
-			for _, line := range s.lines {
-				part.Samples = append(part.Samples, line.ViewSample)
-			}
-		} else if frame := v.sources[id]; frame.Order != 0 {
-			part.Samples = append(part.Samples, frame)
-		}
-		for i := range part.Samples {
-			part.Samples[i].Value = slices.Clone(part.Samples[i].Value)
+		part := s.view()
+		if frame := v.sources[id]; frame.Order != 0 {
+			part.Samples = append(part.Samples, ViewSample{frame.Order, slices.Clone(frame.Value)})
 		}
 		out.Streams = append(out.Streams, part)
 	}

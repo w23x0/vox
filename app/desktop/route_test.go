@@ -124,6 +124,17 @@ func TestRouteOwnsDevices(t *testing.T) {
 		}
 	}
 	awaitWorkspace(t, h, func(w Workspace) bool { return len(readBook(h, w, book)) == 2 })
+	// 界面能看到正在交给插件的内容，不用插件自己有页面。
+	content := func(id string) *ViewStream {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"id": id, "port": request(id).Port.ID})
+		v, err := c.Call("routeData", raw)
+		mustPlugin(t, err)
+		return v.(*ViewStream)
+	}
+	if got := content(book); got == nil || got.Language != "zh" || len(got.Samples) == 0 || request(book).Translate != pluginModel {
+		t.Fatalf("看不到交给插件的内容 %+v", got)
+	}
 	if r := request(book); r.Source != "program:game" || device.mic.Load() {
 		t.Fatalf("程序声音不该打开麦克风 %+v", r)
 	}
@@ -133,6 +144,12 @@ func TestRouteOwnsDevices(t *testing.T) {
 	}
 	mustPlugin(t, route(book, ""))
 	off("换过来源后有遗留")
+	if content(book) != nil {
+		t.Fatal("停止后还能看到内容")
+	}
+	if _, err := c.Call("routeData", json.RawMessage(`{"id":"vox.notebook","port":"none"}`)); err == nil {
+		t.Fatal("接受了不存在的需求")
+	}
 
 	for _, bad := range []string{"camera", "program:", "stream:x", "stream:999"} {
 		if route(book, bad) == nil {

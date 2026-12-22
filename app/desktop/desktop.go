@@ -225,6 +225,12 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.plugins.viewCall(method, params)
 	case "setRoute":
 		return c.routeCall(params)
+	case "routeData":
+		var p struct{ ID, Port string }
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return c.plugins.routeData(p.ID, p.Port)
 	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginReleases", "installPluginRelease", "pauseSending", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
 	case "state":

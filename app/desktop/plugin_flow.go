@@ -81,8 +81,9 @@ type RequestInfo struct {
 	Input               uint64      `json:"input,omitempty"`
 	Rate                int         `json:"rate,omitempty"`
 	Pending             bool        `json:"pending,omitempty"`
-	Source              string      `json:"source,omitempty"` // 用户选的来源
-	Model               string      `json:"model,omitempty"`  // 正在用的翻译模型，空 = 原样交付
+	Source              string      `json:"source,omitempty"`    // 用户选的来源
+	Model               string      `json:"model,omitempty"`     // 正在用的翻译模型，空 = 原样交付
+	Translate           string      `json:"translate,omitempty"` // 插件写明的翻译模型，来源不能原样交付时用它
 	Problem             string      `json:"problem,omitempty"`
 }
 

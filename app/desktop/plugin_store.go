@@ -316,6 +316,12 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 		p.config = old
 		return errors.New("请重新安装这个插件")
 	}
+	if p.config.Enabled {
+		if label := p.manifest.Missing(p.config.Values); label != "" {
+			p.config = old
+			return fmt.Errorf("还没有填「%s」", label)
+		}
+	}
 	if err := h.save(); err != nil {
 		p.config = old
 		if enabled != nil && !*enabled {

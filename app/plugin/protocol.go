@@ -55,6 +55,8 @@ type Setting struct {
 	Kind    string `json:"kind,omitempty"` // 空是一行文字，language 由 Vox 画成语言选择，值是语种代码，model 让用户从 Models 里选
 	Hint    string `json:"hint,omitempty"`
 	Default string `json:"default,omitempty"`
+	// Required 表示不填就用不了。没填时 Vox 不启动插件，由界面在用户点开始时要。
+	Required bool `json:"required,omitempty"`
 	// Models 只给 model 用：插件支持的模型名，第一个是缺省。
 	Models []string `json:"models,omitempty"`
 }
@@ -65,6 +67,16 @@ func (s Setting) Initial() string {
 		return s.Models[0]
 	}
 	return s.Default
+}
+
+// Missing 找出第一项必填却还空着的设置，都填了就返回空。
+func (m Manifest) Missing(values map[string]string) string {
+	for _, s := range m.Settings {
+		if s.Required && strings.TrimSpace(values[s.ID]) == "" {
+			return s.Label
+		}
+	}
+	return ""
 }
 
 // Accepts 报告 v 是不是这一项能存的值。

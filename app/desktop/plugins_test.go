@@ -233,6 +233,30 @@ func TestPluginExitReason(t *testing.T) {
 	}
 }
 
+// 必填的设置没填时不启动，也不留下半启用的状态。
+func TestRequiredSettings(t *testing.T) {
+	h := testHost(t, t.TempDir())
+	pkg := t.TempDir()
+	raw := `{"version":1,"id":"test.required","name":"要填地址","views":[{"id":"v","name":"页","accepts":["text"]}],
+		"settings":[{"id":"url","label":"地址","required":true},{"id":"note","label":"备注"}]}`
+	mustPlugin(t, os.WriteFile(filepath.Join(pkg, "plugin.json"), []byte(raw), 0600))
+	id := installExample(t, h, pkg)
+	on := true
+	if err := h.configure(id, &on, nil, false); err == nil || !strings.Contains(err.Error(), "地址") {
+		t.Fatal("没有说明缺哪一项", err)
+	}
+	if p := getPlugin(h.snapshot(), id); p.Enabled || p.Running {
+		t.Fatal("没填完就启用了")
+	}
+	mustPlugin(t, h.configure(id, &on, map[string]string{"url": "a", "note": ""}, false))
+	if h.configure(id, nil, map[string]string{"url": " ", "note": ""}, false) == nil {
+		t.Fatal("使用中清掉了必填项")
+	}
+	if p := getPlugin(h.snapshot(), id); !p.Running || p.Settings["url"] != "a" {
+		t.Fatal("拒绝以后没有保留原来的设置")
+	}
+}
+
 func TestPluginPackageAndPermissions(t *testing.T) {
 	root := t.TempDir()
 	h := testHost(t, root)

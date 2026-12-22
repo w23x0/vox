@@ -8,7 +8,7 @@ import (
 
 func (s *subscription) info() RequestInfo {
 	i := RequestInfo{UsePersonalLanguage: s.personal, Port: s.port, Language: s.language, Target: s.target,
-		Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate, Source: s.source}
+		Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate, Source: s.source, Translate: s.model}
 	switch {
 	case s.pending != nil:
 		i.Input, i.Pending = s.pending.input.ID, true
