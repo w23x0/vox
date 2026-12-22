@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 
+// trigger 是按钮，它的文字和确认按钮一样，都是 action。
 export function Confirm({
   trigger,
   title,
@@ -18,7 +19,7 @@ export function Confirm({
   action,
   onConfirm,
 }: {
-  trigger: ReactElement; // 按钮，文字和确认按钮一样
+  trigger: ReactElement;
   title: string;
   text: string;
   action: string;
@@ -27,12 +28,12 @@ export function Confirm({
   return (
     <AlertDialog>
       <AlertDialogTrigger render={trigger}>{action}</AlertDialogTrigger>
-      <AlertDialogPopup>
+      <AlertDialogPopup className="max-w-sm">
         <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogTitle className="text-base">{title}</AlertDialogTitle>
           <AlertDialogDescription>{text}</AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter variant="bare">
           <AlertDialogClose render={<Button variant="ghost" />}>取消</AlertDialogClose>
           <AlertDialogClose render={<Button variant="destructive" />} onClick={onConfirm}>
             {action}

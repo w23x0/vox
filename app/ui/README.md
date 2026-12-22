@@ -2,9 +2,9 @@
 
 管理各个插件的总入口：配渠道和密钥、管理插件、显示插件自己的页面、看清并暂停对外发送。它不认识任何具体插件，也不按某个插件安排布局。
 
-Electron + React + TypeScript，按需打开、关掉即退出，只通过本机 Unix 套接字向 `voxd` 要数据和事件。外观用 [coss ui](https://coss.com/ui) 的默认组件（`src/components/ui/`）和变量（`src/index.css`）。界面文案不出现 `voxd` 等内部程序名。
+Electron + React + TypeScript，按需打开、关掉即退出，只通过本机 Unix 套接字向 `voxd` 要数据和事件。组件用 [coss ui](https://coss.com/ui)（`src/components/ui/`），配色和版式照 [T3 Code](https://github.com/pingdotgg/t3code)（`src/index.css`、`src/parts/layout.tsx`），深浅色和字体跟随系统。界面文案不出现 `voxd` 等内部程序名。
 
-左边是入口（总览、每个插件、设置），顶上始终能看到并暂停对外发送，一个插件的来源、页面和选项都在它自己那一页。目前只把功能走通，用的是默认组件，外观还没做，见 [#11](https://github.com/w23x0/vox/issues/11)。
+左边是入口（总览、每个插件、设置），左下角始终能看到内容在发给谁并暂停，一个插件的来源、页面和选项都在它自己那一页。要做的事见 [#11](https://github.com/w23x0/vox/issues/11)。
 
 ## 运行
 

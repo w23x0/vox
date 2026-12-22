@@ -18,7 +18,7 @@ export function SandboxFrame({
   onSend: (value: unknown) => Promise<void>;
   onError: (message: string) => void;
 }) {
-  const { resolved } = useTheme();
+  const theme = useTheme();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const tokenRef = useRef<string>(crypto.randomUUID());
   const dataRef = useRef<ViewData | null>(data);
@@ -39,7 +39,7 @@ export function SandboxFrame({
       interactive: bundle.interactive,
       token: tokenRef.current,
       themeCSS: pluginThemeCSS(),
-      dark: resolved === "dark",
+      dark: theme === "dark",
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bundle, refKey]);
@@ -105,11 +105,11 @@ export function SandboxFrame({
         token: tokenRef.current,
         type: "theme",
         css: pluginThemeCSS(),
-        dark: resolved === "dark",
+        dark: theme === "dark",
       },
       "*",
     );
-  }, [resolved]);
+  }, [theme]);
 
   return (
     <iframe

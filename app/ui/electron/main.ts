@@ -56,8 +56,8 @@ function installApplicationMenu(): void {
 
 function titleBarOverlay(dark: boolean): { color: string; symbolColor: string; height: number } {
   return dark
-    ? { color: "#161616", symbolColor: "#f5f5f5", height: 48 }
-    : { color: "#ffffff", symbolColor: "#262626", height: 48 };
+    ? { color: "#000000", symbolColor: "#f5f5f5", height: 52 }
+    : { color: "#fcfcfc", symbolColor: "#18181b", height: 52 };
 }
 
 function createWindow(): void {
@@ -70,10 +70,10 @@ function createWindow(): void {
     title: "Vox",
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#161616" : "#ffffff",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#000000" : "#fcfcfc",
     // Linux/Windows 用标题栏控件叠加在我们的顶栏里；macOS 保留系统红绿灯。
     titleBarStyle: isMac ? "hiddenInset" : "hidden",
-    trafficLightPosition: isMac ? { x: 16, y: 16 } : undefined,
+    trafficLightPosition: isMac ? { x: 18, y: 18 } : undefined,
     titleBarOverlay: isMac ? undefined : titleBarOverlay(nativeTheme.shouldUseDarkColors),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -180,7 +180,7 @@ if (!gotLock) {
           win.setTitleBarOverlay({
             color: value.background,
             symbolColor: value.foreground,
-            height: 48,
+            height: 52,
           });
         }
       } catch {

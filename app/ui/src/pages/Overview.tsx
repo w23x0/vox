@@ -1,63 +1,54 @@
+import type { Page as Target } from "@/App";
 import { Button } from "@/components/ui/button";
 import { useAppState } from "@/framework/app-state";
 import { useAction } from "@/lib/use-action";
-import { LanguagePick } from "@/parts/LanguagePick";
-import { Problem } from "@/parts/Problem";
+import { Page, Problem, Row, Section } from "@/parts/layout";
+import { LanguagePick } from "@/parts/Pick";
 import { RequestRow } from "@/parts/RequestRow";
-import type { Page } from "@/App";
+import type { Workspace } from "@/types";
 
-// 打开前端先看到的一页：我说什么语言，每个插件在收发什么。
-export function Overview({ go }: { go: (page: Page) => void }) {
-  const { workspace, callWorkspace } = useAppState();
+// 打开先看到的一页：我说什么语言，内容从哪来、到哪去。
+export function Overview({ workspace, go }: { workspace: Workspace; go: (page: Target) => void }) {
+  const { callWorkspace } = useAppState();
   const { busy, error, run } = useAction();
-  if (!workspace) return null;
-  const enabled = workspace.plugins.filter((item) => item.enabled);
+  const failed = workspace.plugins.filter((item) => item.enabled && item.problem);
+  const requests = workspace.plugins.flatMap((plugin) => plugin.requests.map((request) => ({ plugin, request })));
   return (
-    <div className="flex flex-col gap-8">
-      <section className="flex flex-col gap-2">
-        <h2 className="font-medium">我的语言</h2>
-        <p className="text-muted-foreground text-sm">别人说的话会翻成这种语言给你看或听。</p>
-        <div className="w-64">
+    <Page title="总览">
+      <Problem text={workspace.problem} />
+      <Section>
+        <Row title="我的语言" note="别人说的话会翻成这种语言给你。" below={<Problem text={error} />}>
           <LanguagePick
             label="我的语言"
             value={workspace.personalLanguage ?? ""}
             disabled={busy}
             onChange={(language) => void run(() => callWorkspace("setPersonalLanguage", { language }))}
           />
-        </div>
-        <Problem text={error} />
-      </section>
-      <section className="flex flex-col gap-4">
-        <h2 className="font-medium">正在用的插件</h2>
-        {workspace.plugins.length === 0 ? (
-          <div className="flex items-center gap-3 text-sm">
-            还没有插件。
-            <Button size="sm" onClick={() => go({ name: "add" })}>
-              添加插件
-            </Button>
-          </div>
-        ) : null}
-        {workspace.plugins.length > 0 && enabled.length === 0 ? (
-          <p className="text-sm">插件都关着。在左边选一个打开。</p>
-        ) : null}
-        {enabled.map((plugin) => (
-          <div key={plugin.manifest.id} className="rounded-lg border px-4 py-3">
-            <div className="flex items-center gap-3">
-              <span className="flex-1 font-medium">{plugin.manifest.name}</span>
-              <span className="text-muted-foreground text-sm">
-                {plugin.ready ? plugin.status : plugin.problem ? "" : "启动中"}
-              </span>
-              <Button size="sm" variant="outline" onClick={() => go({ name: "plugin", id: plugin.manifest.id })}>
-                打开
+        </Row>
+      </Section>
+      {workspace.plugins.length === 0 ? (
+        <Section title="插件">
+          <Row title="还没有插件" note="Vox 靠插件接入聊天、游戏等应用。">
+            <Button onClick={() => go({ name: "add" })}>添加插件</Button>
+          </Row>
+        </Section>
+      ) : (
+        <Section title="内容去向" note="插件要的内容，各自从哪里来。">
+          {failed.map((plugin) => (
+            <Row key={plugin.manifest.id} title={plugin.manifest.name} below={<Problem text={plugin.problem} />}>
+              <Button variant="outline" onClick={() => go({ name: "plugin", id: plugin.manifest.id })}>
+                查看
               </Button>
-            </div>
-            <Problem text={plugin.problem} />
-            {plugin.requests.map((request) => (
-              <RequestRow key={request.port.id} plugin={plugin.manifest.id} request={request} />
-            ))}
-          </div>
-        ))}
-      </section>
-    </div>
+            </Row>
+          ))}
+          {requests.map(({ plugin, request }) => (
+            <RequestRow key={`${plugin.manifest.id}/${request.port.id}`} plugin={plugin} request={request} named />
+          ))}
+          {failed.length + requests.length === 0 ? (
+            <Row title={<span className="text-muted-foreground">启用的插件现在没有要选来源的内容</span>} />
+          ) : null}
+        </Section>
+      )}
+    </Page>
   );
 }

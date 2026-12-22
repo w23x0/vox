@@ -1,4 +1,5 @@
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAppState } from "@/framework/app-state";
 
 export type Option = { value: string; label: string };
 
@@ -28,10 +29,10 @@ export function Pick({
       onOpenChange={(open) => open && onOpen?.()}
       onValueChange={(next) => typeof next === "string" && next !== value && onChange(next)}
     >
-      <SelectTrigger aria-label={label}>
+      <SelectTrigger aria-label={label} className="w-72">
         <SelectValue />
       </SelectTrigger>
-      <SelectPopup>
+      <SelectPopup alignItemWithTrigger={false} align="end">
         {items.map((item) => (
           <SelectItem key={item.value} value={item.value}>
             {item.label}
@@ -40,4 +41,15 @@ export function Pick({
       </SelectPopup>
     </Select>
   );
+}
+
+export function LanguagePick(props: {
+  label: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const { state } = useAppState();
+  const options = (state?.languages ?? []).map((item) => ({ value: item.code, label: item.name }));
+  return <Pick {...props} options={[{ value: "", label: "不选" }, ...options]} />;
 }

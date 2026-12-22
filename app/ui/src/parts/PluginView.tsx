@@ -4,7 +4,7 @@ import { errorMessage, useAppState } from "@/framework/app-state";
 import { SandboxFrame } from "@/framework/SandboxFrame";
 import { kindName } from "@/lib/names";
 import { useAction } from "@/lib/use-action";
-import { Problem } from "@/parts/Problem";
+import { Problem, Row, Section } from "@/parts/layout";
 import type { ViewBundle, ViewData, ViewInfo, ViewSpec } from "@/types";
 
 // 插件的一页：自带网页就装进沙盒，没有就把它提交的数据列出来。
@@ -60,28 +60,31 @@ export function PluginView({ spec, info }: { spec: ViewSpec; info: ViewInfo }) {
   const accepts = spec.accepts ?? [];
   const streams = (workspace?.streams ?? []).filter((item) => accepts.includes(item.kind));
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <Problem text={problem || error} />
-      {accepts.length > 0 && workspace ? (
-        <div className="flex flex-wrap items-center gap-4 text-sm">
-          <span className="text-muted-foreground">这一页显示：</span>
-          {streams.length === 0 ? <span>现在没有可以接入的内容</span> : null}
-          {streams.map((item) => (
-            <label key={item.id} className="flex items-center gap-2">
-              <Switch
-                checked={info.streams.includes(item.id)}
-                disabled={busy}
-                onCheckedChange={(on) => void run(() => viewSource(ref, item.id, on))}
-              />
-              {[item.name, item.speaker].filter(Boolean).join(" · ")}（
-              {kindName(item.kind)}）
-            </label>
-          ))}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <Problem className="px-5 py-2" text={problem || error} />
+      {accepts.length > 0 ? (
+        <div className="mx-auto w-full max-w-184 px-5 pb-3">
+          <Section title="在这一页显示">
+            {streams.length === 0 ? <Row title="现在没有可以接入的内容" /> : null}
+            {streams.map((item) => {
+              const name = [item.name, item.speaker].filter(Boolean).join(" · ");
+              return (
+                <Row key={item.id} title={name} note={kindName(item.kind)}>
+                  <Switch
+                    aria-label={name}
+                    checked={info.streams.includes(item.id)}
+                    disabled={busy}
+                    onCheckedChange={(on) => void run(() => viewSource(ref, item.id, on))}
+                  />
+                </Row>
+              );
+            })}
+          </Section>
         </div>
       ) : null}
       {spec.html ? (
         bundle ? (
-          <div className="flex min-h-0 flex-1 overflow-hidden rounded-lg border">
+          <div className="flex min-h-0 flex-1">
             <SandboxFrame
               bundle={bundle}
               data={data}
@@ -116,11 +119,13 @@ function DataList({ data }: { data: ViewData | null }) {
     )
     .sort((a, b) => a.order - b.order);
   return (
-    <div className="min-h-0 flex-1 overflow-auto text-sm">
-      {data.value != null ? <pre className="whitespace-pre-wrap">{JSON.stringify(data.value, null, 2)}</pre> : null}
+    <div className="mx-auto min-h-0 w-full max-w-184 flex-1 space-y-2 overflow-auto px-9 py-3 text-sm">
+      {data.value != null ? (
+        <pre className="whitespace-pre-wrap text-muted-foreground text-xs">{JSON.stringify(data.value, null, 2)}</pre>
+      ) : null}
       {samples.map((item) => (
         <p key={item.order}>
-          {item.speaker ? `${item.speaker}：` : ""}
+          {item.speaker ? <span className="me-2 text-muted-foreground">{item.speaker}</span> : null}
           {item.text}
         </p>
       ))}
