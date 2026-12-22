@@ -726,24 +726,34 @@ func (a *app) doStop(recID uint64, note string) {
 		a.mu.Unlock()
 		return
 	}
-	a.rec = nil
 	if rec.timer != nil {
 		rec.timer.Stop()
 	}
+	a.mu.Unlock()
+	dur := time.Since(rec.started)
+
+	// 宿主把最后一段声音送完才回 result，在那之前 a.rec 要留着接收，否则会丢掉尾音。
+	_, stopErr := a.client.callRaw("microphone.stop", map[string]any{})
+
+	a.mu.Lock()
+	if a.rec != rec {
+		a.mu.Unlock()
+		return
+	}
+	a.rec = nil
 	if rec.liveQueue != nil {
 		close(rec.liveQueue)
 		rec.liveQueue = nil
 	}
 	pcm := append([]byte(nil), rec.pcm.Bytes()...)
-	started, peak, set, model := rec.started, rec.peak, rec.set, rec.model
+	peak, set, model := rec.peak, rec.set, rec.model
 	liveDone, liveID, liveBroken := rec.liveDone, rec.liveID, rec.liveBroken
 	a.mu.Unlock()
 
-	if _, err := a.client.callRaw("microphone.stop", map[string]any{}); err != nil {
-		a.fail("录音中断：" + err.Error())
+	if stopErr != nil {
+		a.fail("录音中断：" + stopErr.Error())
 		return
 	}
-	dur := time.Since(started)
 	if dur < minRecording {
 		if liveID != "" {
 			_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": liveID})

@@ -65,9 +65,10 @@ type process struct {
 	lastStream uint64
 	aliasKey   []byte
 
-	micMu   sync.Mutex
-	micStop func() error
-	micDone chan struct{}
+	micMu      sync.Mutex
+	micStop    func() error
+	micDone    chan struct{} // 录音已停，转发协程送完剩下的就退出
+	micDrained chan struct{} // 转发协程已退出
 
 	liveMu   sync.Mutex
 	lives    map[string]*liveSession
@@ -159,7 +160,7 @@ func (h *pluginHost) stopLocked(p *installed) {
 		h.closeStream(s)
 	}
 	h.stopLives(r)
-	h.stopMicrophone(r)
+	_, _ = h.stopMicrophone(r)
 }
 func (h *pluginHost) failed(r *process, reason string) {
 	h.mu.Lock()

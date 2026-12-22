@@ -71,10 +71,9 @@ func (h *pluginHost) callCapability(r *process, method string, params json.RawMe
 	case "microphone.start":
 		return h.startMicrophone(r, params)
 	case "microphone.stop":
-		if err := h.stopMicrophone(r); err != nil {
-			return nil, err
-		}
-		return nil, nil
+		drained, err := h.stopMicrophone(r)
+		<-drained
+		return nil, err
 	case "hotkey.status":
 		return h.pluginHotkeyStatus(r, params)
 	case "hotkey.subscribe":
@@ -321,18 +320,22 @@ func (h *pluginHost) deliverOutput(parent context.Context, params json.RawMessag
 	return map[string]any{"summary": del.Summary, "warning": del.Warning}, nil
 }
 
-func (h *pluginHost) stopMicrophone(r *process) error {
+// stopMicrophone 先停录音，再让转发协程把已经录到的声音送完。drained 关闭时，
+// 最后一段已排进插件的发送队列，之后回的 result 一定排在它后面。
+// 持有 h.mu 时不能等 drained：转发协程也要用这把锁。
+func (h *pluginHost) stopMicrophone(r *process) (drained <-chan struct{}, err error) {
 	r.micMu.Lock()
-	stop, done := r.micStop, r.micDone
-	r.micStop, r.micDone = nil, nil
+	stop, done, sent := r.micStop, r.micDone, r.micDrained
+	r.micStop, r.micDone, r.micDrained = nil, nil, nil
 	r.micMu.Unlock()
-	if done != nil {
-		close(done)
-	}
 	if stop == nil {
-		return nil
+		none := make(chan struct{})
+		close(none)
+		return none, nil
 	}
-	return stop()
+	err = stop()
+	close(done)
+	return sent, err
 }
 
 func (h *pluginHost) startMicrophone(r *process, params json.RawMessage) (any, error) {
@@ -346,8 +349,9 @@ func (h *pluginHost) startMicrophone(r *process, params json.RawMessage) (any, e
 	if h.core.recorder == nil {
 		return nil, errors.New("宿主没有录音设备")
 	}
-	_ = h.stopMicrophone(r)
-	done := make(chan struct{})
+	old, _ := h.stopMicrophone(r)
+	<-old
+	done, drained := make(chan struct{}), make(chan struct{})
 	frames := make(chan []byte, 64)
 	stop, err := h.core.recorder.Record(p.Device, p.Rate, func(pcm []byte) {
 		if len(pcm) == 0 {
@@ -363,22 +367,34 @@ func (h *pluginHost) startMicrophone(r *process, params json.RawMessage) (any, e
 		return nil, err
 	}
 	r.micMu.Lock()
-	r.micStop, r.micDone = stop, done
+	r.micStop, r.micDone, r.micDrained = stop, done, drained
 	r.micMu.Unlock()
+	push := func(pcm []byte) {
+		raw, _ := json.Marshal(base64.StdEncoding.EncodeToString(pcm))
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if r.p.run == r && r.ctx.Err() == nil {
+			h.queue(r, delivery{msg: plugin.Message{Op: "audio", ID: "microphone", Value: raw}})
+		}
+	}
 	h.workers.Go(func() {
+		defer close(drained)
 		for {
 			select {
-			case <-done:
-				return
 			case <-r.ctx.Done():
 				return
 			case pcm := <-frames:
-				raw, _ := json.Marshal(base64.StdEncoding.EncodeToString(pcm))
-				h.mu.Lock()
-				if r.p.run == r && r.ctx.Err() == nil {
-					h.queue(r, delivery{msg: plugin.Message{Op: "audio", ID: "microphone", Value: raw}})
+				push(pcm)
+			case <-done:
+				// 录音已停，不会再有新的，送完剩下的就结束。
+				for {
+					select {
+					case pcm := <-frames:
+						push(pcm)
+					default:
+						return
+					}
 				}
-				h.mu.Unlock()
 			}
 		}
 	})

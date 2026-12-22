@@ -27,7 +27,7 @@
 | `models` | `models.transcribe.list` 列出识别模型；`models.transcribe` 整段识别（`profile`、`language`、`rate`、`pcm` 的 base64）；边说边出字用 `models.transcribe.start`（`profile`、`language`、`rate`）拿会话编号，`models.transcribe.write` 送 PCM，`models.transcribe.finish` 取定稿，`models.transcribe.cancel` 放弃。预览由宿主用 `{"op":"transcript","id":会话编号,"value":{"text":…,"final":…}}` 推来 |
 | `output` | `output.copy`、`output.paste` 把 `text` 送剪贴板或当前窗口，返回 `summary` 和 `warning`，不告诉插件用了哪个工具 |
 | `notify` | `notify.show` 发桌面通知；窗口打开时宿主不会重复弹 |
-| `microphone` | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止 |
+| `microphone` | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止，已录到的声音全部推完才回结果 |
 | `hotkey` | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
 
 [`dictate`](../../app/plugins/dictate) 是用到全部这些能力的例子。
