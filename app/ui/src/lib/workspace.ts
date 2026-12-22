@@ -105,14 +105,6 @@ export const scopeLabels: Record<string, string> = {
   public: "公共区域",
 };
 
-export const capabilityLabels: Record<string, { title: string; description: string }> = {
-  models: { title: "模型", description: "调用本机配置的识别模型。" },
-  output: { title: "文字输出", description: "写入剪贴板或当前窗口。" },
-  notify: { title: "桌面通知", description: "窗口关着时发送通知。" },
-  microphone: { title: "麦克风", description: "使用麦克风录音。" },
-  hotkey: { title: "全局热键", description: "注册并接收全局热键。" },
-};
-
 export function formatTime(value?: string): string {
   if (!value) return "";
   const date = new Date(value);

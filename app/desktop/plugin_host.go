@@ -70,15 +70,14 @@ type process struct {
 	micDone    chan struct{} // 录音已停，转发协程送完剩下的就退出
 	micDrained chan struct{} // 转发协程已退出
 
-	liveMu   sync.Mutex
-	lives    map[string]*liveSession
-	liveNext uint64
+	models map[string]*modelCall // 进行中的模型调用，由 h.mu 保护
 }
 type delivery struct {
 	msg plugin.Message
 	// 涉及正文时在真正写入前复查，防止停用、切源、暂停后队列里的旧内容继续发。
 	sub                     *subscription
 	stream, epoch, revision uint64
+	sent                    chan struct{} // 非空时，处理完这一条就关闭
 }
 
 func newPluginHost(ctx context.Context, dir string, notify func(string, any)) *pluginHost {
@@ -159,7 +158,6 @@ func (h *pluginHost) stopLocked(p *installed) {
 	for _, s := range r.inputs {
 		h.closeStream(s)
 	}
-	h.stopLives(r)
 	_, _ = h.stopMicrophone(r)
 }
 func (h *pluginHost) failed(r *process, reason string) {
@@ -313,6 +311,9 @@ func (h *pluginHost) write(r *process, w io.WriteCloser) {
 			if allowed && enc.Encode(d.msg) != nil {
 				h.failed(r, "插件连接已关闭")
 				return
+			}
+			if d.sent != nil {
+				close(d.sent)
 			}
 		}
 	}

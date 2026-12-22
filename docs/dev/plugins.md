@@ -9,28 +9,43 @@
 - 发布附件是 `.zip`，文件名按 `-`、`_`、`.` 分词后要同时带当前系统和架构，例如 `my-plugin-linux-amd64.zip`；别名 `darwin`/`macos`、`amd64`/`x86_64`、`arm64`/`aarch64` 也认。平台不匹配或同时有多个匹配包时拒绝安装。
 - 包内必须是根目录下的平铺普通文件（至少含 `plugin.json`），不能有子目录、符号链接或重名文件，文件数、大小上限与下面的安装规则一致。
 - 下载时核对 GitHub Release 给附件提供的 `sha256:` 摘要，或同一次发布里的 `SHA256SUMS` / `checksums.txt` / `checksums` / `sha256.txt` 校验文件；两者都没有就拒绝安装。文件大小也要与发布记录一致。
-- 安装成功后记录来源仓库、tag、提交（能查到就记）和附件摘要（`PluginState.source`）。更新由用户再次选择 Release 触发：同一仓库的新版本会保留原有设置和能力授权，补上新设置的默认值，不自动追 HEAD 或默认分支。
+- 安装成功后记录来源仓库、tag、提交（能查到就记）和附件摘要（`PluginState.source`）。更新由用户再次选择 Release 触发：同一仓库的新版本会保留原有设置，补上新设置的默认值，不自动追 HEAD 或默认分支。
 - 每个插件占一个标识；从别的仓库或本地目录装同标识插件会要求先移除。`plugin.json` 的 `version` 仍是插件协议版本，Release tag 是插件发布版本，不要把两者混用。
 
 把包含 `plugin.json` 的本机目录绝对路径交给 `installPlugin` 只是**开发时从本地目录加载**，不作为普通用户的安装入口。只复制清单、可选的入口程序和各页声明的文件，都要是目录根部的普通文件。清单上限 64 KiB，程序上限 256 MiB，页面文件用 UTF-8，每个最多 2 MiB，共计最多 4 MiB。文件名使用英文字母或数字开头，后续允许字母、数字、点、下划线、连字符，最多 80 个字符。带旧版 `width`、`height` 或 `overlay` 字段的清单会被拒绝，Vox 现在不开独立窗口和悬浮层，需要时由插件进程自己开。
 
-安装后默认停用。启用状态、普通设置、能力授权和暂停状态会保存。内容授权和会话在重启后失效。改变进程插件的设置或能力授权会重启进程并撤销旧的内容授权。
+安装后默认停用。启用状态、普通设置和暂停状态会保存。内容授权和会话在重启后失效。改变进程插件的设置会重启进程并撤销旧的内容授权。
 
-**只启用可信插件，并且逐项授权能力。** 清单里的 `capabilities` 只表示插件声明要用哪些宿主能力，安装或启用插件不会自动授权；用户通过 `setPluginCapabilities` 传完整的已授权列表（没声明的能力会被拒绝），未授权的调用会被拒绝。撤销能力会重启插件进程，正在使用的麦克风、热键、识别会话和回退的发送随之清理。可执行程序以当前系统用户身份运行，可以访问该用户的文件和网络，脚本需要系统有相应的解释器。Vox 不通过接口提供模型密钥。设置以明文保存并回显，只填普通选项或私有凭证路径。暂停控制的是 Vox 交给外发去向的内容。已经交付的数据、游戏自身的语音和插件独立发出的网络请求不受它控制。
+**只启用可信插件。** 启用就表示信任它：它可以直接用你配置的模型（会产生费用）、麦克风、热键、剪贴板和通知，不再逐项授权。停用插件会停掉它正在用的麦克风、热键和模型调用。可执行程序以当前系统用户身份运行，可以访问该用户的文件和网络，脚本需要系统有相应的解释器。Vox 不通过接口提供模型密钥。设置以明文保存并回显，只填普通选项或私有凭证路径。暂停控制的是 Vox 交给外发去向的内容。已经交付的数据、游戏自身的语音和插件独立发出的网络请求不受它控制。
 
-### 宿主能力
+### 调用 Vox 的功能
 
-插件通过协议消息 `{"op":"call","call":编号,"method":"能力.方法","value":参数}` 请求宿主能力，宿主回 `{"op":"result","call":编号,"value":结果}` 或 `error`。每一项都要在清单 `capabilities` 里声明并由用户授权；方法名和参数不到位时直接报错，不悄悄忽略。
+插件发 `{"op":"call","call":编号,"method":方法名,"value":参数}`，Vox 回 `{"op":"result","call":编号,"value":结果}` 或 `error`。清单里不用声明。方法名或参数不对时直接报错，不悄悄忽略。
 
-| 能力 | 方法和用途 |
+| 功能 | 方法 |
 | --- | --- |
-| `models` | `models.transcribe.list` 列出识别模型；`models.transcribe` 整段识别（`profile`、`language`、`rate`、`pcm` 的 base64）；边说边出字用 `models.transcribe.start`（`profile`、`language`、`rate`）拿会话编号，`models.transcribe.write` 送 PCM，`models.transcribe.finish` 取定稿，`models.transcribe.cancel` 放弃。预览由宿主用 `{"op":"transcript","id":会话编号,"value":{"text":…,"final":…}}` 推来 |
-| `output` | `output.copy`、`output.paste` 把 `text` 送剪贴板或当前窗口，返回 `summary` 和 `warning`，不告诉插件用了哪个工具 |
-| `notify` | `notify.show` 发桌面通知；窗口打开时宿主不会重复弹 |
-| `microphone` | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止，已录到的声音全部推完才回结果 |
-| `hotkey` | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
+| 模型 | `model.list`、`model.open`、`model.send`、`model.end`、`model.cancel`，见[按名字调用模型](#按名字调用模型) |
+| 文字输出 | `output.copy`、`output.paste` 把 `text` 送剪贴板或当前窗口，返回 `summary` 和 `warning`，不告诉插件用了哪个工具 |
+| 通知 | `notify.show` 发桌面通知；窗口打开时宿主不会重复弹 |
+| 麦克风 | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止，已录到的声音全部推完才回结果 |
+| 全局热键 | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
 
-[`dictate`](../../app/plugins/dictate) 是用到全部这些能力的例子。
+[`dictate`](../../app/plugins/dictate) 是用到全部这些功能的例子。
+
+### 按名字调用模型
+
+插件只写模型名，Vox 找到配了它的渠道、带上密钥去调用。插件看不到渠道和密钥。几个渠道有同名模型时，用排在最前面、能用的那个；没有就报错，不换成别的模型。文本、识别、翻译都是同一套：
+
+```json
+{"op":"call","call":1,"method":"model.open","id":"rec-1","value":{"model":"qwen-audio-3.1-asr-flash","mode":"unary","params":{"source_language":"zh"}}}
+{"op":"call","call":2,"method":"model.send","id":"rec-1","value":{"kind":"audio","data":"base64 的 PCM16"}}
+{"op":"call","call":3,"method":"model.end","id":"rec-1","value":null}
+```
+
+- `id` 由插件起，同时进行的调用不能重名，最多 16 个。`mode` 是 `unary`（一次给全部结果）、`stream`（边出边给）或 `duplex`（边送边出）。`params` 是这次调用的参数，识别和翻译的参数名见 [ability.go](../../contract/ability.go)。
+- `model.open` 返回 `spec`，写明模型要的声音格式等。`model.list` 列出配置过的模型，每项有 `model`、`title`、`spec`，用不了的带 `unavailable` 原因。
+- `model.send` 的 `value` 是一帧，格式同[自家网关](protocol.md)的 JSON 帧：声音和图片用 `data`，文字用 `text`。按发送顺序处理，处理完才回 `result`。积压超过 64 条会报错，请等前面的结果回来再送。
+- 输出用 `{"op":"model","id":"rec-1","value":帧}` 推来。最后一定有一条 `{"op":"modelEnd","id":"rec-1"}`，失败时带 `error`，服务商报错另带分类 `code`（如 `auth`、`rate_limit`）。`model.cancel` 提前结束，之后也会收到 `modelEnd`。
 
 ## 从 Go 宿主调用
 
@@ -44,7 +59,6 @@
 | `pluginReleases` | `{"repo":"owner/repo"}`，列出该 GitHub 仓库的发布版本和附件 |
 | `installPluginRelease` | `{"repo":"owner/repo","tag":"v1.2.0"}`；`tag` 可省略用 latest，按当前平台校验并安装或更新 |
 | `configurePlugin` | `id` 和 `settings`，按清单提供完整的字符串设置 |
-| `setPluginCapabilities` | `id` 和 `capabilities` 完整列表，用户逐项授权宿主能力；传空数组撤销全部 |
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
 | `planOutput` | 使用和 `bindOutput` 相同的参数，`stream` 必须非零。只检查指定输入和能力，返回 [OutputPlan](../../app/desktop/output_plan.go) |
@@ -211,7 +225,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
 - 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
-- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码，有对外去向时还会直接显示在总览里。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
+- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码，有对外去向时还会直接显示在总览里。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
 
 ## 消息
 

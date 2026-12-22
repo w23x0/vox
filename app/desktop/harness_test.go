@@ -238,7 +238,7 @@ type harness struct {
 	dir     string
 	mu      sync.Mutex
 	notes   []string
-	profile string
+	model   string
 	channel string
 }
 
@@ -279,7 +279,7 @@ func newHarness(t *testing.T) *harness {
 		"models": []map[string]string{{"id": "qwen-audio-3.1-asr-flash"}, {"id": "qwen-plus"}},
 	}})
 	h.channel = res.(map[string]any)["id"].(string)
-	h.profile = h.channel + "/qwen-audio-3.1-asr-flash"
+	h.model = "qwen-audio-3.1-asr-flash"
 	h.call("setKey", map[string]string{"id": h.channel, "key": "sk-test-123"})
 	return h
 }

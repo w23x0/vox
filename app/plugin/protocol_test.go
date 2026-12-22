@@ -35,3 +35,24 @@ func TestPortFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestModelSetting(t *testing.T) {
+	m := Manifest{Version: Version, ID: "x", Name: "测试", Views: []View{{ID: "v", Name: "页", Accepts: []string{"text"}}}}
+	check := func(s Setting, ok bool) {
+		t.Helper()
+		m.Settings = []Setting{s}
+		if err := m.Validate(); (err == nil) != ok {
+			t.Fatalf("%+v：%v", s, err)
+		}
+	}
+	s := Setting{ID: "model", Label: "模型", Kind: "model", Models: []string{"a", "b"}}
+	check(s, true)
+	if s.Initial() != "a" || !s.Accepts("b") || s.Accepts("c") || s.Accepts("") {
+		t.Fatal("只能从列出的模型里选，缺省是第一个")
+	}
+	check(Setting{ID: "model", Label: "模型", Kind: "model"}, false)
+	check(Setting{ID: "model", Label: "模型", Kind: "model", Models: []string{"a", "a"}}, false)
+	check(Setting{ID: "model", Label: "模型", Kind: "model", Models: []string{"a"}, Default: "b"}, false)
+	check(Setting{ID: "t", Label: "文字", Models: []string{"a"}}, false)
+	check(Setting{ID: "t", Label: "文字", Kind: "toggle"}, false)
+}

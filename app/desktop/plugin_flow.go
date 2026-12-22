@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"time"
 
@@ -140,10 +139,17 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 	switch m.Op {
 	case "call":
 		if m.Call == 0 || m.Method == "" || !json.Valid(m.Value) {
-			return errors.New("能力调用缺少编号、方法或有效参数")
+			return errors.New("调用缺少编号、方法或有效参数")
 		}
-		call, method, value := m.Call, m.Method, slices.Clone(m.Value)
-		h.workers.Go(func() { h.runCapability(r, call, method, value) })
+		switch m.Method {
+		case "model.send":
+			h.sendModel(r, m.ID, modelInput{call: m.Call, value: m.Value})
+		case "model.end":
+			h.sendModel(r, m.ID, modelInput{call: m.Call})
+		default:
+			h.workers.Go(func() { h.runCall(r, m) })
+		}
+		return nil
 	case "status":
 		if !plugin.Label(m.Status, 512) {
 			return errors.New("无效的插件状态")

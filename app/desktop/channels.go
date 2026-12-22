@@ -12,7 +12,6 @@ import (
 	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
-	"github.com/w23x0/Vox/transcribe"
 )
 
 // 渠道（协议 + 地址 + 密钥 → 模型）的增删改走底座库的 channel 包：同一份文件、同样的 0600 权限和「坏文件不覆盖」。
@@ -46,21 +45,12 @@ type ModelInfo struct {
 	Unavailable string `json:"unavailable,omitempty"` // 为什么打不开；空 = 可用
 }
 
-// TranscribeModel 是能做语音输入（整段识别）的一个模型。
-type TranscribeModel struct {
-	Profile      string   `json:"profile"`
-	Label        string   `json:"label"` // 渠道名 / 模型名
-	Languages    []string `json:"languages,omitempty"`
-	AutoLanguage bool     `json:"autoLanguage"`
-	AnyLanguage  bool     `json:"anyLanguage,omitempty"`
-	Rate         int      `json:"rate"`
-	Realtime     bool     `json:"realtime,omitempty"` // 能边说边出字（声明了 Duplex 识别）
-	Unavailable  string   `json:"unavailable,omitempty"`
-}
-
-func (m TranscribeModel) canLanguage(lang string) bool {
-	t := contract.Transcribe{Languages: m.Languages, AutoLanguage: m.AutoLanguage, AnyLanguage: m.AnyLanguage}
-	return t.CanLanguage(lang)
+// AvailableModel 是一个配置过的模型。不带渠道和密钥，插件和界面都按模型名使用它。
+type AvailableModel struct {
+	Model       string         `json:"model"`
+	Title       string         `json:"title,omitempty"`
+	Spec        *contract.Spec `json:"spec,omitempty"`        // 能做什么、收发什么格式；driver 没声明时为空
+	Unavailable string         `json:"unavailable,omitempty"` // 为什么用不了；空 = 可用
 }
 
 // built 是一次重建的结果。
@@ -69,7 +59,8 @@ type built struct {
 	stamp        string // 重建时两个配置文件的修改时间和大小：变了（别处改过）就重建
 	state        ChannelsState
 	chs          []channel.Channel
-	models       []TranscribeModel
+	entries      []channel.Entry
+	models       []AvailableModel // 同名的只列会用到的那个
 	translations []TranslationModel
 }
 
@@ -105,10 +96,10 @@ func newTenant() (*engine.Engine, *engine.Tenant, error) {
 	return eng, t, err
 }
 
-// rebuild 重读渠道和密钥，换掉租户里的模型，算出能做语音输入的模型。调用方持有 c.chMu。
+// rebuild 重读渠道和密钥，换掉租户里的模型，列出配置过的模型。调用方持有 c.chMu。
 // notify：推 changed 事件（界面里改的要推；读状态时发现文件变了顺手重建的不推，免得界面刷新又触发刷新）。
 func (c *Core) rebuild(notify bool) {
-	b := &built{generation: rand.Text(), stamp: c.fileStamp(), state: ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}, models: []TranscribeModel{}}
+	b := &built{generation: rand.Text(), stamp: c.fileStamp(), state: ChannelsState{Dir: c.store.Dir(), List: []ChannelInfo{}}, models: []AvailableModel{}}
 	defer func() {
 		c.built.Store(b)
 		if notify {
@@ -132,12 +123,14 @@ func (c *Core) rebuild(notify bool) {
 		b.state.Error = "模型配置换不上：" + err.Error()
 	}
 	why := map[string]string{}
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if kerr != nil && e.Unavailable == "未填写密钥" {
 			e.Unavailable = "密钥文件读不出来"
 		}
 		why[e.Profile] = e.Unavailable
 	}
+	b.entries = entries
 	for _, ch := range chs {
 		info := ChannelInfo{ID: ch.ID, Name: ch.Name, Driver: ch.Driver, Endpoint: ch.Endpoint, Key: keys[ch.ID] != "", Models: []ModelInfo{}}
 		for _, m := range ch.Models {
@@ -147,16 +140,14 @@ func (c *Core) rebuild(notify bool) {
 			if model, ok := translationModel(p, ch.Name+" / "+m.Label(), why[p], spec); ok {
 				b.translations = append(b.translations, model)
 			}
-			if tm, ok := transcribeModel(ch, m, why[p], spec); ok {
-				b.models = append(b.models, tm)
-			}
+			b.addModel(AvailableModel{Model: m.ID, Title: m.Title, Spec: spec, Unavailable: why[p]})
 		}
 		b.state.List = append(b.state.List, info)
 	}
 }
 
 // channelSpec 读取模型的能力。打得开的看租户里的 Spec；打不开的（多半是没填密钥）
-// 用一把占位密钥单独打开一次看它声明了什么（只是读声明，不连网），这样没填密钥的识别模型也能列出来、说明原因。
+// 用一把占位密钥单独打开一次看它声明了什么（只是读声明，不连网），这样没填密钥的模型也能列出来、说明原因。
 func (c *Core) channelSpec(ch channel.Channel, m channel.Model, unavailable string) *contract.Spec {
 	p := channel.ProfileName(ch.ID, m.ID)
 	var spec *contract.Spec
@@ -179,21 +170,16 @@ func (c *Core) channelSpec(ch channel.Channel, m channel.Model, unavailable stri
 	return spec
 }
 
-func transcribeModel(ch channel.Channel, m channel.Model, unavailable string, spec *contract.Spec) (TranscribeModel, bool) {
-	p := channel.ProfileName(ch.ID, m.ID)
-	if spec == nil || spec.Transcribe == nil || !slices.Contains(spec.Modes, contract.Unary) || spec.AudioIn == nil {
-		return TranscribeModel{}, false
+// addModel 记下一个模型。同名的只留第一个能用的，和 channel.Pick 选的一致。
+func (b *built) addModel(m AvailableModel) {
+	i := slices.IndexFunc(b.models, func(o AvailableModel) bool { return o.Model == m.Model })
+	switch {
+	case i < 0:
+		b.models = append(b.models, m)
+	case b.models[i].Unavailable != "" && m.Unavailable == "":
+		b.models[i] = m
 	}
-	tm := TranscribeModel{Profile: p, Label: ch.Name + " / " + m.Label(), Languages: spec.Transcribe.Languages,
-		AutoLanguage: spec.Transcribe.AutoLanguage, AnyLanguage: spec.Transcribe.AnyLanguage, Rate: spec.AudioIn.Rate,
-		Realtime: transcribe.CanStream(spec), Unavailable: unavailable}
-	if tm.Unavailable == "" && (spec.AudioIn.Codec != contract.CodecPCM16 || spec.AudioIn.Channels != 1) {
-		tm.Unavailable = "录音格式不适配（需要 16 位单声道 PCM 输入）"
-	}
-	return tm, true
 }
-
-func (c *Core) transcribeModels() []TranscribeModel { return c.current().models }
 
 func (c *Core) currentTenant() *engine.Tenant { return c.tenant }
 

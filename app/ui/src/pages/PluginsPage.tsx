@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { ChevronDown, Download, FolderOpen, Trash2 } from "lucide-react";
 import { errorMessage, useAppState } from "@/framework/app-state";
-import { formatTime, manifestNeedsProcess, capabilityLabels } from "@/lib/workspace";
+import { formatTime, manifestNeedsProcess } from "@/lib/workspace";
+import { ModelSelect } from "@/components/ModelSelect";
 import { PageHeader } from "@/components/PageHeader";
 import type { PluginRelease, PluginState } from "@/types";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -23,20 +24,17 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 
 function PluginCard({ plugin }: { plugin: PluginState }) {
   const { callWorkspace } = useAppState();
   const manifest = plugin.manifest;
   const settings = manifest.settings ?? [];
-  const orderedCaps = manifest.capabilities ?? [];
-  const hasDetails = settings.length > 0 || orderedCaps.length > 0;
+  const hasDetails = settings.length > 0;
   const [open, setOpen] = useState(false);
   const [enabledBusy, setEnabledBusy] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -45,20 +43,13 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
   const [localMessage, setLocalMessage] = useState("");
   const [settingsDraft, setSettingsDraft] = useState<Record<string, string>>(plugin.settings ?? {});
   const [settingsBusy, setSettingsBusy] = useState(false);
-  const [capsDraft, setCapsDraft] = useState<string[]>(plugin.grantedCapabilities ?? []);
-  const [capsBusy, setCapsBusy] = useState(false);
 
   const settingsKey = JSON.stringify(plugin.settings ?? {});
-  const capsKey = (plugin.grantedCapabilities ?? []).join(",");
   useEffect(() => {
     setSettingsDraft(plugin.settings ?? {});
   }, [settingsKey, plugin.settings]);
-  useEffect(() => {
-    setCapsDraft(plugin.grantedCapabilities ?? []);
-  }, [capsKey, plugin.grantedCapabilities]);
 
   const dirtySettings = JSON.stringify(settingsDraft) !== settingsKey;
-  const dirtyCaps = orderedCaps.filter((cap) => capsDraft.includes(cap)).join(",") !== capsKey;
   const hasEntry = manifestNeedsProcess(manifest);
   const source = plugin.source?.repo
     ? `${plugin.source.repo}${plugin.source.tag ? ` @ ${plugin.source.tag}` : ""}`
@@ -92,22 +83,6 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
       setLocalError(errorMessage(err));
     } finally {
       setSettingsBusy(false);
-    }
-  };
-
-  const saveCapabilities = async () => {
-    if (capsBusy) return;
-    setCapsBusy(true);
-    setLocalError("");
-    setLocalMessage("");
-    try {
-      const complete = orderedCaps.filter((cap) => capsDraft.includes(cap));
-      await callWorkspace("setPluginCapabilities", { id: manifest.id, capabilities: complete });
-      setLocalMessage("授权已保存，插件已重启。");
-    } catch (err) {
-      setLocalError(errorMessage(err));
-    } finally {
-      setCapsBusy(false);
     }
   };
 
@@ -227,17 +202,28 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
                       return (
                         <Field key={setting.id}>
                           <FieldLabel htmlFor={inputId}>{setting.label}</FieldLabel>
-                          <Input
-                            id={inputId}
-                            placeholder={setting.kind === "language" ? "如 zh、en；留空自动识别" : setting.default ?? ""}
-                            value={settingsDraft[setting.id] ?? ""}
-                            onChange={(event) =>
-                              setSettingsDraft((current) => ({
-                                ...current,
-                                [setting.id]: event.target.value,
-                              }))
-                            }
-                          />
+                          {setting.kind === "model" ? (
+                            <ModelSelect
+                              id={inputId}
+                              names={setting.models ?? []}
+                              value={settingsDraft[setting.id] ?? ""}
+                              onChange={(next) =>
+                                setSettingsDraft((current) => ({ ...current, [setting.id]: next }))
+                              }
+                            />
+                          ) : (
+                            <Input
+                              id={inputId}
+                              placeholder={setting.kind === "language" ? "如 zh、en；留空自动识别" : setting.default ?? ""}
+                              value={settingsDraft[setting.id] ?? ""}
+                              onChange={(event) =>
+                                setSettingsDraft((current) => ({
+                                  ...current,
+                                  [setting.id]: event.target.value,
+                                }))
+                              }
+                            />
+                          )}
                           {setting.hint ? <FieldDescription>{setting.hint}</FieldDescription> : null}
                         </Field>
                       );
@@ -252,60 +238,6 @@ function PluginCard({ plugin }: { plugin: PluginState }) {
                       variant={dirtySettings ? "default" : "outline"}
                     >
                       保存设置
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-
-              {settings.length > 0 && orderedCaps.length > 0 ? <Separator /> : null}
-
-              {orderedCaps.length > 0 ? (
-                <div className="flex flex-col gap-3">
-                  <div>
-                    <h3 className="font-medium text-sm">能力授权</h3>
-                    <p className="text-muted-foreground text-xs">逐项授权；撤销后插件会重启。</p>
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {orderedCaps.map((cap) => {
-                      const label = capabilityLabels[cap] ?? { title: cap, description: "" };
-                      const checked = capsDraft.includes(cap);
-                      return (
-                        <label
-                          className="flex cursor-pointer items-start gap-2 rounded-md p-2 hover:bg-accent"
-                          key={cap}
-                        >
-                          <Checkbox
-                            checked={checked}
-                            onCheckedChange={(next) =>
-                              setCapsDraft((current) =>
-                                next ? [...new Set([...current, cap])] : current.filter((item) => item !== cap),
-                              )
-                            }
-                          />
-                          <span className="min-w-0">
-                            <span className="flex items-center gap-2 text-sm">
-                              {label.title}
-                              <span className="font-mono text-muted-foreground text-xs">{cap}</span>
-                            </span>
-                            {label.description ? (
-                              <span className="mt-0.5 block text-muted-foreground text-xs">
-                                {label.description}
-                              </span>
-                            ) : null}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                  <div>
-                    <Button
-                      disabled={!dirtyCaps}
-                      loading={capsBusy}
-                      onClick={() => void saveCapabilities()}
-                      size="sm"
-                      variant={dirtyCaps ? "default" : "outline"}
-                    >
-                      保存能力授权
                     </Button>
                   </div>
                 </div>

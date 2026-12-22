@@ -584,17 +584,16 @@ func (h *pluginHost) updateFromSource(dir string, m plugin.Manifest, source *plu
 	vals := map[string]string{}
 	for _, s := range m.Settings {
 		v, ok := oldVals[s.ID]
-		if !ok || !plugin.Label(v, 4096) || s.Kind == "language" && !plugin.Language(v) {
-			v = s.Default
+		if !ok || !s.Accepts(v) {
+			v = s.Initial()
 		}
 		vals[s.ID] = v
 	}
 	oldManifest, oldConfig := p.manifest, p.config
 	newConfig := pluginConfig{
-		Enabled:      p.config.Enabled,
-		Values:       vals,
-		Capabilities: filterCapabilities(m, p.config.Capabilities),
-		Source:       source,
+		Enabled: p.config.Enabled,
+		Values:  vals,
+		Source:  source,
 	}
 	h.stopLocked(p)
 	dst := h.dir(m.ID)

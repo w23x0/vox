@@ -112,7 +112,7 @@ cd app && go build -o ~/.local/bin/voxd ./cmd/voxd
 voxd                                  # 常驻，以下命令在另一个终端运行
 voxd key                              # 粘贴阿里云百炼的密钥，不会显示
 voxd status                           # voxd help 列出全部命令
-voxd call workspace                   # 查看已安装插件；安装、能力授权和 dictate 设置也走 call，见 docs/dev/plugins.md
+voxd call workspace                   # 查看已安装插件；安装、启用和设置也走 call，见 docs/dev/plugins.md
 ```
 
 ### 4. 插件验证

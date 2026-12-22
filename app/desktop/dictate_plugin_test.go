@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/w23x0/Vox/app/plugin"
 )
 
 type dictateView struct {
@@ -65,6 +67,9 @@ func dictatePackage(t *testing.T) string {
 	for _, name := range []string{"plugin.json", "dictate.html", "dictate.css", "dictate.js"} {
 		raw, err := os.ReadFile(filepath.Join("../plugins/dictate", name))
 		mustPlugin(t, err)
+		if name == "plugin.json" {
+			raw = withTestSettings(t, raw)
+		}
 		mustPlugin(t, os.WriteFile(filepath.Join(dir, name), raw, 0o600))
 	}
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "dictate"), "../plugins/dictate")
@@ -72,6 +77,22 @@ func dictatePackage(t *testing.T) string {
 		t.Fatal(err, string(out))
 	}
 	return dir
+}
+
+// withTestSettings 补上清单里暂时没开放的设置，好测插件里已有的行为；再加一个本地假服务用的实时模型。
+func withTestSettings(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var m plugin.Manifest
+	mustPlugin(t, json.Unmarshal(raw, &m))
+	m.Settings[0].Models = append(m.Settings[0].Models, "qwen3-asr-flash-realtime")
+	for id := range dictateSettings("", nil) {
+		if id != "model" {
+			m.Settings = append(m.Settings, plugin.Setting{ID: id, Label: id})
+		}
+	}
+	b, err := json.Marshal(m)
+	mustPlugin(t, err)
+	return b
 }
 
 func dictateSettings(model string, over map[string]string) map[string]string {
@@ -160,9 +181,8 @@ func TestDictatePluginFlow(t *testing.T) {
 	if id != "vox.dictate" {
 		t.Fatalf("插件标识不对：%s", id)
 	}
-	mustPlugin(t, ph.setCapabilities(id, []string{"models", "output", "notify", "microphone", "hotkey"}))
 	on := true
-	mustPlugin(t, ph.configure(id, &on, dictateSettings(h.profile, nil), false))
+	mustPlugin(t, ph.configure(id, &on, dictateSettings(h.model, nil), false))
 	ref := testView(t, ph, id)
 	if b, err := ph.viewBundle(ref); err != nil || b.HTML == "" || b.CSS == "" || b.Script == "" || !b.Interactive {
 		t.Fatalf("dictate 插件页面文件没有装进来：%+v %v", b, err)
@@ -192,7 +212,7 @@ func TestDictatePluginFlow(t *testing.T) {
 	}
 	entry := v.History.Entries[0]
 	if entry.Text != "你好 世界" || entry.Delivery != "已粘贴（ydotool）" || !strings.Contains(entry.Model, "qwen-audio-3.1-asr-flash") ||
-		entry.ID != v.Dictation.Last.EntryID || v.Model != h.profile {
+		entry.ID != v.Dictation.Last.EntryID || v.Model != h.model {
 		t.Fatalf("插件历史或页面状态不对：%+v %+v", entry, v)
 	}
 	histPath := filepath.Join(dataDir, "vox", "dictate", "history.jsonl")
@@ -221,7 +241,7 @@ func TestDictatePluginFlow(t *testing.T) {
 	awaitDictate(t, ph, ref, func(v dictateView) bool { return v.Problem != "" })
 
 	// 改设置会重启插件进程；保留录音后可从页面重新识别，只复制不粘贴。
-	mustPlugin(t, ph.configure(id, nil, dictateSettings(h.profile, map[string]string{
+	mustPlugin(t, ph.configure(id, nil, dictateSettings(h.model, map[string]string{
 		"output": "clipboard", "keepAudio": "true",
 	}), false))
 	old := ref.Instance
@@ -268,8 +288,8 @@ func TestDictatePluginFlow(t *testing.T) {
 	})
 	h.tools.take()
 
-	// 识别模型不存在时失败并调用宿主通知。
-	mustPlugin(t, ph.configure(id, nil, dictateSettings("nope/missing", map[string]string{
+	// 选的模型没有渠道配置时失败并调用宿主通知，不换成别的模型。
+	mustPlugin(t, ph.configure(id, nil, dictateSettings("qwen-audio-3.1-asr-flash-streaming", map[string]string{
 		"output": "history", "keepAudio": "true",
 	}), false))
 	old = ref.Instance
@@ -279,13 +299,13 @@ func TestDictatePluginFlow(t *testing.T) {
 	v = awaitDictate(t, ph, ref, func(v dictateView) bool {
 		return v.Dictation.Last != nil && !v.Dictation.Last.OK
 	})
-	if !strings.Contains(v.Dictation.Last.Message, "nope/missing") {
+	if !strings.Contains(v.Dictation.Last.Message, "qwen-audio-3.1-asr-flash-streaming") {
 		t.Fatalf("失败原因不对：%+v", v.Dictation.Last)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		found := false
 		for _, n := range h.notifications() {
-			if strings.Contains(n, "nope/missing") {
+			if strings.Contains(n, "qwen-audio-3.1-asr-flash-streaming") {
 				found = true
 			}
 		}
@@ -308,9 +328,8 @@ func TestDictatePluginSilenceStop(t *testing.T) {
 	pkg := dictatePackage(t)
 	id, err := ph.install(pkg)
 	mustPlugin(t, err)
-	mustPlugin(t, ph.setCapabilities(id, []string{"models", "output", "notify", "microphone", "hotkey"}))
 	on := true
-	settings := dictateSettings(h.profile, map[string]string{"output": "clipboard", "silenceStopMs": "600"})
+	settings := dictateSettings(h.model, map[string]string{"output": "clipboard", "silenceStopMs": "600"})
 	mustPlugin(t, ph.configure(id, &on, settings, false))
 	ref := testView(t, ph, id)
 

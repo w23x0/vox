@@ -17,7 +17,7 @@
 
 - [音频](audio)使用 PulseAudio 或提供 `pipewire-pulse` 的 PipeWire。全局热键使用 [GlobalShortcuts portal](shortcuts)。宿主只有在写入自启项或生成热键注册文件时才需要提供启动命令。
 - [dictate](plugins/dictate)是独立插件进程，通过宿主通用能力使用麦克风、识别、剪贴板 / 粘贴、通知和全局热键；支持整段和实时识别，实时中断后可重发整段，可能重复计费。Wayland 剪贴板用 `wl-copy`，自动粘贴还需要 `ydotool` 或 `wtype`。X11 使用 `xclip` 或 `xsel` 和 `xdotool`。
-- 渠道、密钥和插件配置默认在 `~/.config/vox/`；dictate 自己的历史和可选的最近一段原始录音在插件数据目录（`$XDG_DATA_HOME/vox/dictate/`）。插件设置只放普通选项或凭证路径，宿主能力要由用户逐项授权，详见[本机插件接口](../docs/dev/plugins.md)。
+- 渠道、密钥和插件配置默认在 `~/.config/vox/`；dictate 自己的历史和可选的最近一段原始录音在插件数据目录（`$XDG_DATA_HOME/vox/dictate/`）。插件设置只放普通选项或凭证路径，启用插件就表示信任它，详见[本机插件接口](../docs/dev/plugins.md)。
 
 ## 组合输入、处理和输出
 

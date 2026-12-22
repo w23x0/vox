@@ -125,8 +125,7 @@ func newHotkeyProc(t *testing.T, h *harness, id, action string) testHotkeyProc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &process{ctx: ctx, cancel: cancel, out: make(chan delivery, 16), p: &installed{
-		manifest: plugin.Manifest{Version: plugin.Version, ID: id, Name: "测试", Capabilities: []string{"hotkey"}},
-		config:   pluginConfig{Capabilities: []string{"hotkey"}},
+		manifest: plugin.Manifest{Version: plugin.Version, ID: id, Name: "测试"},
 	}}
 	r.p.run = r
 	t.Cleanup(func() {
@@ -138,7 +137,7 @@ func newHotkeyProc(t *testing.T, h *harness, id, action string) testHotkeyProc {
 		h.core.plugins.mu.Unlock()
 		_ = h.core.plugins
 	})
-	if _, err := h.core.plugins.callCapability(r, "hotkey.subscribe", json.RawMessage(`{"action":"`+action+`","description":"测试动作"}`)); err != nil {
+	if _, err := h.core.plugins.callHost(r, "hotkey.subscribe", "", json.RawMessage(`{"action":"`+action+`","description":"测试动作"}`)); err != nil {
 		t.Fatal(err)
 	}
 	return testHotkeyProc{r: r, out: r.out}
@@ -179,7 +178,7 @@ func TestHotkeyPortalActions(t *testing.T) {
 
 	// 用户取消：不算启用，返回原因。
 	fp.SetResponse(1)
-	if _, err := h.core.plugins.callCapability(one.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err == nil || !strings.Contains(err.Error(), "取消") {
+	if _, err := h.core.plugins.callHost(one.r, "hotkey.enable", "", json.RawMessage(`{"action":"talk","enabled":true}`)); err == nil || !strings.Contains(err.Error(), "取消") {
 		t.Fatalf("取消：%v", err)
 	}
 	st = hotkeyWait(t, h, func(s HotkeyState) bool { return s.Error != "" }, "test.one/talk")
@@ -189,7 +188,7 @@ func TestHotkeyPortalActions(t *testing.T) {
 
 	// 同意：绑定一个动作，按键经宿主转给订阅者。
 	fp.SetResponse(0)
-	got, err := h.core.plugins.callCapability(one.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`))
+	got, err := h.core.plugins.callHost(one.r, "hotkey.enable", "", json.RawMessage(`{"action":"talk","enabled":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,12 +207,12 @@ func TestHotkeyPortalActions(t *testing.T) {
 	if msg := nextHotkeyEvent(t, one); msg.Op != "hotkey" || msg.ID != "talk" || msg.Pressed {
 		t.Fatalf("松开事件不对：%+v", msg)
 	}
-	if _, err := h.core.plugins.callCapability(one.r, "hotkey.configure", json.RawMessage(`{"action":"talk"}`)); err != nil {
+	if _, err := h.core.plugins.callHost(one.r, "hotkey.configure", "", json.RawMessage(`{"action":"talk"}`)); err != nil {
 		t.Fatal(err)
 	}
 
 	// 第二个插件的动作也能独立订阅和启用，事件不串。
-	if _, err := h.core.plugins.callCapability(two.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err != nil {
+	if _, err := h.core.plugins.callHost(two.r, "hotkey.enable", "", json.RawMessage(`{"action":"talk","enabled":true}`)); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"test.one/talk", "test.two/talk"} {
@@ -233,7 +232,7 @@ func TestHotkeyPortalActions(t *testing.T) {
 	nextHotkeyEvent(t, two)
 
 	// 停用第一个：第二个仍有效；按下已停用的动作不产生事件。
-	if _, err := h.core.plugins.callCapability(one.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":false}`)); err != nil {
+	if _, err := h.core.plugins.callHost(one.r, "hotkey.enable", "", json.RawMessage(`{"action":"talk","enabled":false}`)); err != nil {
 		t.Fatal(err)
 	}
 	if st := h.core.hk.status("test.two/talk"); !st.Active {
@@ -249,7 +248,7 @@ func TestHotkeyUnsupported(t *testing.T) {
 	if st := h.core.hk.status("test.plugin/talk"); st.Supported || st.Reason == "" {
 		t.Fatalf("没有 portal：%+v", st)
 	}
-	if _, err := h.core.plugins.callCapability(p.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err == nil {
+	if _, err := h.core.plugins.callHost(p.r, "hotkey.enable", "", json.RawMessage(`{"action":"talk","enabled":true}`)); err == nil {
 		t.Fatal("没有 portal 时启用应当报错")
 	}
 }
@@ -272,10 +271,10 @@ func TestHotkeyVersion1(t *testing.T) {
 		t.Fatalf("版本 1：%+v", st)
 	}
 	p := newHotkeyProc(t, h, "test.plugin", "talk")
-	if _, err := h.core.plugins.callCapability(p.r, "hotkey.enable", json.RawMessage(`{"action":"talk","enabled":true}`)); err != nil {
+	if _, err := h.core.plugins.callHost(p.r, "hotkey.enable", "", json.RawMessage(`{"action":"talk","enabled":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.core.plugins.callCapability(p.r, "hotkey.configure", json.RawMessage(`{"action":"talk"}`)); err == nil || !strings.Contains(err.Error(), "系统设置") {
+	if _, err := h.core.plugins.callHost(p.r, "hotkey.configure", "", json.RawMessage(`{"action":"talk"}`)); err == nil || !strings.Contains(err.Error(), "系统设置") {
 		t.Fatalf("版本 1 改键：%v", err)
 	}
 }

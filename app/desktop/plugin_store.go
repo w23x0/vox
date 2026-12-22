@@ -18,9 +18,7 @@ import (
 type pluginConfig struct {
 	Enabled bool              `json:"enabled"`
 	Values  map[string]string `json:"values"`
-	// Capabilities 是用户逐项授权给这个插件的能力；声明了不等于获准。
-	Capabilities []string      `json:"capabilities,omitempty"`
-	Source       *pluginSource `json:"source,omitempty"`
+	Source  *pluginSource     `json:"source,omitempty"`
 }
 
 // pluginSource 记录插件从哪里安装来的，供显示和更新检查；本地目录安装没有来源。
@@ -172,20 +170,8 @@ func (h *pluginHost) load() {
 			p.config.Enabled = false
 			continue
 		}
-		p.config.Capabilities = filterCapabilities(m, p.config.Capabilities)
 		p.manifest = m
 	}
-}
-
-// filterCapabilities 只保留清单声明的能力，按清单里的顺序排列、去重。
-func filterCapabilities(m plugin.Manifest, granted []string) []string {
-	out := []string{}
-	for _, c := range m.Capabilities {
-		if slices.Contains(granted, c) {
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 func settingsOK(m plugin.Manifest, v map[string]string) bool {
@@ -193,7 +179,7 @@ func settingsOK(m plugin.Manifest, v map[string]string) bool {
 		return false
 	}
 	for _, s := range m.Settings {
-		if value, ok := v[s.ID]; !ok || !plugin.Label(value, 4096) || s.Kind == "language" && !plugin.Language(value) {
+		if value, ok := v[s.ID]; !ok || !s.Accepts(value) {
 			return false
 		}
 	}
@@ -257,7 +243,7 @@ func (h *pluginHost) installWithSource(dir string, source *pluginSource) (string
 	}
 	p := &installed{manifest: m, config: pluginConfig{Values: map[string]string{}, Source: source}}
 	for _, s := range m.Settings {
-		p.config.Values[s.ID] = s.Default
+		p.config.Values[s.ID] = s.Initial()
 	}
 	h.plugins[m.ID] = p
 	if err = h.save(); err != nil {
@@ -352,47 +338,6 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 	}
 	h.signal()
 	if p.config.Enabled && p.run == nil {
-		return h.startLocked(p)
-	}
-	return nil
-}
-
-// setCapabilities 设置用户明确授权给插件的能力集合；没声明或不存在的项会报错。
-// 和设置一样持久保存，改变了就重启空闲插件进程，撤销的能力立刻失效。
-func (h *pluginHost) setCapabilities(id string, caps []string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	p := h.plugins[id]
-	if h.closed || p == nil {
-		return errors.New("插件不存在")
-	}
-	if caps == nil {
-		caps = []string{}
-	}
-	seen := map[string]bool{}
-	for _, c := range caps {
-		if !slices.Contains(p.manifest.Capabilities, c) {
-			return fmt.Errorf("插件没有声明 %q 能力", c)
-		}
-		if seen[c] {
-			return fmt.Errorf("能力 %q 重复", c)
-		}
-		seen[c] = true
-	}
-	if slices.Equal(p.config.Capabilities, caps) {
-		return nil
-	}
-	old := p.config
-	p.config.Capabilities = append([]string(nil), caps...)
-	if err := h.save(); err != nil {
-		p.config = old
-		return err
-	}
-	if p.run != nil {
-		h.stopLocked(p)
-	}
-	h.signal()
-	if p.config.Enabled {
 		return h.startLocked(p)
 	}
 	return nil

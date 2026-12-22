@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/w23x0/Vox/app/desktop"
+	"github.com/w23x0/Vox/transcribe"
 )
 
 // readSecret 读一行。标准输入是终端时关掉回显，读完恢复。
@@ -54,12 +55,19 @@ func printStatus(w io.Writer, st desktop.State) {
 func printModels(w io.Writer, st desktop.State) {
 	for _, m := range st.Models {
 		note := ""
-		if m.Realtime {
-			note = "  边说边识别"
+		if s := m.Spec; s != nil {
+			switch {
+			case transcribe.CanStream(s):
+				note = "  语音识别，可边说边出字"
+			case s.Transcribe != nil:
+				note = "  语音识别"
+			case s.LiveTranslate != nil:
+				note = "  实时翻译"
+			}
 		}
 		if m.Unavailable != "" {
 			note += "  " + m.Unavailable
 		}
-		fmt.Fprintf(w, "  %s%s\n", m.Profile, note)
+		fmt.Fprintf(w, "  %s%s\n", m.Model, note)
 	}
 }

@@ -1,6 +1,6 @@
 package desktop
 
-// dictate 插件边走边出字的流程测试：假麦克风 → 真实插件进程 → 宿主 models.transcribe.start/write/finish 能力
+// dictate 插件边走边出字的流程测试：假麦克风 → 真实插件进程 → 宿主 model.open / send / end
 // → 本地假的百炼实时识别服务（WebSocket）。只验证插件和宿主的分工、预览与定稿、失败改整段。
 
 import (
@@ -108,7 +108,7 @@ func (f *fakeDictateRealtime) waitIdle(t *testing.T) {
 	t.Fatalf("还有 %d 个实时识别连接没关", f.active.Load())
 }
 
-func dictateRealtimeSetup(t *testing.T) (*harness, *fakeDictateRealtime, string, ViewRef, func(over map[string]string)) {
+func dictateRealtimeSetup(t *testing.T) (*harness, *fakeDictateRealtime, ViewRef, func(over map[string]string)) {
 	t.Helper()
 	noPortal(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
@@ -122,23 +122,21 @@ func dictateRealtimeSetup(t *testing.T) (*harness, *fakeDictateRealtime, string,
 	}})
 	id := res.(map[string]any)["id"].(string)
 	h.call("setKey", map[string]string{"id": id, "key": "sk-test-123"})
-	profile := id + "/qwen3-asr-flash-realtime"
 	ph := h.core.plugins
 	pkg := dictatePackage(t)
 	pluginID, err := ph.install(pkg)
 	mustPlugin(t, err)
-	mustPlugin(t, ph.setCapabilities(pluginID, []string{"models", "output", "notify", "microphone", "hotkey"}))
 	on := true
 	configure := func(over map[string]string) {
-		mustPlugin(t, ph.configure(pluginID, &on, dictateSettings(profile, over), false))
+		mustPlugin(t, ph.configure(pluginID, &on, dictateSettings("qwen3-asr-flash-realtime", over), false))
 	}
 	configure(nil)
 	ref := testView(t, ph, pluginID)
-	return h, f, profile, ref, configure
+	return h, f, ref, configure
 }
 
 func TestDictatePluginStreaming(t *testing.T) {
-	h, f, _, ref, _ := dictateRealtimeSetup(t)
+	h, f, ref, _ := dictateRealtimeSetup(t)
 	ph := h.core.plugins
 	mustPlugin(t, ph.viewEvent(ref, json.RawMessage(`{"record":"start"}`)))
 	awaitDictate(t, ph, ref, func(v dictateView) bool {
@@ -171,7 +169,7 @@ func TestDictatePluginStreaming(t *testing.T) {
 }
 
 func TestDictatePluginStreamingFallback(t *testing.T) {
-	h, f, _, ref, _ := dictateRealtimeSetup(t)
+	h, f, ref, _ := dictateRealtimeSetup(t)
 	f.set(func(f *fakeDictateRealtime) { f.breakConn = map[int]bool{0: true} })
 	ph := h.core.plugins
 	mustPlugin(t, ph.viewEvent(ref, json.RawMessage(`{"record":"start"}`)))

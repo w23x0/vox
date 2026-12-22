@@ -13,9 +13,10 @@ export type Port = {
 export type Setting = {
   id: string;
   label: string;
-  kind?: "" | "language" | string;
+  kind?: "" | "language" | "model" | string;
   hint?: string;
   default?: string;
+  models?: string[];
 };
 
 export type ViewSpec = {
@@ -37,7 +38,6 @@ export type Manifest = {
   outputs?: Port[];
   settings?: Setting[];
   views?: ViewSpec[];
-  capabilities?: string[];
 };
 
 export type PluginSource = {
@@ -116,7 +116,6 @@ export type PluginState = {
   problem?: string;
   status?: string;
   settings: Record<string, string>;
-  grantedCapabilities: string[];
   source?: PluginSource;
   views: ViewInfo[];
   requests: RequestInfo[];
@@ -193,14 +192,9 @@ export type ChannelInfo = {
   models: { id: string; title?: string; api?: string; unavailable?: string }[];
 };
 
-export type TranscribeModel = {
-  profile: string;
-  label: string;
-  languages?: string[];
-  autoLanguage: boolean;
-  anyLanguage?: boolean;
-  rate: number;
-  realtime?: boolean;
+export type AvailableModel = {
+  model: string;
+  title?: string;
   unavailable?: string;
 };
 
@@ -225,7 +219,7 @@ export type State = {
     list: ChannelInfo[];
   };
   protocols: unknown[];
-  models: TranscribeModel[];
+  models: AvailableModel[];
   translations: TranslationModel[];
   output: {
     session: string;

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,8 +36,6 @@ type Manifest struct {
 	Outputs     []Port    `json:"outputs,omitempty"`
 	Settings    []Setting `json:"settings,omitempty"`
 	Views       []View    `json:"views,omitempty"`
-	// Capabilities 是插件要用的通用宿主能力（如 models、output、notify）。
-	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // Port 中输入的 Received 表示内容来自外部。输出的 Scope 决定是否受统一暂停控制。
@@ -53,9 +52,48 @@ type Port struct {
 type Setting struct {
 	ID      string `json:"id"`
 	Label   string `json:"label"`
-	Kind    string `json:"kind,omitempty"` // 空是一行文字，language 由 Vox 画成语言选择，值是语种代码
+	Kind    string `json:"kind,omitempty"` // 空是一行文字，language 由 Vox 画成语言选择，值是语种代码，model 让用户从 Models 里选
 	Hint    string `json:"hint,omitempty"`
 	Default string `json:"default,omitempty"`
+	// Models 只给 model 用：插件支持的模型名，第一个是缺省。
+	Models []string `json:"models,omitempty"`
+}
+
+// Initial 是用户还没设置时的值。
+func (s Setting) Initial() string {
+	if s.Kind == "model" {
+		return s.Models[0]
+	}
+	return s.Default
+}
+
+// Accepts 报告 v 是不是这一项能存的值。
+func (s Setting) Accepts(v string) bool {
+	switch s.Kind {
+	case "language":
+		return Language(v)
+	case "model":
+		return slices.Contains(s.Models, v)
+	}
+	return Label(v, 4096)
+}
+
+func (s Setting) valid() bool {
+	if !ID(s.ID) || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) {
+		return false
+	}
+	if s.Kind == "model" {
+		// 缺省就是列在第一个的，不再另写 default。
+		seen := map[string]bool{}
+		for _, m := range s.Models {
+			if strings.TrimSpace(m) != m || m == "" || !Label(m, 200) || seen[m] {
+				return false
+			}
+			seen[m] = true
+		}
+		return len(s.Models) > 0 && len(s.Models) <= 32 && s.Default == ""
+	}
+	return (s.Kind == "" || s.Kind == "language") && len(s.Models) == 0 && s.Accepts(s.Default)
 }
 
 // Message 的方向由 Op 约定。Open/Data/Close 由进程提交，Stream 是进程内
@@ -82,9 +120,10 @@ type Message struct {
 	Negotiation         string            `json:"negotiation,omitempty"`
 	Revision            uint64            `json:"revision,omitempty"`
 	Choice              string            `json:"choice,omitempty"`
-	Call                uint64            `json:"call,omitempty"`    // 插件向宿主请求能力的编号
-	Method              string            `json:"method,omitempty"`  // 能力方法，如 models.transcribe
+	Call                uint64            `json:"call,omitempty"`    // 插件调用宿主的编号，宿主的 result 带同一个
+	Method              string            `json:"method,omitempty"`  // 调用的方法，如 model.open
 	Error               string            `json:"error,omitempty"`   // 宿主回复的失败原因
+	Code                string            `json:"code,omitempty"`    // 模型服务商报错的分类，如 auth、rate_limit，见 contract.ErrorClass
 	Pressed             bool              `json:"pressed,omitempty"` // 全局热键事件：按下 / 松开
 }
 
@@ -104,11 +143,6 @@ type View struct {
 	Script  string   `json:"script,omitempty"`
 	Accepts []string `json:"accepts,omitempty"`
 }
-
-// 宿主目前明确提供、插件可在清单中声明的系统能力。
-var capabilityNames = map[string]bool{"models": true, "output": true, "notify": true, "microphone": true, "hotkey": true}
-
-func KnownCapability(name string) bool { return capabilityNames[name] }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
 var langPattern = regexp.MustCompile(`^[a-z]{2,8}(-[a-z0-9]{1,8})*$`)
@@ -177,13 +211,6 @@ func (m Manifest) Validate() error {
 	if len(m.Inputs)+len(m.Outputs) > 128 || len(m.Settings) > 32 || len(m.Views) > 12 {
 		return errors.New("插件声明过多")
 	}
-	seenCaps := map[string]bool{}
-	for _, c := range m.Capabilities {
-		if !KnownCapability(c) || seenCaps[c] {
-			return errors.New("插件声明了未知或重复的能力")
-		}
-		seenCaps[c] = true
-	}
 	for i, ports := range [][]Port{m.Inputs, m.Outputs} {
 		seen := map[string]bool{}
 		for _, p := range ports {
@@ -201,7 +228,7 @@ func (m Manifest) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, s := range m.Settings {
-		if !ID(s.ID) || seen[s.ID] || !Label(s.Label, 120) || strings.TrimSpace(s.Label) == "" || !Label(s.Hint, 300) || !Label(s.Default, 4096) || s.Kind != "" && s.Kind != "language" || s.Kind == "language" && !Language(s.Default) {
+		if !s.valid() || seen[s.ID] {
 			return errors.New("插件设置声明无效")
 		}
 		seen[s.ID] = true

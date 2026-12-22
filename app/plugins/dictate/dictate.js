@@ -33,7 +33,7 @@
       const box = document.createElement("div"); box.className = "empty";
       const h = document.createElement("h2"); h.textContent = query ? "没有找到" : "还没有说过话";
       const p = document.createElement("p");
-      p.textContent = query ? `说过的话里没有“${query}”` : (v.model ? "说过的话会按时间留在这里，只存在本机。" : "先到「插件」页展开 dictate 的设置，填上识别模型。");
+      p.textContent = query ? `说过的话里没有“${query}”` : "说过的话会按时间留在这里，只存在本机。";
       box.append(h, p); history.append(box); return;
     }
     if (v.history.total > entries.length) {
@@ -95,7 +95,6 @@
     stopBtn.hidden = !recording;
     cancelBtn.hidden = !recording;
     retryBtn.hidden = recording || !d.retryable;
-    startBtn.disabled = !v.model;
     retryBtn.disabled = recording;
     if (recording) {
       hint.textContent = d.live ? "正在听，边说边出字" : "正在录音";
@@ -104,8 +103,6 @@
       lv.append(bar); hint.append(lv);
     } else if (d.state === "transcribing") {
       hint.textContent = "正在识别";
-    } else if (!v.model) {
-      hint.textContent = "先到「插件」页给 dictate 填识别模型";
     } else if (v.hotkey?.active) {
       hint.textContent = v.hotkeyMode === "toggle" ? "按一下热键开始说话，文字会进当前窗口" : "按住热键说话，文字会进当前窗口";
     } else {

@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -14,13 +13,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/contract"
 )
 
 const (
@@ -43,6 +42,8 @@ type hostClient struct {
 	mu   sync.Mutex
 	next uint64
 	pend map[uint64]chan callResult
+
+	running map[string]*recognition // 进行中的识别
 }
 
 type callResult struct {
@@ -51,10 +52,15 @@ type callResult struct {
 }
 
 func newHostClient(send func(plugin.Message) error) *hostClient {
-	return &hostClient{send: send, pend: map[uint64]chan callResult{}}
+	return &hostClient{send: send, pend: map[uint64]chan callResult{}, running: map[string]*recognition{}}
 }
 
 func (c *hostClient) call(method string, params any, out any) error {
+	return c.callID(method, "", params, out)
+}
+
+// callID 多带一个编号，只有 model.* 用。
+func (c *hostClient) callID(method, target string, params any, out any) error {
 	if params == nil {
 		params = map[string]any{}
 	}
@@ -68,7 +74,7 @@ func (c *hostClient) call(method string, params any, out any) error {
 	ch := make(chan callResult, 1)
 	c.pend[id] = ch
 	c.mu.Unlock()
-	if err := c.send(plugin.Message{Op: "call", Call: id, Method: method, Value: raw}); err != nil {
+	if err := c.send(plugin.Message{Op: "call", Call: id, ID: target, Method: method, Value: raw}); err != nil {
 		c.mu.Lock()
 		delete(c.pend, id)
 		c.mu.Unlock()
@@ -83,7 +89,7 @@ func (c *hostClient) call(method string, params any, out any) error {
 		}
 		if out != nil && len(res.raw) > 0 && string(res.raw) != "null" {
 			if err := json.Unmarshal(res.raw, out); err != nil {
-				return fmt.Errorf("宿主能力 %s 返回了无法解析的结果：%w", method, err)
+				return fmt.Errorf("%s 返回了无法解析的结果：%w", method, err)
 			}
 		}
 		return nil
@@ -91,7 +97,7 @@ func (c *hostClient) call(method string, params any, out any) error {
 		c.mu.Lock()
 		delete(c.pend, id)
 		c.mu.Unlock()
-		return fmt.Errorf("宿主能力 %s 等待超时", method)
+		return fmt.Errorf("%s 等待超时", method)
 	}
 }
 
@@ -119,6 +125,11 @@ func (c *hostClient) closeAll(err error) {
 		default:
 		}
 		delete(c.pend, id)
+	}
+	for id, r := range c.running {
+		r.err = err
+		close(r.done)
+		delete(c.running, id)
 	}
 }
 
@@ -198,54 +209,6 @@ func parseSettings(v map[string]string) settings {
 	return s
 }
 
-type transcribeModel struct {
-	Profile      string   `json:"profile"`
-	Label        string   `json:"label"`
-	Languages    []string `json:"languages,omitempty"`
-	AutoLanguage bool     `json:"autoLanguage"`
-	AnyLanguage  bool     `json:"anyLanguage,omitempty"`
-	Rate         int      `json:"rate"`
-	Realtime     bool     `json:"realtime,omitempty"`
-	Unavailable  string   `json:"unavailable,omitempty"`
-}
-
-func (m transcribeModel) canLanguage(lang string) bool {
-	if lang == "" || lang == "auto" {
-		return m.AutoLanguage
-	}
-	return m.AnyLanguage || slices.Contains(m.Languages, lang)
-}
-
-type selectedModel struct {
-	profile  string
-	label    string
-	rate     int
-	realtime bool
-}
-
-func pickModel(set settings, models []transcribeModel) (selectedModel, error) {
-	if set.Model == "" {
-		return selectedModel{}, errors.New("还没有选语音识别模型，请先配置识别模型")
-	}
-	for _, m := range models {
-		if m.Profile != set.Model {
-			continue
-		}
-		if m.Unavailable != "" {
-			return selectedModel{}, fmt.Errorf("识别模型 %s 现在用不了：%s", m.Label, m.Unavailable)
-		}
-		if !m.canLanguage(set.Language) {
-			return selectedModel{}, fmt.Errorf("识别模型 %s 不支持所选的语种 %q，请换一个语种或模型", m.Label, set.Language)
-		}
-		rate := m.Rate
-		if rate == 0 {
-			rate = 16000
-		}
-		return selectedModel{profile: m.Profile, label: m.Label, rate: rate, realtime: m.Realtime}, nil
-	}
-	return selectedModel{}, fmt.Errorf("选的识别模型 %s 已经不在了（渠道或模型被删了），请重新选一个", set.Model)
-}
-
 type dictationStatus struct {
 	State     string           `json:"state"`
 	Source    string           `json:"source,omitempty"`
@@ -279,11 +242,6 @@ type hotkeyState struct {
 	Error        string `json:"error,omitempty"`
 }
 
-type pluginHotkeyStatus struct {
-	Hotkey hotkeyState `json:"hotkey"`
-	Mode   string      `json:"mode"`
-}
-
 type viewValue struct {
 	Dictation  dictationStatus `json:"dictation"`
 	Hotkey     hotkeyState     `json:"hotkey"`
@@ -307,7 +265,7 @@ type viewEvent struct {
 
 type liveResult struct {
 	text string
-	err  string
+	err  error
 }
 
 type recording struct {
@@ -415,7 +373,8 @@ type app struct {
 	preview   string
 	statePath string
 	hotkeyOn  bool
-	liveIDs   map[string]bool
+	modelIDs  map[string]bool // 进行中的模型调用
+	nextModel uint64
 }
 
 func pluginDataDir() string {
@@ -442,7 +401,7 @@ func newApp(send func(plugin.Message) error, raw map[string]string) *app {
 		set:         parseSettings(raw),
 		settingsRaw: raw,
 		ctrl:        make(chan control, 64),
-		liveIDs:     map[string]bool{},
+		modelIDs:    map[string]bool{},
 	}
 	a.hotkeyOn = a.loadHotkeyState()
 	if a.set.KeepAudio {
@@ -529,13 +488,13 @@ func (a *app) doInit() {
 	_, _ = a.refreshHotkeyStatus()
 }
 
-func (a *app) refreshHotkeyStatus() (pluginHotkeyStatus, error) {
-	var st pluginHotkeyStatus
+func (a *app) refreshHotkeyStatus() (hotkeyState, error) {
+	var st hotkeyState
 	err := a.client.call("hotkey.status", map[string]any{"action": hotkeyAction}, &st)
 	if err == nil {
 		a.mu.Lock()
-		a.hotkey = st.Hotkey
-		checking := st.Hotkey.Checking
+		a.hotkey = st
+		checking := st.Checking
 		a.mu.Unlock()
 		if checking {
 			time.AfterFunc(200*time.Millisecond, func() {
@@ -547,9 +506,9 @@ func (a *app) refreshHotkeyStatus() (pluginHotkeyStatus, error) {
 	return st, err
 }
 
-func (a *app) listModels() ([]transcribeModel, error) {
-	var models []transcribeModel
-	err := a.client.call("models.transcribe.list", map[string]any{}, &models)
+func (a *app) listModels() ([]availableModel, error) {
+	var models []availableModel
+	err := a.client.call("model.list", nil, &models)
 	return models, err
 }
 
@@ -660,7 +619,7 @@ func (a *app) doStart(source string) {
 	a.preview, a.previewID = "", ""
 	a.mu.Unlock()
 
-	if _, err := a.client.callRaw("microphone.start", map[string]any{"device": set.Microphone, "rate": model.rate}); err != nil {
+	if err := a.client.call("microphone.start", map[string]any{"device": set.Microphone, "rate": model.rate}, nil); err != nil {
 		a.mu.Lock()
 		if a.rec == rec {
 			a.rec = nil
@@ -679,46 +638,6 @@ func (a *app) doStart(source string) {
 	a.pushView()
 }
 
-// callRaw 和 hostClient.call 一样等待结果，只是不需要 JSON 反序列化目标。
-func (c *hostClient) callRaw(method string, params any) (json.RawMessage, error) {
-	if params == nil {
-		params = map[string]any{}
-	}
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	c.next++
-	id := c.next
-	ch := make(chan callResult, 1)
-	c.pend[id] = ch
-	c.mu.Unlock()
-	if err := c.send(plugin.Message{Op: "call", Call: id, Method: method, Value: raw}); err != nil {
-		c.mu.Lock()
-		delete(c.pend, id)
-		c.mu.Unlock()
-		return nil, err
-	}
-	timer := time.NewTimer(150 * time.Second)
-	defer timer.Stop()
-	select {
-	case res := <-ch:
-		return res.raw, res.err
-	case <-timer.C:
-		c.mu.Lock()
-		delete(c.pend, id)
-		c.mu.Unlock()
-		return nil, fmt.Errorf("宿主能力 %s 等待超时", method)
-	}
-}
-
-// callRaw 在 hostClient 上，只是 call 的一个薄包装，方便不需要结果类型的调用。
-func (a *app) callMethod(method string, params any) error {
-	_, err := a.client.callRaw(method, params)
-	return err
-}
-
 func (a *app) doStop(recID uint64, note string) {
 	a.mu.Lock()
 	rec := a.rec
@@ -733,7 +652,7 @@ func (a *app) doStop(recID uint64, note string) {
 	dur := time.Since(rec.started)
 
 	// 宿主把最后一段声音送完才回 result，在那之前 a.rec 要留着接收，否则会丢掉尾音。
-	_, stopErr := a.client.callRaw("microphone.stop", map[string]any{})
+	stopErr := a.client.call("microphone.stop", nil, nil)
 
 	a.mu.Lock()
 	if a.rec != rec {
@@ -756,7 +675,7 @@ func (a *app) doStop(recID uint64, note string) {
 	}
 	if dur < minRecording {
 		if liveID != "" {
-			_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": liveID})
+			a.client.cancelModel(liveID)
 		}
 		a.clearPreview(liveID)
 		a.finishResult(dictationResult{OK: true, Message: "按得太短（不到 0.3 秒），当作误触，没有识别"})
@@ -809,17 +728,17 @@ func (a *app) doCancel() {
 		close(rec.liveQueue)
 		rec.liveQueue = nil
 	}
-	ids := make([]string, 0, len(a.liveIDs))
-	for id := range a.liveIDs {
+	ids := make([]string, 0, len(a.modelIDs))
+	for id := range a.modelIDs {
 		ids = append(ids, id)
 	}
 	a.preview, a.previewID = "", ""
 	a.mu.Unlock()
 	for _, id := range ids {
-		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
+		a.client.cancelModel(id)
 	}
 	if rec != nil {
-		_, _ = a.client.callRaw("microphone.stop", map[string]any{})
+		_ = a.client.call("microphone.stop", nil, nil)
 	}
 	if rec != nil || pending > 0 {
 		a.finishResult(dictationResult{OK: true, Message: "已取消"})
@@ -930,15 +849,6 @@ func (a *app) deliver(text, mode string) (string, bool, error) {
 	}
 }
 
-func fatalLiveError(msg string) bool {
-	for _, s := range []string{"不认这把密钥", "没有权限", "没有这个模型", "不接受这次请求", "被服务商限流"} {
-		if strings.Contains(msg, s) {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *app) runJob(job transcribeJob) {
 	defer func() {
 		a.mu.Lock()
@@ -954,9 +864,7 @@ func (a *app) runJob(job transcribeJob) {
 	if canceled {
 		return
 	}
-	var res struct {
-		Text string `json:"text"`
-	}
+	var result string
 	var err error
 	note := job.stopNote
 	usedLive := false
@@ -969,17 +877,15 @@ func (a *app) runJob(job transcribeJob) {
 			a.clearPreview(job.liveID)
 			return
 		}
-		if lr.err == "" && !job.liveBroken {
-			res.Text = lr.text
+		if lr.err == nil && !job.liveBroken {
+			result = lr.text
 			usedLive = true
 		} else if job.liveBroken {
 			note += "（实时识别中断：录音帧积压，已改用整段识别）"
-		} else if lr.err == "" {
-			note += "（实时识别中断：已改用整段识别）"
-		} else if fatalLiveError(lr.err) {
-			err = errors.New(lr.err)
+		} else if retryPointless(lr.err) {
+			err = lr.err
 		} else {
-			note += "（实时识别中断：" + lr.err + "，已改用整段识别）"
+			note += "（实时识别中断：" + lr.err.Error() + "，已改用整段识别）"
 		}
 	}
 	if err == nil && !usedLive {
@@ -987,9 +893,7 @@ func (a *app) runJob(job transcribeJob) {
 		if job.set.CleanAudio {
 			pcm = cleanPCM(pcm, job.rate)
 		}
-		err = a.client.call("models.transcribe", map[string]any{
-			"profile": job.model.profile, "language": job.set.Language, "rate": job.rate, "pcm": pcm,
-		}, &res)
+		result, err = a.recognizeWhole(job, pcm)
 	}
 	a.clearPreview(job.liveID)
 	a.mu.Lock()
@@ -1002,7 +906,7 @@ func (a *app) runJob(job transcribeJob) {
 		Time:       job.released.Add(-job.duration),
 		DurationMs: job.duration.Milliseconds(),
 		LatencyMs:  time.Since(job.released).Milliseconds(),
-		Model:      job.model.label,
+		Model:      job.model.name,
 		Retry:      job.retry,
 		Realtime:   job.liveDone != nil,
 	}
@@ -1025,7 +929,7 @@ func (a *app) runJob(job transcribeJob) {
 		a.finishResult(dictationResult{Message: msg, EntryID: saved.ID, CanRetry: canRetry})
 		return
 	}
-	text := cleanText(res.Text, job.set.StripPunctuation, job.set.SentenceBreak)
+	text := cleanText(result, job.set.StripPunctuation, job.set.SentenceBreak)
 	if strings.TrimSpace(text) == "" {
 		a.finishResult(dictationResult{OK: true, Warning: true, Message: "没有识别出文字（录音里可能没人说话）"})
 		return
@@ -1124,7 +1028,7 @@ func (a *app) handleEvent(e viewEvent) {
 		}
 		_, _ = a.refreshHotkeyStatus()
 	case e.ConfigureHotkey:
-		if err := a.callMethod("hotkey.configure", map[string]any{"action": hotkeyAction}); err != nil {
+		if err := a.client.call("hotkey.configure", map[string]any{"action": hotkeyAction}, nil); err != nil {
 			a.setProblem(err.Error())
 		} else {
 			a.mu.Lock()
@@ -1159,7 +1063,7 @@ func (a *app) copyEntry(id string) {
 		a.setProblem("这条没有识别出文字，没什么可复制的")
 		return
 	}
-	if err := a.callMethod("output.copy", map[string]string{"text": e.Text}); err != nil {
+	if err := a.client.call("output.copy", map[string]string{"text": e.Text}, nil); err != nil {
 		a.setProblem(err.Error())
 		return
 	}
@@ -1173,12 +1077,8 @@ func (a *app) handleAudio(m plugin.Message) {
 	if m.ID != "microphone" {
 		return
 	}
-	var b64 string
-	if json.Unmarshal(m.Value, &b64) != nil || b64 == "" {
-		return
-	}
-	pcm, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil || len(pcm) == 0 {
+	pcm := decodeAudio(m.Value)
+	if len(pcm) == 0 {
 		return
 	}
 	var stopNote string
@@ -1230,7 +1130,7 @@ func (a *app) handleAudio(m plugin.Message) {
 			rec.frameN, rec.frameSum = 0, 0
 		}
 	}
-	if rec.liveQueue == nil && !rec.liveBroken && rec.set.Streaming && rec.model.realtime &&
+	if rec.liveDone == nil && rec.set.Streaming && rec.model.realtime &&
 		time.Since(rec.started) >= minRecording && rec.peak >= silentPeak {
 		rec.liveQueue = make(chan []byte, 4096)
 		rec.liveDone = make(chan liveResult, 1)
@@ -1250,118 +1150,82 @@ func (a *app) handleAudio(m plugin.Message) {
 	}
 }
 
-func (a *app) handleTranscript(m plugin.Message) {
-	var v struct {
-		Text  string `json:"text"`
-		Final string `json:"final"`
-	}
-	if json.Unmarshal(m.Value, &v) != nil {
-		return
-	}
-	a.mu.Lock()
-	text := cleanText(v.Text, a.set.StripPunctuation, a.set.SentenceBreak)
-	if a.previewID == m.ID {
-		a.preview = text
-	}
-	a.mu.Unlock()
+// runLive 开启并持续写入一次实时识别，队列关闭（录音结束）后取定稿。
+func (a *app) runLive(recID, gen uint64, model selectedModel, set settings, prefix []byte, queue chan []byte, done chan liveResult) {
+	id := a.newModelID()
+	text, err := a.recognizeLive(id, recID, gen, model, set, prefix, queue)
+	a.trackModel(id, false)
+	a.clearPreview(id)
 	a.pushView()
+	done <- liveResult{text, err}
 }
 
-// runLive 开启并持续写入一次实时识别会话，队列关闭（录音结束）后取定稿。
-func (a *app) runLive(recID, gen uint64, model selectedModel, set settings, prefix []byte, queue chan []byte, done chan liveResult) {
-	var result liveResult
-	var id string
-	defer func() {
-		if id != "" {
-			a.mu.Lock()
-			delete(a.liveIDs, id)
-			if a.previewID == id {
-				a.preview, a.previewID = "", ""
-			}
-			a.mu.Unlock()
-			a.pushView()
+var errCanceled = errors.New("已取消")
+
+func (a *app) recognizeLive(id string, recID, gen uint64, model selectedModel, set settings, prefix []byte, queue chan []byte) (string, error) {
+	r, err := a.client.recognize(id, model, contract.Duplex, set.Language, func(text string) {
+		a.mu.Lock()
+		if a.previewID == id {
+			a.preview = cleanText(text, a.set.StripPunctuation, a.set.SentenceBreak)
 		}
-		done <- result
-	}()
-	var started struct {
-		ID   string `json:"id"`
-		Rate int    `json:"rate"`
-	}
-	if err := a.client.call("models.transcribe.start", map[string]any{
-		"profile": model.profile, "language": set.Language, "rate": model.rate,
-	}, &started); err != nil {
+		a.mu.Unlock()
+		a.pushView()
+	})
+	if err != nil {
 		a.mu.Lock()
 		if rec := a.rec; rec != nil && rec.id == recID && rec.liveQueue == queue {
 			rec.liveQueue = nil
 			close(queue)
 		}
 		a.mu.Unlock()
-		result.err = err.Error()
-		return
+		return "", err
 	}
-	id = started.ID
+	a.trackModel(id, true)
 	a.mu.Lock()
 	cur := !a.closed && a.generation == gen
 	if cur {
-		a.liveIDs[id] = true
-		a.previewID = id
-		a.preview = ""
+		a.previewID, a.preview = id, ""
 		if a.rec != nil && a.rec.id == recID {
 			a.rec.liveID = id
 		}
 	}
 	a.mu.Unlock()
 	if !cur {
-		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
-		result.err = "已取消"
-		return
+		r.cancel()
+		return "", errCanceled
 	}
-	var writeErr error
-	send := func(pcm []byte) error {
-		for len(pcm) > 0 {
-			n := min(len(pcm), 64<<10)
-			if n%2 != 0 {
-				n--
-			}
-			if err := a.client.call("models.transcribe.write", map[string]any{"id": id, "pcm": pcm[:n]}, nil); err != nil {
-				return err
-			}
-			pcm = pcm[n:]
+	// 攒够 100 毫秒送一帧。送失败后继续读队列，只是不再送，等录音结束再报结束的原因。
+	frame := model.rate / 10 * 2
+	buf := prefix
+	var sendErr error
+	flush := func(rest bool) {
+		n := len(buf) / frame * frame
+		if rest {
+			n = len(buf)
 		}
-		return nil
+		if sendErr == nil && n > 0 {
+			sendErr = r.send(buf[:n], frame)
+		}
+		buf = buf[n:]
 	}
-	if err := send(prefix); err != nil {
-		writeErr = err
-	}
+	flush(false)
 	for pcm := range queue {
-		if writeErr != nil {
-			continue
-		}
-		if err := send(pcm); err != nil {
-			writeErr = err
-		}
+		buf = append(buf, pcm...)
+		flush(false)
 	}
+	flush(true)
 	a.mu.Lock()
 	canceled := a.closed || a.generation != gen
 	a.mu.Unlock()
 	if canceled {
-		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
-		result.err = "已取消"
-		return
+		r.cancel()
+		return "", errCanceled
 	}
-	if writeErr != nil {
-		_ = a.callMethod("models.transcribe.cancel", map[string]string{"id": id})
-		result.err = writeErr.Error()
-		return
+	text, err := r.text()
+	if err == nil {
+		err = sendErr
 	}
-	var fin struct {
-		Text string `json:"text"`
-	}
-	if err := a.client.call("models.transcribe.finish", map[string]string{"id": id}, &fin); err != nil {
-		result.err = err.Error()
-		return
-	}
-	result.text = fin.Text
+	return text, err
 }
 
 func (a *app) loadKept() *keptAudio {
@@ -1487,8 +1351,8 @@ func run(input io.Reader, output io.Writer) error {
 			a.client.resolve(m)
 		case "audio":
 			a.handleAudio(m)
-		case "transcript":
-			a.handleTranscript(m)
+		case "model", "modelEnd":
+			a.client.handleModel(m)
 		case "hotkey":
 			if m.ID == hotkeyAction {
 				a.enqueue(control{kind: ctrlHotkey, pressed: m.Pressed})

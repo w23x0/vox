@@ -249,11 +249,8 @@ func TestPluginReleaseInstallAndUpdate(t *testing.T) {
 	if !strings.Contains(string(wsb), `"tag":"v1.2.0"`) || !strings.Contains(string(wsb), `"repo":"owner/repo"`) || !strings.Contains(string(wsb), `"sha256":"`+sha1+`"`) {
 		t.Fatalf("安装来源没有记录：%s", wsb)
 	}
-	// 用户设置和能力授权在更新后保留。
+	// 用户设置在更新后保留。
 	if err := callJSON(t, c, "configurePlugin", map[string]any{"id": "test.remote", "settings": map[string]string{"greeting": "hello"}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := callJSON(t, c, "setPluginCapabilities", map[string]any{"id": "test.remote", "capabilities": []string{}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := callJSON(t, c, "installPluginRelease", map[string]string{"repo": "owner/repo", "tag": "v1.3.0"}, nil); err != nil {

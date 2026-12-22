@@ -117,7 +117,7 @@ func TestResidentCommands(t *testing.T) {
 		"models": []map[string]string{{"id": "qwen-audio-3.1-asr-flash"}},
 	}})
 	s.ok("dashscope", "", "call", "saveChannel", string(channel))
-	s.ok("dashscope/qwen-audio-3.1-asr-flash", "", "models")
+	s.ok("qwen-audio-3.1-asr-flash  语音识别", "", "models")
 	if ws := s.ok("", "", "call", "workspace"); strings.Contains(ws, `"id": "vox.dictation"`) {
 		t.Fatal("没装插件时不应再有内置 dictate 页")
 	}
@@ -132,7 +132,7 @@ func TestResidentCommands(t *testing.T) {
 
 	// 重启后配置仍在，收到终止信号也能正常收尾。
 	second := s.start()
-	s.ok("dashscope/qwen-audio-3.1-asr-flash", "", "models")
+	s.ok("qwen-audio-3.1-asr-flash  语音识别", "", "models")
 	if err := second.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

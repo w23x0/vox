@@ -206,7 +206,7 @@ type State struct {
 	Autostart    AutostartState     `json:"autostart"`
 	Channels     ChannelsState      `json:"channels"`
 	Protocols    []channel.Protocol `json:"protocols"`
-	Models       []TranscribeModel  `json:"models"`       // 能做整段识别的模型
+	Models       []AvailableModel   `json:"models"`       // 配置过的全部模型
 	Translations []TranslationModel `json:"translations"` // 能做实时翻译的模型
 	Output       OutputTools        `json:"output"`
 }
@@ -242,7 +242,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.plugins.viewCall(method, params)
 	case "setRoute":
 		return c.routeCall(params)
-	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "setPluginCapabilities", "removePlugin", "pluginReleases", "installPluginRelease", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
+	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginReleases", "installPluginRelease", "planOutput", "bindOutput", "pauseSending", "collaborationMic", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
 	case "state":
 		return c.State(), nil

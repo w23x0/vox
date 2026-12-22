@@ -25,7 +25,7 @@ const usage = `用法：voxd              常驻后台，运行渠道、模型�
       voxd 命令 [参数]  请常驻的 voxd 执行
 
   status                 现在的状态和模型
-  models                 能做语音输入的模型
+  models                 配置过的模型
   key [渠道]             从标准输入读取密钥，缺省渠道 dashscope（阿里云百炼）
   autostart on|off       登录时自动启动
   call 方法 [JSON]       直接调用桌面服务；插件、dictate 的设置和历史也走这里，见 docs/dev/plugins.md

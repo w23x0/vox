@@ -24,16 +24,13 @@ func TestManifest(t *testing.T) {
 	if m.ID != "vox.dictate" || m.Name != "dictate" || m.Entry == "" || len(m.Views) == 0 {
 		t.Fatalf("清单不对：%+v", m)
 	}
-	for _, c := range []string{"models", "output", "notify", "microphone", "hotkey"} {
-		found := false
-		for _, got := range m.Capabilities {
-			if got == c {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("清单没有声明 %s 能力", c)
-		}
+	// 只有模型要用户选；没给的设置都有缺省值。
+	if len(m.Settings) != 1 || m.Settings[0].Kind != "model" {
+		t.Fatalf("设置不对：%+v", m.Settings)
+	}
+	set := parseSettings(map[string]string{"model": m.Settings[0].Initial()})
+	if set.Model != "qwen-audio-3.1-asr-flash" || set.Output != "paste" || set.HotkeyMode != "hold" || !set.StripPunctuation || !set.Streaming {
+		t.Fatalf("缺省设置不对：%+v", set)
 	}
 }
 
