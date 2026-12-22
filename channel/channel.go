@@ -186,6 +186,7 @@ func Validate(chs []Channel) error {
 // Entry 是一个「渠道 × 模型」，顺序 = 渠道顺序、渠道内模型顺序（流水线自动选模型时靠前的优先）。
 type Entry struct {
 	Profile     string `json:"profile"`
+	Model       string `json:"model"`       // 厂商的模型名
 	Channel     string `json:"channel"`     // 渠道 ID
 	ChannelName string `json:"channelName"` // 渠道名
 	Title       string `json:"title"`       // 模型给人看的名字
@@ -204,7 +205,7 @@ func Build(chs []Channel, keys map[string]string) (map[string]engine.Profile, []
 	for _, ch := range chs {
 		c, ok := channeler(ch.Driver)
 		for _, m := range ch.Models {
-			e := Entry{Profile: ProfileName(ch.ID, m.ID), Channel: ch.ID, ChannelName: ch.Name, Title: m.Label()}
+			e := Entry{Profile: ProfileName(ch.ID, m.ID), Model: m.ID, Channel: ch.ID, ChannelName: ch.Name, Title: m.Label()}
 			if !ok {
 				e.Unavailable = "这个版本没有编进协议 " + ch.Driver
 				entries = append(entries, e)
@@ -228,4 +229,28 @@ func Build(chs []Channel, keys map[string]string) (map[string]engine.Profile, []
 		}
 	}
 	return profiles, entries
+}
+
+// ErrNoModel：没有渠道配了这个模型，或者配了但都打不开。
+var ErrNoModel = errors.New("模型用不了")
+
+// Pick 按模型名找一个能用的 Entry，多个渠道有同名模型时取排在前面的。
+// 找不到就报错，不换成别的模型。
+func Pick(entries []Entry, model string) (Entry, error) {
+	var why string
+	for _, e := range entries {
+		if e.Model != model {
+			continue
+		}
+		if e.Unavailable == "" {
+			return e, nil
+		}
+		if why == "" {
+			why = "渠道「" + e.ChannelName + "」" + e.Unavailable
+		}
+	}
+	if why == "" {
+		why = "没有渠道配置了它，请在 Vox 里添加"
+	}
+	return Entry{}, fmt.Errorf("%w：%s（%s）", ErrNoModel, model, why)
 }

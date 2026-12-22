@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -244,5 +245,15 @@ func TestStoreBuild(t *testing.T) {
 	profiles, entries := Build(chs, keys)
 	if _, ok := profiles["b/qwen-flash"]; !ok || len(profiles) != 1 || entries[0].Unavailable != "未填写密钥" {
 		t.Fatalf("%v %+v", profiles, entries)
+	}
+	// 按模型名找：跳过没填密钥的渠道 A。
+	if e, err := Pick(entries, "qwen-flash"); err != nil || e.Channel != "b" {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if _, err := Pick(entries[:1], "qwen-flash"); !errors.Is(err, ErrNoModel) || !strings.Contains(err.Error(), "未填写密钥") {
+		t.Fatal(err)
+	}
+	if _, err := Pick(entries, "qwen-max"); !errors.Is(err, ErrNoModel) || !strings.Contains(err.Error(), "qwen-max") {
+		t.Fatal(err)
 	}
 }

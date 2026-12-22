@@ -138,25 +138,11 @@ func WAV(ctx context.Context, t *engine.Tenant, profile string, wav []byte, o Op
 		sess.Cancel()
 	}
 
-	// 读到会话输出关闭为止。纯文本帧是全文（可能分几帧，按顺序拼）；只发定稿字幕不发纯文本的 driver 用字幕拼。
-	// 两种都发的（开了 diarize 的百炼：每句一条字幕 + 一个全文）只取纯文本，免得同一段话拼两遍。
-	var text, captions strings.Builder
-	var turnErr error
+	col := NewCollector(contract.Unary)
 	for f := range sub.C() {
-		switch {
-		case f.Kind == contract.KindText && f.Codec == contract.CodecText:
-			text.Write(f.Data)
-		case f.Kind == contract.KindText && f.Codec == contract.CodecCaption:
-			var c contract.Caption
-			if json.Unmarshal(f.Data, &c) == nil && c.Role == contract.CaptionSource && c.Final {
-				captions.WriteString(c.Text)
-			}
-		case f.IsControl(contract.CtlTurnEnd):
-			if turnErr == nil {
-				turnErr = turnFailure(f)
-			}
-		}
+		col.Add(f)
 	}
+	text, colErr := col.Text()
 	<-sess.Done()
 
 	switch {
@@ -168,15 +154,12 @@ func WAV(ctx context.Context, t *engine.Tenant, profile string, wav []byte, o Op
 		return Result{}, fmt.Errorf("transcribe: %w", sess.Err())
 	case sendErr != nil:
 		return Result{}, sendErr
-	case turnErr != nil:
-		return Result{}, turnErr
+	case colErr != nil:
+		return Result{}, colErr
 	case errors.Is(sub.Err(), hub.ErrSlowConsumer):
 		return Result{}, errors.New("transcribe: model output overflowed")
 	}
-	res := Result{Text: text.String()}
-	if res.Text == "" {
-		res.Text = captions.String()
-	}
+	res := Result{Text: text}
 	res.Usage, res.UsageReported = sess.Usage()
 	return res, nil
 }

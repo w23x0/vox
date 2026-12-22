@@ -2,10 +2,8 @@ package transcribe
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -70,10 +68,8 @@ type Live struct {
 
 	readDone chan struct{}
 	// 下面这些只在读协程里写，readDone 关闭后才读。
-	order   []string
-	texts   map[string]string
-	final   map[string]bool
-	turnErr error
+	col     *Collector
+	readErr error
 }
 
 // CanStream 报告 profile 能不能边说边出字（声明了 Duplex 识别、收 16 位单声道 PCM）。
@@ -88,7 +84,7 @@ func Stream(ctx context.Context, t *engine.Tenant, profile string, o StreamOptio
 		return nil, err
 	}
 	l := &Live{ctx: ctx, sess: sess, rate: rate, chunk: rate / 10 * 2, o: o, readDone: make(chan struct{}),
-		texts: map[string]string{}, final: map[string]bool{}}
+		col: NewCollector(contract.Duplex)}
 	sub := sess.Subscribe(queue.Reliable, 256, contract.KindText, contract.KindControl)
 	sess.Start()
 	go l.read(sub)
@@ -161,6 +157,7 @@ func (l *Live) Wait(ctx context.Context) (Result, error) {
 	l.mu.Lock()
 	sendErr := l.sendErr
 	l.mu.Unlock()
+	text, colErr := l.col.Text()
 	switch {
 	case ctx.Err() != nil:
 		return Result{}, ctx.Err()
@@ -168,74 +165,33 @@ func (l *Live) Wait(ctx context.Context) (Result, error) {
 		return Result{}, context.Canceled
 	case l.ctx.Err() != nil:
 		return Result{}, l.ctx.Err()
-	case errors.Is(l.turnErr, ErrTurn):
-		return Result{}, l.turnErr
+	case errors.Is(colErr, ErrTurn):
+		return Result{}, colErr
 	case l.sess.Err() != nil:
 		return Result{}, fmt.Errorf("transcribe: %w", l.sess.Err())
 	case l.sess.InputDropped() > 0:
 		return Result{}, ErrDropped
 	case sendErr != nil:
 		return Result{}, sendErr
-	case l.turnErr != nil:
-		return Result{}, l.turnErr
+	case l.readErr != nil:
+		return Result{}, l.readErr
+	case colErr != nil:
+		return Result{}, colErr
 	}
-	var b strings.Builder
-	for _, id := range l.order {
-		if !l.final[id] {
-			return Result{}, ErrUnfinished
-		}
-		b.WriteString(l.texts[id])
-	}
-	res := Result{Text: b.String()}
+	res := Result{Text: text}
 	res.Usage, res.UsageReported = l.sess.Usage()
 	return res, nil
 }
 
-// read 读会话输出到结束：记下每句的最新快照，文字变了就报预览。
+// read 读会话输出到结束，文字变了就报预览。
 func (l *Live) read(sub *hub.Subscription) {
 	defer close(l.readDone)
-	last := Partial{}
 	for f := range sub.C() {
-		switch {
-		case f.Kind == contract.KindText && f.Codec == contract.CodecCaption:
-			var c contract.Caption
-			if json.Unmarshal(f.Data, &c) != nil || c.Role != contract.CaptionSource || l.final[c.ID] {
-				continue // 定稿之后同一句的快照不该再来，来了也不改
-			}
-			if _, seen := l.texts[c.ID]; !seen {
-				l.order = append(l.order, c.ID)
-			}
-			l.texts[c.ID], l.final[c.ID] = c.Text, c.Final
-			if p := l.partial(); p != last && l.o.OnPartial != nil {
-				last = p
-				l.o.OnPartial(p)
-			}
-		case f.Kind == contract.KindText && f.Codec == contract.CodecText:
-			// Duplex 识别按约定只发字幕；发了纯文本说明 driver 不守约定，报出来，不悄悄拼进去。
-			if l.turnErr == nil {
-				l.turnErr = errors.New("transcribe: model sent plain text in a duplex recognition session")
-			}
-		case f.IsControl(contract.CtlTurnEnd):
-			if err := turnFailure(f); err != nil && !errors.Is(l.turnErr, ErrTurn) {
-				l.turnErr = err
-			}
+		if p, changed := l.col.Add(f); changed && l.o.OnPartial != nil {
+			l.o.OnPartial(p)
 		}
 	}
-	if errors.Is(sub.Err(), hub.ErrSlowConsumer) && l.turnErr == nil {
-		l.turnErr = errors.New("transcribe: model output overflowed")
+	if errors.Is(sub.Err(), hub.ErrSlowConsumer) {
+		l.readErr = errors.New("transcribe: model output overflowed")
 	}
-}
-
-func (l *Live) partial() Partial {
-	var all, fin strings.Builder
-	prefix := true // 定稿部分只算开头连续定稿的句子：中间还有没定稿的句子时，后面的也可能还要接上它
-	for _, id := range l.order {
-		all.WriteString(l.texts[id])
-		if prefix && l.final[id] {
-			fin.WriteString(l.texts[id])
-		} else {
-			prefix = false
-		}
-	}
-	return Partial{Text: all.String(), Final: fin.String()}
 }

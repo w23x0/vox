@@ -81,9 +81,9 @@ func TestBuild(t *testing.T) {
 		t.Fatalf("profiles %v", profiles)
 	}
 	want := []Entry{
-		{Profile: "ds/qwen-flash", Channel: "ds", ChannelName: "百炼", Title: "qwen-flash", Unavailable: "未填写密钥"},
-		{Profile: "local/llama3", Channel: "local", ChannelName: "本机", Title: "Llama 3"},
-		{Profile: "gone/x", Channel: "gone", ChannelName: "没编进来", Title: "x", Unavailable: "这个版本没有编进协议 nope"},
+		{Profile: "ds/qwen-flash", Model: "qwen-flash", Channel: "ds", ChannelName: "百炼", Title: "qwen-flash", Unavailable: "未填写密钥"},
+		{Profile: "local/llama3", Model: "llama3", Channel: "local", ChannelName: "本机", Title: "Llama 3"},
+		{Profile: "gone/x", Model: "x", Channel: "gone", ChannelName: "没编进来", Title: "x", Unavailable: "这个版本没有编进协议 nope"},
 	}
 	for i, e := range entries {
 		if e != want[i] {
