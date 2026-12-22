@@ -78,6 +78,10 @@ function load(): Memory {
 export const isFixed = (plugin: PluginState, want: Want) => Boolean(plugin.manifest.outputs?.some((p) => p.id === want.port.id));
 const sourceKey = (plugin: PluginState, want: Want) => (isFixed(plugin, want) ? want.port.id : `each:${want.port.kind}`);
 
+// 这次运行里的选择。临时编号会重新从头排，换了人还是同一个编号，所以连同对方是谁一起认。
+const pickKey = (plugin: PluginState, want: Want) =>
+  `${plugin.manifest.id}/${want.port.id}${isFixed(plugin, want) ? "" : `/${want.target}`}`;
+
 const UseContext = createContext<UseValue | null>(null);
 
 export function UseProvider({ children }: { children: ReactNode }) {
@@ -103,9 +107,12 @@ export function UseProvider({ children }: { children: ReactNode }) {
         const { [id]: old = BLANK, ...others } = live.current.drafts;
         set("drafts", patch ? { ...others, [id]: { ...old, ...patch } } : others);
       },
-      pick(key: string, source: Source | null) {
-        const { [key]: _, ...others } = live.current.picks;
-        set("picks", source ? { ...others, [key]: source } : others);
+      pick(key: string, source: Source) {
+        set("picks", { ...live.current.picks, [key]: source });
+      },
+      // 停止以后，下次谁来都重新问。固定的去向另外记着，照样填好。
+      forget(id: string) {
+        set("picks", Object.fromEntries(Object.entries(live.current.picks).filter(([key]) => !key.startsWith(`${id}/`))));
       },
       remember(id: string, patch: { wants?: Want[]; sources?: Record<string, Source>; used?: number }) {
         const m = live.current.memory;
@@ -122,7 +129,7 @@ export function UseProvider({ children }: { children: ReactNode }) {
 
   const sourceIn = useCallback((from: typeof live.current, plugin: PluginState, want: Want): Source | null => {
     const id = plugin.manifest.id;
-    return from.picks[`${id}/${want.port.id}`] ?? from.memory.sources[id]?.[sourceKey(plugin, want)] ?? null;
+    return from.picks[pickKey(plugin, want)] ?? from.memory.sources[id]?.[sourceKey(plugin, want)] ?? null;
   }, []);
 
   const lookIn = useCallback(
@@ -293,8 +300,8 @@ export function UseProvider({ children }: { children: ReactNode }) {
       },
       pick(id, want, source) {
         const asked = live.current.drafts[id]?.ask === want.port.id;
-        store.pick(`${id}/${want.port.id}`, source);
         const plugin = find(id);
+        if (plugin) store.pick(pickKey(plugin, want), source);
         const request = plugin?.requests.find((r) => r.port.id === want.port.id);
         // 几个人要同一种内容，多半给同一份，其余的跟着填上。
         if (plugin && request && source.type !== "none" && !isFixed(plugin, want)) {
@@ -310,7 +317,8 @@ export function UseProvider({ children }: { children: ReactNode }) {
         else if (live.current.drafts[id]) store.draft(id, { needs: [], error: "" });
       },
       change(id, request, source) {
-        store.pick(`${id}/${request.port.id}`, source);
+        const plugin = find(id);
+        if (plugin) store.pick(pickKey(plugin, request), source);
         void begin(id, request);
       },
       fill(id, need, text) {
@@ -320,6 +328,7 @@ export function UseProvider({ children }: { children: ReactNode }) {
       async stop(id) {
         runs.current[id] = (runs.current[id] ?? 0) + 1;
         store.draft(id, null);
+        store.forget(id);
         try {
           await callWorkspace("enablePlugin", { id, enabled: false });
         } catch (err) {
