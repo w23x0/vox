@@ -221,7 +221,8 @@ func Build(chs []Channel, keys map[string]string) (map[string]engine.Profile, []
 			case err != nil && key == "":
 				e.Unavailable = "未填写密钥"
 			case err != nil:
-				e.Unavailable = err.Error()
+				// 驱动的报错写给开发者看，前面先说用户能做什么。
+				e.Unavailable = "这个渠道的协议用不了这个模型名，请检查有没有写错（" + err.Error() + "）"
 			default:
 				profiles[e.Profile] = engine.Profile{Driver: ch.Driver, Config: cfg}
 			}

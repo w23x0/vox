@@ -214,6 +214,25 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	}
 }
 
+// 插件报错退出时，用户要能看到它自己说的原因，改好设置就能再启动。
+func TestPluginExitReason(t *testing.T) {
+	h := testHost(t, t.TempDir())
+	id := installExample(t, h, "osc")
+	settings := map[string]string{"language": "en", "model": pluginModel, "port": "abc"}
+	on := true
+	mustPlugin(t, h.configure(id, &on, settings, false))
+	w := awaitWorkspace(t, h, func(w Workspace) bool { return !getPlugin(w, id).Running })
+	if p := getPlugin(w, id).Problem; !strings.Contains(p, "abc") || strings.Contains(p, "Traceback") {
+		t.Fatalf("没有说明插件为什么退出：%q", p)
+	}
+	settings["port"] = "9000"
+	mustPlugin(t, h.configure(id, nil, settings, false))
+	w = awaitWorkspace(t, h, func(w Workspace) bool { return getPlugin(w, id).Ready })
+	if getPlugin(w, id).Problem != "" {
+		t.Fatal("改好以后还留着旧的问题")
+	}
+}
+
 func TestPluginPackageAndPermissions(t *testing.T) {
 	root := t.TempDir()
 	h := testHost(t, root)

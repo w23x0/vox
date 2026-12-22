@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -201,7 +202,6 @@ func (h *pluginHost) startLocked(p *installed) error {
 	cmd.Dir = dir
 	cmd.Env = pluginEnv()
 	cmd.WaitDelay = time.Second
-	cmd.Stderr = nil
 	configurePluginProcess(cmd)
 	fail := func() error {
 		cancel()
@@ -218,9 +218,15 @@ func (h *pluginHost) startLocked(p *installed) error {
 		in.Close()
 		return fail()
 	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		in.Close()
+		return fail()
+	}
 	if err = cmd.Start(); err != nil {
 		return fail()
 	}
+	last := lastLine(stderr)
 	r.out = make(chan delivery, 128)
 	p.run = r
 	p.problem = ""
@@ -241,7 +247,7 @@ func (h *pluginHost) startLocked(p *installed) error {
 		defer context.AfterFunc(ctx, func() { out.Close(); in.Close() })()
 		reader := bufio.NewScanner(out)
 		reader.Buffer(nil, plugin.MaxLine)
-		reason := "插件已退出，可重新启用"
+		reason := ""
 		for reader.Scan() {
 			var msg plugin.Message
 			if plugin.Decode(reader.Bytes(), &msg) != nil {
@@ -263,11 +269,49 @@ func (h *pluginHost) startLocked(p *installed) error {
 		if reader.Err() != nil {
 			reason = "插件输出中断或单条消息过大"
 		}
+		if reason == "" {
+			reason = "插件自己退出了"
+			// 插件退出前写到 stderr 的最后一行通常就是原因。
+			select {
+			case line := <-last:
+				if line != "" {
+					reason += "：" + line
+				}
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+		}
 		h.failed(r, reason)
 		_ = cmd.Wait()
 	})
 	h.signal()
 	return nil
+}
+
+// lastLine 读完 r，给出最后一行有内容的文字。一直读是为了不让写得多的插件卡住。
+func lastLine(r io.Reader) <-chan string {
+	out := make(chan string, 1)
+	go func() {
+		var last string
+		buf := bufio.NewReaderSize(r, 4096)
+		for {
+			line, _, err := buf.ReadLine() // 太长的行会分几段给出，留最后一段就够
+			if s := strings.TrimSpace(string(line)); s != "" {
+				last = s
+			}
+			if err != nil {
+				break
+			}
+		}
+		if n := []rune(strings.ToValidUTF8(last, "")); len(n) > 300 {
+			last = string(n[:300]) + "…"
+		}
+		if !plugin.Label(last, 4096) {
+			last = ""
+		}
+		out <- last
+	}()
+	return out
 }
 
 // 不在宿主锁内等待管道。卡死的接收程序只影响自己的订阅。
