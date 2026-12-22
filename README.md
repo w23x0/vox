@@ -105,7 +105,7 @@ set -a; . ../.env; set +a
 
 ### 3. voxd（后台宿主和插件）
 
-常驻在后台，托管系统能力（模型、麦克风、文字输出、通知、全局热键）和插件进程；语音输入 `dictate` 等具体应用由[插件](app/plugins)提供。需要 Linux，全局热键需要桌面支持 GlobalShortcuts portal（KDE、Hyprland 等）。
+常驻在后台，托管系统能力（模型、麦克风、文字输出、通知、全局热键）和插件进程；具体应用由[插件](app/plugins)提供。需要 Linux，全局热键需要桌面支持 GlobalShortcuts portal（KDE、Hyprland 等）。
 
 ```sh
 cd app && go build -o ~/.local/bin/voxd ./cmd/voxd

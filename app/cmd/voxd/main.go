@@ -1,7 +1,7 @@
 //go:build linux
 
 // Command voxd 是没有界面的 Vox 后台宿主：常驻在后台，提供系统能力和插件托管。
-// 语音输入（dictate）等具体应用由插件提供，不在核心或这个命令里写死。
+// 具体应用由插件提供，不在核心或这个命令里写死。
 //
 // 不带参数时常驻，直到 Ctrl+C 或 voxd quit。带命令时请常驻的那个进程去做，然后退出。
 // 桌面能力都在 app/desktop，这里只有启动、退出和命令行的读写。
@@ -28,7 +28,7 @@ const usage = `用法：voxd              常驻后台，运行渠道、模型�
   models                 配置过的模型
   key [渠道]             从标准输入读取密钥，缺省渠道 dashscope（阿里云百炼）
   autostart on|off       登录时自动启动
-  call 方法 [JSON]       直接调用桌面服务；插件、dictate 的设置和历史也走这里，见 docs/dev/plugins.md
+  call 方法 [JSON]       直接调用桌面服务，安装和设置插件也走这里，见 docs/dev/plugins.md
   quit                   让常驻的 voxd 退出
 `
 

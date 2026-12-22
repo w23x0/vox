@@ -1,6 +1,6 @@
 # Vox 本机服务
 
-`app` 单独编译。根模块的模型、选路和网关可以独立部署。这里有 `voxpipe`、音频、全局热键和可嵌入的 `desktop.Core`。图形窗口前端在 [`ui/`](ui/README.md)，按需打开、关掉即退出，只向 `voxd` 要数据。[`voxd`](cmd/voxd/main.go) 把 `desktop.Core` 跑成常驻后台宿主；语音输入 `dictate` 等具体应用在 [`plugins/`](plugins) 里，由宿主加载。
+`app` 单独编译。根模块的模型、选路和网关可以独立部署。这里有 `voxpipe`、音频、全局热键和可嵌入的 `desktop.Core`。图形窗口前端在 [`ui/`](ui/README.md)，按需打开、关掉即退出，只向 `voxd` 要数据。[`voxd`](cmd/voxd/main.go) 把 `desktop.Core` 跑成常驻后台宿主；具体应用在 [`plugins/`](plugins) 里，由宿主加载。
 
 ## 桌面原型撤下记录
 
@@ -16,8 +16,8 @@
 ## 保留的系统能力
 
 - [音频](audio)使用 PulseAudio 或提供 `pipewire-pulse` 的 PipeWire。全局热键使用 [GlobalShortcuts portal](shortcuts)。宿主只有在写入自启项或生成热键注册文件时才需要提供启动命令。
-- [dictate](plugins/dictate)是独立插件进程，通过宿主通用能力使用麦克风、识别、剪贴板 / 粘贴、通知和全局热键；支持整段和实时识别，实时中断后可重发整段，可能重复计费。Wayland 剪贴板用 `wl-copy`，自动粘贴还需要 `ydotool` 或 `wtype`。X11 使用 `xclip` 或 `xsel` 和 `xdotool`。
-- 渠道、密钥和插件配置默认在 `~/.config/vox/`；dictate 自己的历史和可选的最近一段原始录音在插件数据目录（`$XDG_DATA_HOME/vox/dictate/`）。插件设置只放普通选项或凭证路径，启用插件就表示信任它，详见[本机插件接口](../docs/dev/plugins.md)。
+- 文字输出送到剪贴板或当前窗口。Wayland 剪贴板用 `wl-copy`，自动粘贴还需要 `ydotool` 或 `wtype`。X11 使用 `xclip` 或 `xsel` 和 `xdotool`。
+- 渠道、密钥和插件配置默认在 `~/.config/vox/`。插件自己的数据由插件保存，不放在这里。插件设置只放普通选项或凭证路径，启用插件就表示信任它，详见[本机插件接口](../docs/dev/plugins.md)。
 
 ## 组合输入、处理和输出
 
