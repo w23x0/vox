@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/w23x0/Vox/app/pipeline"
 	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/engine"
 )
@@ -179,14 +180,15 @@ func (c *Core) SetWindowOpen(open bool) { c.windowOpen.Store(open) }
 
 // State 是桌面服务的状态，不含密钥。
 type State struct {
-	Shell     string             `json:"shell"`
-	PID       int                `json:"pid"`
-	Started   time.Time          `json:"started"`
-	Autostart AutostartState     `json:"autostart"`
-	Channels  ChannelsState      `json:"channels"`
-	Protocols []channel.Protocol `json:"protocols"`
-	Models    []AvailableModel   `json:"models"` // 配置过的全部模型
-	Output    OutputTools        `json:"output"`
+	Shell     string              `json:"shell"`
+	PID       int                 `json:"pid"`
+	Started   time.Time           `json:"started"`
+	Autostart AutostartState      `json:"autostart"`
+	Channels  ChannelsState       `json:"channels"`
+	Protocols []channel.Protocol  `json:"protocols"`
+	Models    []AvailableModel    `json:"models"` // 配置过的全部模型
+	Output    OutputTools         `json:"output"`
+	Languages []pipeline.Language `json:"languages"` // 界面选语言用的显示名
 }
 
 // State 读取当前状态。
@@ -194,7 +196,7 @@ func (c *Core) State() State {
 	b := c.current()
 	return State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
 		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
-		Output: c.output.Tools()}
+		Output: c.output.Tools(), Languages: pipeline.Languages}
 }
 
 // SetAutostart 打开或关掉开机自启，返回新状态。

@@ -185,7 +185,7 @@ export type State = {
     error?: string;
     list: ChannelInfo[];
   };
-  protocols: unknown[];
+  protocols: ProtocolInfo[];
   models: AvailableModel[];
   output: {
     session: string;
@@ -193,6 +193,17 @@ export type State = {
     paste: string[];
     hint?: string;
   };
+  languages: LanguageInfo[];
+};
+
+export type LanguageInfo = { code: string; name: string };
+
+export type ProtocolInfo = {
+  driver: string;
+  name: string;
+  endpoint: string;
+  apis?: { id: string; title: string }[];
+  models?: { id: string; title: string }[];
 };
 
 export type ProgramInfo = {

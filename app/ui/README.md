@@ -4,7 +4,7 @@
 
 Electron + React + TypeScript，按需打开、关掉即退出，只通过本机 Unix 套接字向 `voxd` 要数据和事件。外观用 [coss ui](https://coss.com/ui) 的默认组件（`src/components/ui/`）和变量（`src/index.css`）。界面文案不出现 `voxd` 等内部程序名。
 
-界面正在从头做，见 [#11](https://github.com/w23x0/vox/issues/11)。现在只有外壳和下面这些接口，打开是空白窗口，配置先用 `voxd` 命令。
+左边是入口（总览、每个插件、设置），顶上始终能看到并暂停对外发送，一个插件的来源、页面和选项都在它自己那一页。目前只把功能走通，用的是默认组件，外观还没做，见 [#11](https://github.com/w23x0/vox/issues/11)。
 
 ## 运行
 
