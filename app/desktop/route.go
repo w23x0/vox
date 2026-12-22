@@ -3,9 +3,11 @@ package desktop
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/w23x0/Vox/app/plugin"
 	"github.com/w23x0/Vox/routing"
@@ -48,10 +50,78 @@ func (c *Core) runRoutes() {
 		case <-c.ctx.Done():
 			return
 		case <-c.routes.wake:
+			c.restoreRoutes()
 			c.routes.mu.Lock()
 			c.releaseUnused()
 			c.routes.mu.Unlock()
 		}
+	}
+}
+
+// keptRoutes 是改选项重启前用户选的来源。重启后插件又要同一份内容、去向也没变时接回去，不用用户再选一次。
+type keptRoutes struct {
+	until  time.Time
+	routes map[string]keptRoute // 按输出端口
+}
+
+type keptRoute struct{ target, source string }
+
+// 插件就绪的时限是 8 秒，再过一会儿才来的需求多半是另一回事，不替用户接。
+const keepRoutesFor = 10 * time.Second
+
+// keepRoutes 记下现在的来源，连同上次记下还没来得及接回的：连着改几个选项也不丢。
+// 协商的需求不记，重启后对方要重新确认。调用时持有 h.mu。
+func (p *installed) keepRoutes() keptRoutes {
+	k := keptRoutes{until: time.Now().Add(keepRoutesFor), routes: map[string]keptRoute{}}
+	if time.Now().Before(p.kept.until) {
+		maps.Copy(k.routes, p.kept.routes)
+	}
+	if p.run != nil {
+		for id, sub := range p.run.requests {
+			if sub.source != "" && sub.negotiation == "" {
+				k.routes[id] = keptRoute{sub.target, sub.source}
+			}
+		}
+	}
+	return k
+}
+
+// restoreRoutes 把记下的来源接给重启后的插件，每份只试一次，接不上时把原因留在需求上。
+func (c *Core) restoreRoutes() {
+	h := c.plugins
+	var todo []routeChoice
+	h.mu.Lock()
+	for id, p := range h.plugins {
+		if p.run == nil || len(p.kept.routes) == 0 {
+			continue
+		}
+		if time.Now().After(p.kept.until) {
+			p.kept = keptRoutes{}
+			continue
+		}
+		for port, old := range p.kept.routes {
+			sub := p.run.requests[port]
+			if sub == nil {
+				continue
+			}
+			delete(p.kept.routes, port)
+			if sub.target == old.target && sub.source == "" && sub.negotiation == "" {
+				todo = append(todo, routeChoice{id, port, sub.revision, old.source})
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, p := range todo {
+		err := c.setRoute(p)
+		if err == nil {
+			continue
+		}
+		h.mu.Lock()
+		if _, sub, gone := h.lookup(requestRef{p.ID, p.Port, p.Revision}); gone == nil {
+			sub.problem = err.Error()
+			h.signal()
+		}
+		h.mu.Unlock()
 	}
 }
 

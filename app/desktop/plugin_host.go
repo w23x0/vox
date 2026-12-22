@@ -48,6 +48,7 @@ type installed struct {
 	config   pluginConfig
 	problem  string
 	run      *process
+	kept     keptRoutes // 改选项重启前用户选的来源
 }
 type process struct {
 	p          *installed

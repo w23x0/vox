@@ -325,9 +325,11 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 		return err
 	}
 	if !p.config.Enabled {
+		p.kept = keptRoutes{}
 		h.stopLocked(p)
 	} else if !maps.Equal(p.config.Values, old.Values) {
 		if p.manifest.Entry != "" {
+			p.kept = p.keepRoutes()
 			h.stopLocked(p)
 		} else if p.run != nil {
 			// 无进程的视图更新设置时保留已授权的来源。

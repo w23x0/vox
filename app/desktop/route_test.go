@@ -87,8 +87,24 @@ func TestRouteOwnsDevices(t *testing.T) {
 	if n, _, err := udp.ReadFrom(packet); err != nil || !strings.Contains(string(packet[:n]), "/chatbox/input") {
 		t.Fatal("聊天框没有收到译文", err)
 	}
+
+	// 改选项会重启插件，去向没变就接回原来的来源。
+	// 连着改两次，中间那次还没接回也不丢。
+	for _, lang := range []string{"", "zh"} {
+		mustPlugin(t, h.configure(chat, nil, map[string]string{"language": lang, "model": pluginModel, "port": port}, false))
+	}
+	awaitWorkspace(t, h, func(w Workspace) bool {
+		rs := getPlugin(w, chat).Requests
+		return len(rs) == 1 && rs[0].Source == "microphone" && rs[0].Language == "zh" && rs[0].Stream != 0
+	})
 	mustPlugin(t, route(chat, ""))
 	off("停止后没有关麦")
+
+	// 已经停掉的来源不会因为改选项又接上。
+	mustPlugin(t, h.configure(chat, nil, map[string]string{"language": "en", "model": pluginModel, "port": port}, false))
+	if r := request(chat); r.Source != "" || device.mic.Load() {
+		t.Fatalf("停掉的来源又接上了 %+v", r)
+	}
 
 	// 插件自己停掉时没有人按停止，麦克风也要关。
 	mustPlugin(t, route(chat, "microphone"))
