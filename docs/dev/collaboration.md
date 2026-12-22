@@ -51,6 +51,26 @@ Go 接入用 [flowgw](../../gateway/flowgw)。`Join` 建立控制连接。接收
 
 正常结束时读完数据连接直到 EOF，即使控制连接先收到 `Ended` 也要读完。下行在提交需求时绑定具体连接。断线后同名新连接不能接替旧需求。重新选择时应释放旧的 `Exchange`，用新的 `Request` 发起协商。直接使用双方自己的传输时，双方处理完最后一帧后调用 `Session.Finish`。经 `flow` 传送的订阅由数据连接收尾。
 
+## 名单和许可由服务当场决定
+
+上面的凭证都要提前签好，名单、语言写死在里面。有自己服务的部署用 [flowgw.Host](../../gateway/flowgw/live.go)，成员只凭一张会话凭证进来，其余在连着的时候变。底座不知道账号、好友和邀请，只问服务结论。
+
+| 服务实现 | 作用 |
+| --- | --- |
+| `Host.Enter` | 根据插件交来的一个 JSON 值（登录结果、邀请、口令，最多 4 KiB）认人，返回会话、显示名和期限。设备身份已经验过。限制尝试次数由服务负责 |
+| `Host.Allow` | 某人想要另一人的一份内容，给不给，要不要由服务用指定模型处理。为 nil 时同一会话里都给。在锁内调用，不能阻塞 |
+
+接法：`nodegw.Server.Enter = host.ServeEnter`，`flowgw.Server.Host = host`，`Host.Identity` 和节点入口用同一个。服务已有自己的登录接口时，可以不用 `Enter`，直接用 `Membership{Live: true}.Issue` 签好交给客户端。
+
+客户端先用 `flowgw.Enter` 换凭证，再 `Join`。需要事先知道服务的机器 ID，防止连到冒充的。凭证到期前可以反复用，断线重连不用再过一次服务。
+
+1. 来源方用 `Announce` 说明自己能给什么，语言留空表示要什么语言都行。`Present` 和 `Left` 事件告诉大家谁在场、能给什么。
+2. 要内容的一方调用 `Ask`，收到 `Granted` 后用 `Event.Endpoint.Request` 正式提出。来源方收到的 `Requested` 也带着 `Endpoint`，用它 `Offer`。之后和上文的协商一样。几个人要同一份内容时共用一次上传。
+3. 换语言时 `Cancel` 旧的，再 `Ask` 一份，不用重连，别人不受影响。
+4. 服务改了规则后调用 `flowgw.Server.Recheck`，不再准许的立即停下。请走一个人用 `nodegw.Server` 的 `Admit` 和 `Recheck`。
+
+同一会话的成员互相看得到。在场名单要能装进一条 16 KiB 的消息，装不下就不再接新人。完整例子见 [live_test.go](../../gateway/flowgw/live_test.go)，只在本机回环验证过。
+
 ## 定向字幕接口
 
 A 说话，B 要英文字幕。游戏照常传原声。B 拿得到游戏语音时，可以直接用 `captiongw.TranslateLocal` 和自己的模型处理，无需注册、连接 Vox 服务器或在 A 安装软件。要由 A 提供字幕或把原声交给指定服务端 S，才需要两端都参与。

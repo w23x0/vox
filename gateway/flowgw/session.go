@@ -26,6 +26,11 @@ const (
 	Proposed  = "proposed"
 	Ready     = "ready"
 	Ended     = "ended"
+
+	// 以下只在名单由服务当场决定的会话里出现，见 Host。
+	Present = "present" // 有人在场，或他能给的内容变了
+	Left    = "left"
+	Granted = "granted" // 准许了 Ask 要的内容
 )
 
 type message struct {
@@ -38,6 +43,9 @@ type message struct {
 	Vote     string          `json:",omitempty"`
 	Reason   string          `json:",omitempty"`
 	Shared   bool            `json:",omitempty"`
+	Peers    []Peer          `json:",omitempty"`
+	Tracks   []Track         `json:",omitempty"`
+	Token    string          `json:",omitempty"` // 当场签发、只给收信人的收发凭证
 }
 
 func encodeControl(m message) (json.RawMessage, error) {
@@ -92,6 +100,10 @@ type Event struct {
 	// Ended 仅在核实 no_route 提案后给出失败原因。
 	SelectionReason string
 	Timing          routing.Timing
+	// Present 和 Left 说的是哪几位。
+	Peers []Peer
+	// 服务当场签发的端点。Granted 时用它 Request，Requested 时用它 Offer。
+	Endpoint *Endpoint
 }
 
 type localRequest struct {
@@ -116,6 +128,7 @@ type Session struct {
 	unlink     func() bool
 	mu         sync.Mutex
 	requests   map[string]*localRequest
+	asks       map[string]routing.Demand
 	roundTrip  time.Duration
 	estimate   atomic.Bool
 }
@@ -144,7 +157,7 @@ func join(ctx context.Context, c stream.Conn, o node.DialOptions, g *stream.Gran
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{identity: o.Identity, server: stream.EncodeID(g.Addr.Owner), membership: m, scope: scope, authorize: authorize, conn: call.Talk(), requests: make(map[string]*localRequest), roundTrip: call.HandshakeRTT()}
+	s := &Session{identity: o.Identity, server: stream.EncodeID(g.Addr.Owner), membership: m, scope: scope, authorize: authorize, conn: call.Talk(), requests: make(map[string]*localRequest), asks: make(map[string]routing.Demand), roundTrip: call.HandshakeRTT()}
 	s.unlink = context.AfterFunc(ctx, func() { s.conn.Close() })
 	return s, nil
 }
@@ -170,15 +183,17 @@ func copyResources(r Resources) Resources {
 	return Resources{Inputs: slices.Clone(r.Inputs), Models: slices.Clone(r.Models), Channels: slices.Clone(r.Channels)}
 }
 
+func newID() string { return rand.Text() }
+
 func (s *Session) Request(ctx context.Context, r Request) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	d := r.Demand
-	if !r.validRequest(s.server, s.scope) || d.Source.Session != s.membership.Session || d.Receiver != s.identity.ID() || !slices.Contains(s.membership.Peers, d.Source.Origin) {
+	if !r.validRequest(s.server, s.scope) || d.Source.Session != s.membership.Session || d.Receiver != s.identity.ID() || !s.membership.includes(d.Source.Origin) {
 		return "", stream.ErrForbidden
 	}
-	id := rand.Text()
+	id := newID()
 	r.Receive = s.resources(r.Receive)
 	r.Observed = maps.Clone(r.Observed)
 	s.mu.Lock()
@@ -254,7 +269,7 @@ func (s *Session) Offer(ctx context.Context, id string, offer Supply) error {
 }
 
 func (p Permit) matches(d routing.Demand, ch Channel) bool {
-	return p.Channel == ch.ID && p.Input() == ch.Info && p.Topic.Source == d.Source && slices.Contains(p.Audience, d.Receiver)
+	return p.Channel == ch.ID && p.Input() == ch.Info && p.Topic.Source == d.Source && p.reaches(d.Receiver)
 }
 
 // Accept 确认本机重算过的完整提案。调用之后仍需等 Ready。
@@ -357,12 +372,22 @@ func (s *Session) Recv(ctx context.Context) (Event, error) {
 func (s *Session) receive(m message) (Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if e, handled, err := s.receiveLive(m); handled {
+		return e, err
+	}
 	r := s.requests[m.ID]
 	e := Event{Kind: m.Op, ID: m.ID}
 	if m.Op == Requested {
 		d := m.Demand
-		if r != nil || d == nil || d.Source.Origin != s.identity.ID() || d.Source.Session != s.membership.Session || !s.scope.validDemand(*d) || kind(d.Want) == 0 || !slices.Contains(s.membership.Peers, d.Receiver) {
+		if r != nil || d == nil || d.Source.Origin != s.identity.ID() || d.Source.Session != s.membership.Session || !s.scope.validDemand(*d) || kind(d.Want) == 0 || !s.membership.includes(d.Receiver) {
 			return Event{}, stream.ErrForbidden
+		}
+		if m.Token != "" {
+			ep, err := s.issued(m.Token, *d, true)
+			if err != nil {
+				return Event{}, err
+			}
+			e.Endpoint = ep
 		}
 		s.requests[m.ID] = &localRequest{d: *d}
 		e.Demand = *d

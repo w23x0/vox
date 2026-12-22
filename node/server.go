@@ -25,8 +25,9 @@ type AcceptOptions struct {
 // Caller 是验证通过的对方机器。
 type Caller struct {
 	// ID 是调用方机器身份的文本形式（和 stream.Identity.ID 一样）。
-	ID    string
-	Pub   ed25519.PublicKey
+	ID  string
+	Pub ed25519.PublicKey
+	// Grant 是它出示的凭证。OpEnter 时还没有，为 nil。
 	Grant *stream.Grant
 }
 
@@ -38,7 +39,11 @@ type ServerConn struct {
 	addr   stream.Addr
 	id     *stream.Identity
 	trans  []byte // 服务端要签的握手内容
+	// 没有凭证的进入请求最迟到这时。比客户端的握手期限短，让它收得到原因。
+	enterBy time.Time
 }
+
+const enterTimeout = 8 * time.Second
 
 // Accept 在 conn 上做握手：发挑战、收 hello、验凭证和身份。失败时已把原因发给对方并关闭 conn。
 func Accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn, error) {
@@ -97,6 +102,10 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 		if h.Target != "" || len(h.Params) != 0 {
 			return nil, fmt.Errorf("%w：协作的收发范围由凭证指定", ErrBadRequest)
 		}
+	case OpEnter:
+		if h.Token != "" || h.Target != "" || len(h.Params) == 0 || len(h.Params) > MaxCredential {
+			return nil, fmt.Errorf("%w：进入请求格式不对", ErrBadRequest)
+		}
 	case OpRegister:
 		need = stream.RightSignal
 	case OpConnect:
@@ -109,26 +118,12 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	}
 
 	addr := stream.NodeAddr(o.Identity.PublicKey())
-	tok, err := stream.ParseToken(h.Token)
-	if err != nil {
-		return nil, err
-	}
 	// 先验签名链和权限，再验身份证明：凭证不对的请求不值得做后面的事。
 	at := now()
-	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: at, Revoked: o.Revoked})
-	if err != nil {
-		return nil, err
-	}
-	if h.Op != OpTalk {
-		if scoped(h.Op) && (!tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil) {
-			return nil, fmt.Errorf("%w：协作凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
-		}
-		// 由本机签发、本机执行，到期即停，无需为另一台机器预留时钟偏差。
-		if !at.Before(grant.NotAfter) {
-			return nil, stream.ErrExpired
-		}
-		if at.Before(grant.NotBefore) {
-			return nil, stream.ErrNotYetValid
+	var grant *stream.Grant
+	if h.Op != OpEnter {
+		if grant, err = verifyGrant(h, need, addr, at, o.Revoked); err != nil {
+			return nil, err
 		}
 	}
 	binding := bindingOf(conn)
@@ -136,14 +131,39 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if !stream.VerifyHolderProof(pub, addr, transcript(roleCaller, challenge, h.Nonce, binding), h.Proof) {
 		return nil, stream.ErrHolder
 	}
-	if grant.Holder != nil && !grant.Holder.Equal(pub) {
+	if grant != nil && grant.Holder != nil && !grant.Holder.Equal(pub) {
 		return nil, fmt.Errorf("%w：凭证绑定的是另一台机器", stream.ErrHolder)
 	}
 	return &ServerConn{
-		conn: conn, req: req, addr: addr, id: o.Identity,
+		conn: conn, req: req, addr: addr, id: o.Identity, enterBy: at.Add(enterTimeout),
 		caller: Caller{ID: stream.EncodeID(pub), Pub: pub, Grant: grant},
 		trans:  transcript(roleNode, challenge, h.Nonce, binding),
 	}, nil
+}
+
+func verifyGrant(h helloMsg, need stream.Rights, addr stream.Addr, at time.Time, revoked func(stream.TokenID) bool) (*stream.Grant, error) {
+	tok, err := stream.ParseToken(h.Token)
+	if err != nil {
+		return nil, err
+	}
+	grant, err := tok.Verify(addr, need, stream.VerifyOptions{Now: at, Revoked: revoked})
+	if err != nil {
+		return nil, err
+	}
+	if h.Op == OpTalk {
+		return grant, nil
+	}
+	if scoped(h.Op) && (!tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil) {
+		return nil, fmt.Errorf("%w：协作凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
+	}
+	// 由本机签发、本机执行，到期即停，无需为另一台机器预留时钟偏差。
+	if !at.Before(grant.NotAfter) {
+		return nil, stream.ErrExpired
+	}
+	if at.Before(grant.NotBefore) {
+		return nil, stream.ErrNotYetValid
+	}
+	return grant, nil
 }
 
 // Request 返回调用方的请求。
@@ -158,6 +178,9 @@ func scoped(op string) bool {
 
 // ExpiresAt 是本次连接的截止时间。协作与牵线凭证严格到期，talk 沿用握手的时钟容差。
 func (s *ServerConn) ExpiresAt() time.Time {
+	if s.caller.Grant == nil {
+		return s.enterBy
+	}
 	if s.req.Op != OpTalk {
 		return s.caller.Grant.NotAfter
 	}

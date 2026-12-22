@@ -151,7 +151,7 @@ gateway/            网关公共层（线上格式、协议版本、鉴权与租
   ├─ rtcgw/         WebRTC（Pion v4）信令、Opus ⇄ PCM16 与重采样
   ├─ nodegw/        节点入口、放行名单与信令牵线
   ├─ peergw/        个人节点之间的文字直传（talk）
-  ├─ flowgw/        会话、授权通道匹配、按需求协商与分发信息
+  ├─ flowgw/        会话、授权通道匹配、按需求协商与分发信息，名单和许可可由服务当场决定
   ├─ captiongw/     定向字幕接口适配、字幕中继与受限模型代译
   └─ entry/         本机入口组装（令牌与 Origin 校验）
 media/              音频处理：libopus 封装（cgo，可选）、纯 Go Kaiser 窗 sinc 重采样

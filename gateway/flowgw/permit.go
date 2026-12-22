@@ -47,9 +47,18 @@ func kind(i routing.Info) contract.Kind {
 }
 
 // Membership 只允许与名单中同时也许可自己的成员协商。成员可以同时提出和响应需求。
+// Live 时名单不固定，由签发的服务随时决定，见 Host。
 type Membership struct {
 	Session string
+	Name    string // 服务给的名字，只供显示
 	Peers   []string
+	Live    bool
+}
+
+func (m Membership) includes(id string) bool { return m.Live || slices.Contains(m.Peers, id) }
+
+func (m Membership) valid(holder string) bool {
+	return name.MatchString(m.Session) && validLabel(m.Name) && (m.Live && len(m.Peers) == 0 || !m.Live && validPeers(m.Peers, holder))
 }
 
 func validPeers(peers []string, self string) bool {
@@ -64,10 +73,16 @@ func validPeers(peers []string, self string) bool {
 }
 
 func (m Membership) Issue(server *stream.Identity, holder string, until time.Time) (*stream.Token, error) {
-	if !name.MatchString(m.Session) || !validPeers(m.Peers, holder) {
+	if !m.valid(holder) {
 		return nil, stream.ErrForbidden
 	}
 	scope := []string{"session/" + m.Session}
+	if m.Name != "" {
+		scope = append(scope, "name/"+m.Name)
+	}
+	if m.Live {
+		scope = append(scope, "peer/"+everyone)
+	}
 	for _, peer := range m.Peers {
 		scope = append(scope, "peer/"+peer)
 	}
@@ -87,13 +102,22 @@ func membership(g *stream.Grant) (Membership, error) {
 				return m, stream.ErrForbidden
 			}
 			m.Session = val
+		case "name":
+			if m.Name != "" {
+				return m, stream.ErrForbidden
+			}
+			m.Name = val
 		case "peer":
+			if val == everyone {
+				m.Live = true
+				continue
+			}
 			m.Peers = append(m.Peers, val)
 		default:
 			return m, stream.ErrForbidden
 		}
 	}
-	if !name.MatchString(m.Session) || !validPeers(m.Peers, stream.EncodeID(g.Holder)) {
+	if !m.valid(stream.EncodeID(g.Holder)) {
 		return m, stream.ErrForbidden
 	}
 	return m, nil
@@ -114,6 +138,7 @@ type Transform struct {
 
 // Permit 的发布方列出允许收到结果的人。接收方的凭证只授予自己接收这一份信息的权限。
 // 发布方可以将同一张凭证用于多个订阅，凭证本身不会交给接收方。
+// 由服务当场签发时，发布方的 Audience 是 "*"，给谁由服务逐次决定。
 type Permit struct {
 	Topic    Topic
 	Channel  string
@@ -135,11 +160,15 @@ func (p Permit) valid(holder string) bool {
 	if holder != p.Topic.Source.Origin {
 		return len(p.Audience) == 0 && p.Process == nil
 	}
-	if !validPeers(p.Audience, holder) {
+	if !slices.Equal(p.Audience, []string{everyone}) && !validPeers(p.Audience, holder) {
 		return false
 	}
 	x := p.Process
 	return x == nil || kind(x.Input) != 0 && x.Input != p.Topic.Info && profile.MatchString(x.Model) && (x.Payment == routing.Service || x.Payment == routing.Delegated)
+}
+
+func (p Permit) reaches(id string) bool {
+	return slices.Contains(p.Audience, id) || slices.Contains(p.Audience, everyone)
 }
 
 func (p Permit) rights() stream.Rights {

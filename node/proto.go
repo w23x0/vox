@@ -60,9 +60,14 @@ const (
 	OpPlan      = "plan"
 	OpSession   = "session"
 	OpFlow      = "flow"
+	// OpEnter 用服务自己认得的东西换一张凭证。这时还没有凭证，只证明是哪台设备。
+	OpEnter = "enter"
 )
 
 const challengeSize = 32
+
+// MaxCredential 限制 OpEnter 带来的内容。它由具体服务解释，节点协议不看。
+const MaxCredential = 4 << 10
 
 // Request 是调用方在 hello 里提的请求（已通过验证的部分见 Caller）。
 type Request struct {

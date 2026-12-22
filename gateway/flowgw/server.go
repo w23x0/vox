@@ -3,7 +3,6 @@ package flowgw
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +24,8 @@ type Server struct {
 	Relay     bool
 	Processor Processor
 	Check     func(node.Caller, node.Request) error
+	// Host 非 nil 时，名单和许可由它当场决定。预先签发的凭证照旧可用。
+	Host *Host
 
 	mu      sync.Mutex
 	members map[seat]*member
@@ -47,6 +48,10 @@ type member struct {
 	requests map[string]*match
 	resolve  Resolve
 	pending  *message
+	// 以下只用于 who.Live。
+	tracks    []Track
+	uplinks   map[uplink]string
+	announced bool
 }
 
 // 每位成员只保留涉及自己的需求。响应一份需求不影响同一会话内的其他收发。
@@ -57,6 +62,8 @@ type match struct {
 	hash                 string
 	acceptedA, acceptedB bool
 	finishedA, finishedB bool
+	live                 bool // 由 Host 当场准许，规则变了要重新问
+	process              *Transform
 	reserve              Reserve
 	release              context.CancelFunc
 	path                 routing.Path
@@ -96,12 +103,25 @@ func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership,
 	if s.members == nil {
 		s.members = make(map[seat]*member)
 	}
+	if who.Live && s.Host == nil {
+		s.mu.Unlock()
+		sc.Reject(stream.ErrForbidden)
+		return stream.ErrForbidden
+	}
 	if s.members[m.key] != nil {
 		s.mu.Unlock()
 		sc.Reject(node.ErrDenied)
 		return node.ErrDenied
 	}
 	s.members[m.key] = m
+	if who.Live {
+		if err := s.arrive(m); err != nil {
+			delete(s.members, m.key)
+			s.mu.Unlock()
+			sc.Reject(err)
+			return err
+		}
+	}
 	if resolve != nil && c.ID == scope.From {
 		// 凭证只绑定一对端点时，允许订阅方先上线。
 		if dst := s.members[seat{who.Session, scope.To, scope}]; dst != nil && dst.pending != nil {
@@ -117,11 +137,15 @@ func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership,
 	var reply error
 	defer func() {
 		s.mu.Lock()
-		if s.members[m.key] == m {
+		present := s.members[m.key] == m
+		if present {
 			delete(s.members, m.key)
 		}
 		for _, r := range m.requests {
 			s.end(r, "offline")
+		}
+		if present && who.Live {
+			s.depart(m)
 		}
 		s.mu.Unlock()
 		// 撤权时先停掉该成员的数据交付，再等控制连接写回原因。
@@ -195,13 +219,23 @@ func (s *Server) serve(ctx context.Context, sc *node.ServerConn, who Membership,
 // 以下操作均在 s.mu 内。只使用已验过的字段重建消息，不转发原始 JSON。
 func (s *Server) handle(m *member, msg message) error {
 	server := stream.EncodeID(m.caller.Grant.Addr.Owner)
+	switch msg.Op {
+	case "announce", "ask":
+		if !m.who.Live {
+			return stream.ErrForbidden
+		}
+		if msg.Op == "ask" {
+			return s.ask(m, msg)
+		}
+		return s.announce(m, msg.Tracks)
+	}
 	r := m.requests[msg.ID]
 	if msg.Op == "request" {
 		if msg.Need == nil || r != nil || !msg.Need.validRequest(server, m.key.scope) {
 			return node.ErrBadRequest
 		}
 		d := msg.Need.Demand
-		if d.Receiver != m.key.id || d.Source.Session != m.key.session || !slices.Contains(m.who.Peers, d.Source.Origin) {
+		if d.Receiver != m.key.id || d.Source.Session != m.key.session || !m.who.includes(d.Source.Origin) {
 			return stream.ErrForbidden
 		}
 		if m.resolve != nil && (len(m.requests) != 0 || m.pending != nil) {
@@ -212,7 +246,7 @@ func (s *Server) handle(m *member, msg message) error {
 			m.pending = &msg
 			return nil
 		}
-		if a == nil || a.ctx.Err() != nil || !slices.Contains(a.who.Peers, m.key.id) {
+		if a == nil || a.ctx.Err() != nil || !a.who.includes(m.key.id) {
 			m.emit(message{Op: Ended, ID: msg.ID, Reason: "offline"})
 			return nil
 		}
@@ -227,6 +261,20 @@ func (s *Server) handle(m *member, msg message) error {
 			}
 		}
 		r = &match{id: msg.ID, a: a, b: m, request: *msg.Need}
+		requested := message{Op: Requested, ID: r.id, Demand: &d}
+		if m.who.Live && a.who.Live {
+			// 从 ask 到这里规则可能变过，以现在的为准。
+			x, reason := s.allowed(a, m.key.id, topicOf(d))
+			if reason != "" {
+				m.emit(message{Op: Ended, ID: msg.ID, Reason: reason})
+				return nil
+			}
+			var err error
+			if requested.Token, err = s.uplink(a, topicOf(d), x); err != nil {
+				return err
+			}
+			r.live, r.process = true, x.Process
+		}
 		// 接收端先登记再请求。迟到的 offer 不能借用同名端口后来接入的连接。
 		if m.resolve == nil {
 			r.candidates = make(map[string]*reader)
@@ -246,7 +294,7 @@ func (s *Server) handle(m *member, msg message) error {
 				s.end(r, "timeout")
 			}
 		})
-		a.emit(message{Op: Requested, ID: r.id, Demand: &d})
+		a.emit(requested)
 		return nil
 	}
 	// 正好撞上另一端离开时，迟到的确认或取消不应中断其他需求。

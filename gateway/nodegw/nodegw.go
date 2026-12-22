@@ -51,8 +51,10 @@ type Server struct {
 	// Session 处理会话成员的独立需求，Flow 只接收获准的数据连接。
 	Session func(ctx context.Context, sc *node.ServerConn) error
 	Flow    func(ctx context.Context, sc *node.ServerConn) error
+	// Enter 接还没有凭证的设备，由具体服务认人后发凭证。
+	Enter func(ctx context.Context, sc *node.ServerConn) error
 	// Admit 在握手通过、交给上层之前调用，可以做限流、按名单放行等；返回错误就拒绝。nil 全放行。
-	// Recheck 时对进行中的连接会再调一次。
+	// Recheck 时对进行中的连接会再调一次。Enter 时对方还没有凭证，Caller.Grant 为 nil。
 	Admit func(node.Caller, node.Request) error
 
 	mu    sync.Mutex
@@ -165,6 +167,8 @@ func (s *Server) Serve(ctx context.Context, conn stream.Conn) error {
 		serve = s.Session
 	case node.OpFlow:
 		serve = s.Flow
+	case node.OpEnter:
+		serve = s.Enter
 	}
 	switch {
 	case req.Op == node.OpTalk && s.Talk != nil:

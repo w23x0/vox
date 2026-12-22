@@ -15,6 +15,8 @@ type DialOptions struct {
 	Identity *stream.Identity
 	// Token 是节点主人签给这台机器（或它往下分出来）的凭证文本（vt1.…）。凭证里的地址决定连的是哪个节点。
 	Token string
+	// Server 只在 OpEnter 时用：还没有凭证，要写明连的是哪个节点（机器 ID），防止连到冒充的。
+	Server string
 }
 
 // ClientCall 是发起方这一侧握手成功的一条连接。
@@ -44,11 +46,20 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 	if o.Identity == nil {
 		return nil, fmt.Errorf("node: 没有本机身份")
 	}
-	tok, err := stream.ParseToken(o.Token)
-	if err != nil {
-		return nil, err
+	var addr stream.Addr
+	if req.Op == OpEnter {
+		pub, err := stream.ParseID(o.Server)
+		if err != nil {
+			return nil, err
+		}
+		addr, o.Token = stream.NodeAddr(pub), ""
+	} else {
+		tok, err := stream.ParseToken(o.Token)
+		if err != nil {
+			return nil, err
+		}
+		addr = tok.Addr()
 	}
-	addr := tok.Addr()
 	if !addr.Equal(stream.NodeAddr(addr.Owner)) {
 		return nil, fmt.Errorf("%w：这张凭证不是调节点用的（地址 %s）", stream.ErrWrongStream, addr)
 	}

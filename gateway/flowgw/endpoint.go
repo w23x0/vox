@@ -95,7 +95,7 @@ func (ep *Endpoint) Sending() bool {
 
 func (ep *Endpoint) matches(d routing.Demand) bool {
 	return ep.Sending() && ep.scope.Topic == (Topic{Source: d.Source, Info: d.Want}) &&
-		slices.Contains(ep.scope.Audience, d.Receiver)
+		ep.scope.reaches(d.Receiver)
 }
 
 // Match 只返回唯一匹配的发布范围。调用方也可显式选定一个端点再 Offer。
@@ -153,7 +153,7 @@ func (x *Exchange) Close() {
 func (ep *Endpoint) Request(ctx context.Context, dial func(context.Context) (stream.Conn, error)) (*Exchange, error) {
 	p := ep.scope
 	s := ep.session
-	if ep.Sending() || !slices.Contains(s.membership.Peers, p.Topic.Source.Origin) {
+	if ep.Sending() || !s.membership.includes(p.Topic.Source.Origin) {
 		return nil, stream.ErrForbidden
 	}
 	d := routing.Demand{Source: p.Topic.Source, Receiver: s.identity.ID(), Want: p.Topic.Info}
