@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/w23x0/Vox/contract"
@@ -153,8 +152,6 @@ func (p *Pipeline) stream(s *engine.Session) (ready, disconnected bool, err erro
 			p.checkAudio(ready)
 		case <-p.audioDeadline:
 			return ready, false, p.errAudioLost()
-		case why := <-p.allPeersDown:
-			return ready, false, fmt.Errorf("对配对的节点说话都断了：%s", why)
 		case sendErr := <-sent:
 			sent = nil
 			if sendErr == nil {

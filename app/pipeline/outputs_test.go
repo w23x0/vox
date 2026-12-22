@@ -74,8 +74,7 @@ func TestPickByOutputs(t *testing.T) {
 
 // 一个输出都没开：在碰音频设备之前就报错。
 func TestStartNeedsAnOutput(t *testing.T) {
-	_, err := Start(nil, nil, nil, Config{Kind: Listen, Program: "x", Target: "zh"}, Callbacks{})
-	if !errors.Is(err, ErrNoOutput) {
+	if _, err := StartPlan(t.Context(), Plan{Input: Program(nil, "x")}); !errors.Is(err, ErrNoOutput) {
 		t.Fatalf("err = %v, want ErrNoOutput", err)
 	}
 }

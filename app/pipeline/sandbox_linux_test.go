@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,15 +126,13 @@ func (l *statusLog) len() int {
 	return len(l.all)
 }
 
-func (l *statusLog) last(k Kind) Status {
+func (l *statusLog) last() Status {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for i := len(l.all) - 1; i >= 0; i-- {
-		if l.all[i].Kind == k {
-			return l.all[i]
-		}
+	if len(l.all) == 0 {
+		return Status{}
 	}
-	return Status{}
+	return l.all[len(l.all)-1]
 }
 
 func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
@@ -188,19 +187,22 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 
 	// 放弃期限缩短到 5 秒（在流水线启动前设好）：重启场景一秒内就能恢复，长时间断开场景不用等 30 秒。
 	audioGiveUp = 5 * time.Second
-	var log statusLog
-	cb := Callbacks{Status: log.add}
-	// 程序声音：抓子进程的声音 → 回环 → 播到 sandbox_out2
-	listen, err := Start(sys, ten, Models(ten, nil), Config{Kind: Listen, Program: os.Args[0], Target: "zh", Output: "sandbox_out2", Captions: true, Audio: true}, cb)
-	if err != nil {
-		t.Fatal(err)
+	var listenLog, speakLog statusLog
+	logs := []*statusLog{&listenLog, &speakLog}
+	start := func(log *statusLog, in Input, out Output) *Pipeline {
+		t.Helper()
+		p, err := StartPlan(t.Context(), Plan{Input: in, Process: Translate(ten, "loopback", "", "zh"),
+			Outputs: []Output{out, Captions("", func(contract.Caption) {})}, Reconnect: true, Status: log.add})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
+	// 程序声音：抓子进程的声音 → 回环 → 播到 sandbox_out2
+	listen := start(&listenLog, Program(sys, os.Args[0]), Playback(sys, "sandbox_out2"))
 	defer listen.Stop()
 	// 麦克风：把 sandbox_speaker 的 monitor 当麦克风 → 回环 → 虚拟麦克风
-	speak, err := Start(sys, ten, Models(ten, nil), Config{Kind: Speak, Mic: "sandbox_speaker.monitor", Target: "zh", Captions: true, Audio: true}, cb)
-	if err != nil {
-		t.Fatal(err)
-	}
+	speak := start(&speakLog, Microphone(sys, "sandbox_speaker.monitor"), VirtualMic(sys))
 	defer speak.Stop()
 
 	// 在输出端听：另开一个 System（像 Discord 那样从虚拟麦克风录、像耳机那样从输出设备录）
@@ -222,7 +224,7 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	defer c2.Close()
 
 	running := func() bool {
-		return log.last(Listen).State == StateRunning && log.last(Speak).State == StateRunning
+		return listenLog.last().State == StateRunning && speakLog.last().State == StateRunning
 	}
 	flowing := func(what string) {
 		t.Helper()
@@ -233,27 +235,29 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	flowing("初始：两条流水线输出端都有声音")
 
 	// 1. 重启：两条流水线都报告"音频服务中断"，随后回到 running，声音重新流通，没有进入 error
-	mark := log.len()
+	marks := []int{listenLog.len(), speakLog.len()}
 	sb("restart")
 	waitFor(t, 15*time.Second, "重启后回到 running", func() bool {
-		sawAudio := map[Kind]bool{}
-		for _, s := range log.since(mark) {
-			if s.State == StateReconnecting && strings.Contains(s.Detail, "音频服务中断") {
-				sawAudio[s.Kind] = true
+		for i, log := range logs {
+			if !slices.ContainsFunc(log.since(marks[i]), func(s Status) bool {
+				return s.State == StateReconnecting && strings.Contains(s.Detail, "音频服务中断")
+			}) {
+				return false
 			}
 		}
-		return sawAudio[Listen] && sawAudio[Speak] && running()
+		return running()
 	})
-	for _, s := range log.since(mark) {
-		if s.State == StateError || s.State == StateStopped {
-			t.Fatalf("重启期间流水线不应停止：%+v", s)
+	for i, log := range logs {
+		for _, s := range log.since(marks[i]) {
+			if s.State == StateError || s.State == StateStopped {
+				t.Fatalf("重启期间流水线不应停止：%+v", s)
+			}
 		}
+		t.Logf("重启期间状态：%+v", log.since(marks[i]))
 	}
 	flowing("重启后两条流水线输出端重新有声音")
-	t.Logf("重启期间状态：%+v", log.since(mark))
 
 	// 2. 长时间不回来：超过期限后明确报错并停止，而不是一直空跑
-	mark = log.len()
 	sb("down")
 	select {
 	case <-listen.Done():
@@ -265,11 +269,10 @@ func TestSandboxPipelinesSurviveServerRestart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("音频服务长时间断开后「麦克风」流水线没有停止")
 	}
-	for _, k := range []Kind{Listen, Speak} {
-		if s := log.last(k); s.State != StateError || !strings.Contains(s.Detail, "音频服务中断超过 5 秒") {
-			t.Fatalf("%s 最终状态应为明确的音频错误，实际 %+v", k, s)
+	for _, log := range logs {
+		if s := log.last(); s.State != StateError || !strings.Contains(s.Detail, "音频服务中断超过 5 秒") {
+			t.Fatalf("最终状态应为明确的音频错误，实际 %+v", s)
 		}
 	}
-	t.Logf("放弃时状态：%+v", log.since(mark))
 	sb("up") // 留给后续测试一个可用的沙盒
 }

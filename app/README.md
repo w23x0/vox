@@ -21,7 +21,7 @@
 
 ## 组合输入、处理和输出
 
-[`pipeline.StartPlan`](pipeline/pipeline.go) 接受一个 `Plan`。用 `Frames`、`Capture`、`Program` 或 `Microphone` 提供一路声音。用 `Translate` 指定处理模型，或通过 `Process.Open` 提供一份尚未启动的会话。传送原声需要显式选用 `Direct`。用 `To`、`Captions`、`Playback` 和 `VirtualMic` 分别配置去向。有限输入关闭后用 `Wait` 等待最后的输出，取消上下文或调用 `Stop` 会中断处理。旧 `Start`、`Listen` 和 `Speak` 设置仍可使用。
+[`pipeline.StartPlan`](pipeline/pipeline.go) 接受一个 `Plan`。用 `Frames`、`Capture`、`Program` 或 `Microphone` 提供一路声音。用 `Translate` 指定处理模型，或通过 `Process.Open` 提供一份尚未启动的会话。传送原声需要显式选用 `Direct`。用 `To`、`Captions`、`Playback` 和 `VirtualMic` 分别配置去向。有限输入关闭后用 `Wait` 等待最后的输出，取消上下文或调用 `Stop` 会中断处理。
 
 `Models` 的第二个参数传 `nil` 会枚举租户的可见模型。传入列表时只使用其中列出的模型，空列表表示没有可用模型。`voxpipe` 的文件模式只有在指定 `-tts` 时才录制译音，文件和设备输入不能混用。
 

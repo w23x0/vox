@@ -89,10 +89,6 @@ func MonoPCM16(a *contract.AudioFormat) bool {
 
 func validRate(rate int) bool { return rate >= 8000 && rate <= 192000 }
 
-// TextOnly 报告这条流水线能不能让模型只出文字：只开字幕（audio = false），且模型声明了能只出文字。
-// 能的话会话参数带 modality=text，模型不生成译音；不能的话模型照样生成译音，流水线丢掉（可能照样按语音计费）。
-func TextOnly(m Model, audio bool) bool { return !audio && m.Translate != nil && m.Translate.TextOnly }
-
 // errNoAudioOut 是模型不出译音、而流水线开着声音输出。
 const errNoAudioOut = "不出译音，只能关掉声音输出、只开字幕"
 
@@ -101,7 +97,7 @@ var ErrNoModel = errors.New("还没有可用的翻译模型，请检查渠道密
 
 // Pick 按源 / 目标语种选模型。name 非空 = 用户指定了模型，做不到就报原因；空 = 自动选第一个做得到的。
 // source 空或 "auto" 表示自动识别。audio 表示流水线开着声音输出，这时模型还得出 PCM16 译音；
-// 关着声音输出时，能只出文字的模型按只出文字的语种表判断（见 TextOnly）。
+// 关着声音输出时，能只出文字的模型按只出文字的语种表判断。
 func Pick(models []Model, name, source, target string, audio bool, names func(string) string) (Model, error) {
 	if name != "" {
 		for _, m := range models {

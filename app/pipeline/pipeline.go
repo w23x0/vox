@@ -1,5 +1,5 @@
 // Package pipeline 执行调用方为本次会话选定的一路声音、一次处理和一组去向。
-// 模型会话由 engine 管理。自行组合时用 StartPlan，旧的 Listen / Speak 入口见 Start。
+// 模型会话由 engine 管理。用 StartPlan 组合。
 package pipeline
 
 import (
@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/w23x0/Vox/contract"
@@ -26,6 +25,21 @@ type Plan struct {
 }
 
 var ErrNoOutput = errors.New("请至少选择一个输出")
+
+// 状态值。
+const (
+	StateConnecting   = "connecting"
+	StateRunning      = "running"
+	StateReconnecting = "reconnecting"
+	StateStopped      = "stopped"
+	StateError        = "error"
+)
+
+// Status 是流水线状态变化。Plan.Status 在流水线自己的协程里被调用，应尽快返回。
+type Status struct {
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
 
 type destination struct {
 	want routing.Content
@@ -52,29 +66,12 @@ type Pipeline struct {
 	audioErr      error
 	audioDeadline <-chan time.Time
 
-	// 状态和旧入口的配对节点输出。只有显式传给 Start 的回调能连接节点。
-	cfg           Config
-	cb            Callbacks
-	model         Model
-	profile       string
-	mu            sync.Mutex
-	state, detail string
-	peers         map[string]*peerOut
-	closed        bool
-	allPeersDown  chan string
+	report func(Status)
 }
 
 // StartPlan 在返回前打开各端，失败时回收已经打开的资源。
 func StartPlan(ctx context.Context, plan Plan) (*Pipeline, error) {
-	p := &Pipeline{cb: Callbacks{Status: plan.Status}}
-	for _, o := range plan.Outputs {
-		p.cfg.Audio = p.cfg.Audio || o.Want == routing.Voice
-		p.cfg.Captions = p.cfg.Captions || o.Want == routing.Captions
-	}
-	return p.start(ctx, plan)
-}
-
-func (p *Pipeline) start(ctx context.Context, plan Plan) (*Pipeline, error) {
+	p := &Pipeline{report: plan.Status}
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
@@ -101,8 +98,6 @@ func (p *Pipeline) start(ctx context.Context, plan Plan) (*Pipeline, error) {
 	p.ctx, p.cancel = context.WithCancel(ctx)
 	p.done = make(chan struct{})
 	p.audioKick = make(chan struct{}, 1)
-	p.peers = make(map[string]*peerOut)
-	p.allPeersDown = make(chan string, 1)
 	s, err := p.open()
 	if err != nil {
 		p.cancel()
@@ -150,11 +145,6 @@ func (p *Pipeline) start(ctx context.Context, plan Plan) (*Pipeline, error) {
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
-	for _, id := range p.cfg.Peers {
-		if err := p.AddPeer(id); err != nil {
-			return nil, err
-		}
-	}
 	started = true
 	go p.run(s)
 	return p, nil
@@ -194,10 +184,6 @@ func (p *Pipeline) open() (*engine.Session, error) {
 	}
 	if p.inRate == 0 {
 		p.inRate, p.outRate = spec.AudioIn.Rate, out
-		if p.model.Name == "" {
-			info := s.Info()
-			p.model = Model{Name: info.Profile, Channel: info.Driver, Title: info.Profile}
-		}
 	} else if spec.AudioIn.Rate != p.inRate || out != p.outRate {
 		discardSession(s)
 		return nil, errors.New("pipeline: model audio format changed")
@@ -214,9 +200,14 @@ func (p *Pipeline) Wait() error { <-p.done; return p.err }
 // Stop 立即取消并等待收尾，幂等。
 func (p *Pipeline) Stop() { p.cancel(); <-p.done }
 
+func (p *Pipeline) status(state, detail string) {
+	if p.report != nil {
+		p.report(Status{state, detail})
+	}
+}
+
 func (p *Pipeline) close() {
 	p.cancel()
-	p.stopPeers()
 	for i := len(p.devices) - 1; i >= 0; i-- {
 		p.devices[i].Close()
 	}

@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"time"
 
 	"github.com/w23x0/Vox/app/audio"
@@ -73,9 +72,6 @@ func run(list bool, listen string, speak bool, mic, out, from, to, profile strin
 	if !list {
 		if (listen != "") == speak {
 			return errors.New("需要 -listen <程序> 或 -speak 二选一")
-		}
-		if strings.HasPrefix(listen, pipeline.PluginInputPrefix) || speak && strings.HasPrefix(mic, pipeline.PluginInputPrefix) {
-			return errors.New("这里不支持插件输入")
 		}
 	}
 	sys, err := audio.Open()
