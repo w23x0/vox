@@ -15,7 +15,7 @@ type AudioFormat struct {
 // 调用方据此准备采集参数、选择播放格式，而不是把"阿里云要 16k、出 24k"硬编码在应用里。
 type Spec struct {
 	Modes []Mode `json:"modes"`
-	// LiveTranslate 非 nil 表示能做实时语音翻译（见 ability.go）。调用方按「能做什么」挑模型，不按厂商名挑。
+	// LiveTranslate 非 nil 表示能做实时语音翻译（见 ability.go）。
 	LiveTranslate *LiveTranslate `json:"live_translate,omitempty"`
 	// Transcribe 非 nil 表示能做语音识别（转写，见 ability.go）。
 	Transcribe *Transcribe  `json:"transcribe,omitempty"`
