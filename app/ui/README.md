@@ -1,6 +1,6 @@
 # Vox 前端
 
-管理各个插件的总入口。它不认识任何具体插件，也不按某个插件安排布局。平时不常开，后台才常驻。怎么用见 [#11](https://github.com/w23x0/vox/issues/11)。
+管理各个插件的总入口。它不认识任何具体插件，也不按某个插件安排布局。平时不常开，后台才常驻：开始前打开，选好要用的插件，开始，然后关掉或放到后面。
 
 Electron + React + TypeScript，按需打开、关掉即退出，只通过本机 Unix 套接字向 `voxd` 要数据和事件。组件用 [coss ui](https://coss.com/ui)（`src/components/ui/`），配色取自 [T3 Code](https://github.com/pingdotgg/t3code)（`src/index.css`），深浅色和字体跟随系统。界面文案不出现 `voxd` 等内部程序名。
 
