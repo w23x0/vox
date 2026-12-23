@@ -32,7 +32,7 @@ import (
 //	pricing             标准价：币种 + 各计价项单价及单位 + 长上下文分档
 //
 // created 用目录里的发布日期，查不到为 0。OpenAI 客户端只读基本四项，多出的字段会被忽略。
-// OpenAI 格式列出全部 profile：Vox 是通用的模型调用底座，插件和外部工具靠这个列表按「能做什么」挑模型
+// OpenAI 格式列出全部 profile：Vox 是通用的模型调用底座，外部工具靠这个列表知道有哪些模型、各能做什么
 // （OpenAI 自己的 /v1/models 也列识别、实时等全部模型）。声明了能力的 profile 另带：
 //
 //	modes               能用的调用方式（unary / server_stream / duplex）
