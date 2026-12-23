@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body { font: 600 clamp(20px, 2.8vh, 56px)/1.4 system-ui, sans-serif; color: #fff; user-select: none; -webkit-user-select: none; }
+  #box { position: fixed; display: flex; flex-direction: column; align-items: center; gap: .25em; width: max-content; max-width: 76vw; }
+  p { margin: 0; padding: .15em .6em; border-radius: .35em; background: rgb(0 0 0 / .6); text-shadow: 0 1px 3px rgb(0 0 0 / .8);
+      text-wrap: pretty; overflow-wrap: anywhere; animation: in .16s ease-out; transition: opacity .25s; }
+  p.draft { color: rgb(255 255 255 / .82); }
+  p.gone { opacity: 0; }
+  b { margin-inline-end: .6em; font-weight: 400; color: rgb(255 255 255 / .7); }
+  @keyframes in { from { opacity: 0; } }
+
+  /* 点得到时：整块可以拖，里面能往回翻。 */
+  .grab #box { cursor: grab; max-height: 45vh; overflow-y: auto; padding: .6em; border-radius: .6em; background: rgb(0 0 0 / .45);
+               outline: 2px solid rgb(255 255 255 / .7); outline-offset: -2px; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / .5) transparent; }
+  .grab #box.moving { cursor: grabbing; }
+  .grab #box:empty { width: 16em; height: 1.7em; }
+  .grab p { flex-shrink: 0; }
+</style>
+<body>
+<div id="box"></div>
+<script>
+"use strict";
+// voxd 每次给的是现在的全貌：哪几路、各自最近几句、点不点得到、放在哪里。
+// 什么时候出现、停多久、同时留几句，由这里决定。
+const KEEP = 100; // 能往回翻的句数
+const SHOWN = 3;  // 平时同时最多几句
+const box = document.getElementById("box");
+const tell = (line) => webkit.messageHandlers.vox.postMessage(line);
+
+const lines = new Map(); // 句子 -> { node, text, final, until }，按出现先后
+let place = { x: .5, y: .92 };
+let grab = false, visible = false, drag = null, timer = 0;
+
+// 读完一句大约要多久。汉字按一个算，字母按四成。
+function reading(text) {
+  let n = 0;
+  for (const c of text) n += c.codePointAt(0) > 0x2e7f ? 1 : .4;
+  return Math.min(12000, Math.max(4000, 2500 + n * 130));
+}
+
+function show(view) {
+  const now = performance.now();
+  if (!drag) place = view.place;
+  grab = view.grab;
+  for (const stream of view.streams) {
+    // 有译文就只看译文，原文只在没有译文时显示。
+    const translated = stream.lines.some((l) => l.role === "target");
+    for (const l of stream.lines) {
+      if (translated && l.role !== "target") continue;
+      const key = `${stream.id}/${l.role}/${l.id}`;
+      let line = lines.get(key);
+      if (line && line.text === l.text && line.final === l.final) continue;
+      if (!line) {
+        line = { node: document.createElement("p") };
+        lines.set(key, line);
+      }
+      line.text = l.text;
+      line.final = l.final;
+      // 还没定稿的多等一会儿，后面多半还有。
+      line.until = now + reading(l.text) + (l.final ? 0 : 6000);
+      const who = l.speaker || stream.speaker;
+      line.node.replaceChildren(l.text);
+      if (who) line.node.prepend(Object.assign(document.createElement("b"), { textContent: who }));
+      line.node.classList.toggle("draft", !l.final);
+    }
+  }
+  for (const key of lines.keys()) {
+    if (lines.size <= KEEP) break;
+    lines.get(key).node.remove();
+    lines.delete(key);
+  }
+  draw();
+}
+
+function draw() {
+  clearTimeout(timer);
+  const now = performance.now();
+  const all = [...lines.values()].filter((l) => l.text.trim());
+  const fresh = all.filter((l) => l.until > now);
+  const wanted = grab ? all : fresh.slice(-SHOWN);
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+  document.body.classList.toggle("grab", grab);
+  for (const l of lines.values()) if (!wanted.includes(l)) l.node.remove();
+  // 只动位置不对的，已经在的不重放出现动画。
+  wanted.forEach((l, i) => {
+    if (box.children[i] !== l.node) box.insertBefore(l.node, box.children[i] ?? null);
+    l.node.classList.toggle("gone", !grab && l.until - now < 250);
+  });
+  if (grab && atEnd) box.scrollTop = box.scrollHeight;
+  lay();
+
+  const need = grab || wanted.length > 0;
+  if (need !== visible) tell((visible = need) ? "show" : "hide");
+  if (!grab && fresh.length) {
+    // 到淡出、再到消失，各醒一次。
+    const next = Math.min(...fresh.map((l) => (l.until - now > 250 ? l.until - 250 : l.until)));
+    timer = setTimeout(draw, next - now + 5);
+  }
+}
+
+// 放在下半边时往上长，放在上半边时往下长，字多了也不出屏幕。
+function lay() {
+  const top = place.y < .5;
+  const w = box.offsetWidth, h = box.offsetHeight, W = innerWidth, H = innerHeight;
+  const x = Math.max(0, Math.min(W - w, place.x * W - w / 2));
+  const y = Math.max(0, Math.min(H - h, place.y * H - (top ? 0 : h)));
+  box.style.left = `${x}px`;
+  box.style.top = `${y}px`;
+  touch(grab ? `touch ${Math.floor(x)} ${Math.floor(y)} ${Math.ceil(w)} ${Math.ceil(h)}` : "touch 0 0 0 0");
+}
+
+let told = "touch 0 0 0 0";
+function touch(line) {
+  if (line !== told) tell((told = line));
+}
+
+box.onpointerdown = (e) => {
+  if (!grab || e.button !== 0 || e.offsetX > box.clientWidth) return; // 滚动条留给滚动
+  const r = box.getBoundingClientRect();
+  drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+  box.setPointerCapture(e.pointerId);
+  box.classList.add("moving");
+};
+box.onpointermove = (e) => {
+  if (!drag) return;
+  drag.moved = true;
+  const w = box.offsetWidth, h = box.offsetHeight;
+  const x = Math.max(0, Math.min(innerWidth - w, e.clientX - drag.dx));
+  const y = Math.max(0, Math.min(innerHeight - h, e.clientY - drag.dy));
+  const top = y + h / 2 < innerHeight / 2;
+  place = { x: (x + w / 2) / innerWidth, y: top ? Math.min(.499, y / innerHeight) : Math.max(.5, (y + h) / innerHeight) };
+  lay();
+};
+box.onpointerup = box.onpointercancel = () => {
+  if (!drag) return;
+  const { moved } = drag;
+  drag = null;
+  box.classList.remove("moving");
+  if (moved) tell(`place ${place.x.toFixed(4)} ${place.y.toFixed(4)}`);
+};
+addEventListener("resize", lay);
+</script>
+</body>
+</html>

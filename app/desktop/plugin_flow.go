@@ -335,6 +335,9 @@ func (h *pluginHost) deliver(r *process, sub *subscription, s *liveStream, b jso
 	if h.paused && sub.port.Scope != plugin.Local {
 		return
 	}
+	if sub.port.To == plugin.Screen {
+		return // 由 App 直接显示，见 screen.go
+	}
 	h.queue(r, delivery{msg: plugin.Message{Op: "deliver", ID: sub.port.ID, Stream: s.ID, Language: s.Language, Rate: s.Rate, Value: b}, sub: sub, stream: s.ID, epoch: h.epoch, revision: sub.revision})
 }
 
@@ -415,6 +418,7 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 		if r := p.run; r != nil {
 			for _, sub := range r.requests {
 				if sub.stream == s.ID && data() {
+					h.screenChanged(sub)
 					h.deliver(r, sub, s, sample.Value)
 				}
 			}

@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toastManager } from "@/components/ui/toast";
 import { errorMessage, useAppState } from "@/framework/app-state";
 import { LanguageSelect } from "@/views/controls";
-import type { ChannelInfo, State } from "@/types";
+import type { ChannelInfo, ScreenState, State } from "@/types";
 
 const fail = (err: unknown) => toastManager.add({ type: "error", title: errorMessage(err) });
 
@@ -43,6 +43,7 @@ export function Settings() {
               onCheckedChange={(enabled) => void call("setAutostart", { enabled }).then(refreshState).catch(fail)}
             />
           </Row>
+          <ScreenRows screen={state.screen} />
         </div>
 
         <section className="flex flex-col gap-2">
@@ -92,10 +93,39 @@ export function Settings() {
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+/** 屏幕字幕平时点得穿。要拖动、往回翻，在这里或用热键切换。 */
+function ScreenRows({ screen }: { screen: ScreenState }) {
+  const { call, refreshState } = useAppState();
+  const set = (method: string, on: boolean) => void call(method, { on }).then(refreshState).catch(fail);
+  const { hotkey } = screen;
   return (
-    <div className="flex min-h-12 items-center justify-between gap-4 px-3 py-2">
-      <span className="text-sm">{label}</span>
+    <>
+      <Row label="屏幕字幕" note={screen.problem}>
+        <Button onClick={() => set("setScreenGrab", !screen.grab)} size="sm" variant="outline">
+          {screen.grab ? "完成" : "移动"}
+        </Button>
+      </Row>
+      {hotkey.supported ? (
+        <Row label="移动字幕的热键" note={hotkey.error}>
+          {hotkey.trigger ? <span className="text-muted-foreground text-sm">{hotkey.trigger}</span> : null}
+          <Switch
+            aria-label="移动字幕的热键"
+            checked={hotkey.active || hotkey.binding}
+            onCheckedChange={(on) => set("setScreenHotkey", on)}
+          />
+        </Row>
+      ) : null}
+    </>
+  );
+}
+
+function Row({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-h-12 items-center gap-4 px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <span className="text-sm">{label}</span>
+        {note ? <p className="wrap-anywhere text-destructive-foreground text-sm">{note}</p> : null}
+      </div>
       {children}
     </div>
   );

@@ -24,6 +24,8 @@ const (
 	Local   = "local"
 	Private = "private"
 	Public  = "public"
+
+	Screen = "screen" // Port.To：显示在屏幕上
 )
 
 type Manifest struct {
@@ -39,6 +41,7 @@ type Manifest struct {
 }
 
 // Port 中输入的 Received 表示内容来自外部。输出的 Scope 决定是否受统一暂停控制。
+// To 只给输出用：写了就由 App 直接送到系统的那个去向，不经过插件进程。现在只有 screen。
 // Kind 限定信息类型，空 Language 允许插件在打开流或提出订阅时指定语言。
 type Port struct {
 	ID       string `json:"id"`
@@ -48,6 +51,7 @@ type Port struct {
 	Rate     int    `json:"rate,omitempty"` // 仅声音端口可固定采样率，省略时由具体实例指定
 	Received bool   `json:"received,omitempty"`
 	Scope    string `json:"scope,omitempty"`
+	To       string `json:"to,omitempty"`
 }
 type Setting struct {
 	ID      string `json:"id"`
@@ -206,7 +210,7 @@ func ValidRate(kind string, rate int) bool {
 }
 
 func (m Manifest) Validate() error {
-	if m.Version != Version || !ID(m.ID) || m.Entry != "" && (!ID(m.Entry) || strings.EqualFold(m.Entry, "plugin.json")) || strings.TrimSpace(m.Name) == "" || !Label(m.Name, 120) || !Label(m.Description, 800) {
+	if m.Version != Version || !ID(m.ID) || m.ID == "vox" || m.Entry != "" && (!ID(m.Entry) || strings.EqualFold(m.Entry, "plugin.json")) || strings.TrimSpace(m.Name) == "" || !Label(m.Name, 120) || !Label(m.Description, 800) {
 		return errors.New("请检查插件版本、标识、名称和入口文件名")
 	}
 	if m.Entry == "" && (len(m.Views) == 0 || len(m.Inputs)+len(m.Outputs) > 0) {
@@ -226,6 +230,9 @@ func (m Manifest) Validate() error {
 			}
 			if i == 0 && p.Scope != "" || i == 1 && (p.Received || p.Scope != Local && p.Scope != Private && p.Scope != Public) {
 				return errors.New("输入只标来源，输出必须标明 local、private 或 public")
+			}
+			if p.To != "" && (i == 0 || p.To != Screen || p.Kind != "captions" || p.Scope != Local) {
+				return errors.New("to 只能是 screen，用在类型为 captions、范围为 local 的输出上")
 			}
 			seen[p.ID] = true
 		}

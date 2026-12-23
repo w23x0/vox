@@ -33,6 +33,7 @@ type pluginSource struct {
 type pluginFile struct {
 	PersonalLanguage string                  `json:"personalLanguage,omitempty"`
 	Paused           bool                    `json:"paused"`
+	Screen           screenConfig            `json:"screen,omitzero"`
 	Plugins          map[string]pluginConfig `json:"plugins"`
 }
 
@@ -148,12 +149,12 @@ func (h *pluginHost) load() {
 		return
 	}
 	var f pluginFile
-	if err != nil || len(b) > 4<<20 || plugin.Decode(b, &f) != nil || f.Plugins == nil || !plugin.Language(f.PersonalLanguage) {
+	if err != nil || len(b) > 4<<20 || plugin.Decode(b, &f) != nil || f.Plugins == nil || !plugin.Language(f.PersonalLanguage) || f.Screen.Place != nil && !f.Screen.Place.Valid() {
 		h.problem = "插件配置无法读取，已停止加载并保留原文件"
 		h.paused = true
 		return
 	}
-	h.paused, h.personalLanguage = f.Paused, f.PersonalLanguage
+	h.paused, h.personalLanguage, h.screen = f.Paused, f.PersonalLanguage, f.Screen
 	for id, c := range f.Plugins {
 		if !plugin.ID(id) {
 			h.problem = "插件配置标识无效，已停止加载并保留原文件"
@@ -189,7 +190,7 @@ func (h *pluginHost) save() error {
 	if h.problem != "" {
 		return errors.New(h.problem)
 	}
-	f := pluginFile{Paused: h.paused, PersonalLanguage: h.personalLanguage, Plugins: make(map[string]pluginConfig)}
+	f := pluginFile{Paused: h.paused, PersonalLanguage: h.personalLanguage, Screen: h.screen, Plugins: make(map[string]pluginConfig)}
 	for k, p := range h.plugins {
 		f.Plugins[k] = p.config
 	}

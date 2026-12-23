@@ -8,6 +8,8 @@ export type Port = {
   rate?: number;
   received?: boolean;
   scope?: "local" | "private" | "public" | string;
+  /** 由 Vox 直接送到系统的去向，现在只有屏幕字幕。 */
+  to?: "screen" | string;
 };
 
 export type Setting = {
@@ -172,7 +174,23 @@ export type AvailableModel = {
   unavailable?: string;
 };
 
+export type HotkeyState = {
+  supported: boolean;
+  active: boolean;
+  binding: boolean;
+  trigger?: string;
+  error?: string;
+};
+
+export type ScreenState = {
+  /** 点得到：能拖动、往回翻。否则鼠标直接穿过去。 */
+  grab: boolean;
+  problem?: string;
+  hotkey: HotkeyState;
+};
+
 export type State = {
+  screen: ScreenState;
   shell: string;
   pid: number;
   started: string;

@@ -1,5 +1,5 @@
 // Package desktop 提供可嵌入的桌面服务：宿主能力（渠道配置、模型调用、麦克风、文字输出、
-// 全局热键、通知）、插件进程和收发，以及实时翻译、单实例和自启。
+// 全局热键、通知、屏幕字幕）、插件进程和收发，以及实时翻译、单实例和自启。
 // 语音输入等具体应用由插件提供，核心不认识具体插件。宿主可直接调用 Go 方法或使用 Core.Call，
 // 通过 Core.OnEvent 接收状态变化。
 package desktop
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/w23x0/Vox/app/pipeline"
+	"github.com/w23x0/Vox/app/screen"
 	"github.com/w23x0/Vox/channel"
 	"github.com/w23x0/Vox/engine"
 )
@@ -38,6 +39,7 @@ type Options struct {
 	Recorder Recorder                   // 缺省录系统默认输入设备
 	Output   *Output                    // 缺省 SystemOutput()
 	Notify   func(summary, body string) // 缺省发桌面通知
+	Screen   string                     // 显示屏幕字幕的程序，缺省是和 voxd 放在一起的 vox-screen
 }
 
 // Core 是桌面应用核心。方法可以并发调用。
@@ -59,6 +61,7 @@ type Core struct {
 
 	plugins    *pluginHost
 	routes     routes
+	screen     screenHost
 	hk         hotkeys
 	windowOpen atomic.Bool
 	closing    atomic.Bool
@@ -121,6 +124,10 @@ func New(o Options) (*Core, error) {
 	c.plugins.httpClient = o.HTTPClient
 	c.hk.core = c
 	c.routes.wake = make(chan struct{}, 1)
+	c.screen.wake = make(chan struct{}, 1)
+	if c.screen.program = o.Screen; o.Screen == "" {
+		c.screen.program = screen.Program()
+	}
 	c.chMu.Lock()
 	c.rebuild(false)
 	c.chMu.Unlock()
@@ -153,6 +160,7 @@ func (c *Core) Start() {
 		return
 	}
 	c.startHotkeys()
+	c.startScreen()
 	c.plugins.start()
 	go c.runRoutes()
 }
@@ -176,7 +184,12 @@ func (c *Core) Close() {
 }
 
 // SetWindowOpen 由外壳在开窗、关窗时调用：窗口关着时插件能力失败才发桌面通知。
-func (c *Core) SetWindowOpen(open bool) { c.windowOpen.Store(open) }
+func (c *Core) SetWindowOpen(open bool) {
+	c.windowOpen.Store(open)
+	if !open {
+		c.SetScreenGrab(false) // 在窗口里点了“移动”又忘了完成，别让字幕一直挡着鼠标
+	}
+}
 
 // State 是桌面服务的状态，不含密钥。
 type State struct {
@@ -188,6 +201,7 @@ type State struct {
 	Protocols []channel.Protocol  `json:"protocols"`
 	Models    []AvailableModel    `json:"models"` // 配置过的全部模型
 	Output    OutputTools         `json:"output"`
+	Screen    ScreenState         `json:"screen"`
 	Languages []pipeline.Language `json:"languages"` // 界面选语言用的显示名
 }
 
@@ -196,7 +210,7 @@ func (c *Core) State() State {
 	b := c.current()
 	return State{Shell: c.opts.Shell, PID: os.Getpid(), Started: c.started,
 		Autostart: c.autostart.State(), Channels: b.state, Protocols: channel.Protocols(), Models: b.models,
-		Output: c.output.Tools(), Languages: pipeline.Languages}
+		Output: c.output.Tools(), Screen: c.screenState(), Languages: pipeline.Languages}
 }
 
 // SetAutostart 打开或关掉开机自启，返回新状态。
@@ -233,6 +247,8 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 		return c.plugins.routeData(p.ID, p.Port)
 	case "workspace", "installPlugin", "enablePlugin", "configurePlugin", "removePlugin", "pluginReleases", "installPluginRelease", "pauseSending", "setPersonalLanguage":
 		return c.workspaceCall(method, params)
+	case "setScreenGrab", "setScreenHotkey":
+		return c.screenCall(method, params)
 	case "state":
 		return c.State(), nil
 	case "setAutostart":

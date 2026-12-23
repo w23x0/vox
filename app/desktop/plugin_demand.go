@@ -132,6 +132,7 @@ func (h *pluginHost) unbind(r *process, sub *subscription) (done <-chan struct{}
 	}
 	sub.revision = h.number()
 	h.queue(r, delivery{msg: plugin.Message{Op: "end", ID: sub.port.ID, Stream: old}})
+	h.screenChanged(sub)
 	if result != nil {
 		return h.release(result)
 	}
@@ -151,6 +152,7 @@ func (h *pluginHost) attach(r *process, sub *subscription, result *localResult, 
 		on.Elapsed = &t
 	}
 	h.queue(r, delivery{msg: on})
+	h.screenChanged(sub)
 	if sub.port.Scope == plugin.Local {
 		for _, line := range result.stream.lines {
 			h.deliver(r, sub, result.stream, line.Value)

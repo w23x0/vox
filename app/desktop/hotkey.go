@@ -53,6 +53,9 @@ type hotkeyAction struct {
 	lastError   string
 }
 
+// appOwner 是 App 自己的热键用的归属，插件不能叫这个名字。
+const appOwner = "vox"
+
 type hotkeyEvent struct {
 	internal string
 	pressed  bool
@@ -115,6 +118,10 @@ func (h *hotkeys) start() {
 				continue // 按住时桌面重复发的「按下」
 			}
 			st.held = true
+			if ev.internal == screenHotkey {
+				c.toggleScreen()
+				continue
+			}
 			if c.plugins != nil {
 				c.plugins.sendHotkey(ev.internal, true)
 			}

@@ -25,6 +25,7 @@ type pluginHost struct {
 	cancel                context.CancelFunc
 	closed, paused        bool
 	personalLanguage      string
+	screen                screenConfig
 	epoch, next, revision uint64
 	problem               string
 	plugins               map[string]*installed

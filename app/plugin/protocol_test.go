@@ -56,3 +56,26 @@ func TestModelSetting(t *testing.T) {
 	check(Setting{ID: "t", Label: "文字", Models: []string{"a"}}, false)
 	check(Setting{ID: "t", Label: "文字", Kind: "toggle"}, false)
 }
+
+// 送到屏幕只对自己看的字幕成立。写错了要说，不能当成普通输出默默忽略。
+func TestScreenPort(t *testing.T) {
+	good := Port{ID: "c", Name: "屏幕", Kind: "captions", Scope: Local, To: Screen}
+	valid := func(in bool, change func(*Port)) bool {
+		p := good
+		change(&p)
+		m := Manifest{Version: Version, ID: "p", Name: "插件", Entry: "main"}
+		if in {
+			m.Inputs = []Port{p}
+		} else {
+			m.Outputs = []Port{p}
+		}
+		return m.Validate() == nil
+	}
+	if !valid(false, func(*Port) {}) {
+		t.Fatal("正确的写法被拒绝")
+	}
+	if valid(true, func(p *Port) { p.Scope = "" }) || valid(false, func(p *Port) { p.Scope = Public }) ||
+		valid(false, func(p *Port) { p.Kind = "voice" }) || valid(false, func(p *Port) { p.To = "tv" }) {
+		t.Fatal("接受了无效的去向")
+	}
+}

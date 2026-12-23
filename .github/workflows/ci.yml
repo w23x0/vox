@@ -25,7 +25,7 @@ jobs:
         run: CGO_ENABLED=0 go build ./... && CGO_ENABLED=0 go test ./media/... ./gateway/rtcgw/
 
   app:
-    # app/ 里留下的是和系统打交道的能力代码（音频、热键、流水线、voxpipe），纯 Go，不需要系统依赖。
+    # app/ 里留下的是和系统打交道的能力代码（音频、热键、流水线、voxpipe），Go 部分不需要系统依赖。
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -38,3 +38,8 @@ jobs:
           cache-dependency-path: app/go.sum
       - run: CGO_ENABLED=0 go vet ./...
       - run: CGO_ENABLED=0 go test ./...
+      - name: 屏幕字幕的窗口能编译
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libgtk-layer-shell-dev
+          ./build.sh && test -x bin/vox-screen

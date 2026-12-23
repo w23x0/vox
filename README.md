@@ -23,7 +23,7 @@
 - **多租户**：在配置文件中划分租户、设置会话上限。
 - **[多人协作](docs/dev/collaboration.md)**：几台设备进同一个会话，互相要、互相给字幕、文字、声音和图片。内容经服务中转、两台设备直连，或由服务的模型翻译后送达。自带的服务只认一份名单，账号和邀请由具体服务实现。
 - **`voxpipe`**（`app/cmd/voxpipe`）：命令行流水线。按程序抓音或用麦克风 → 调模型 → 字幕打在终端、声音输出到耳机或虚拟麦克风。
-- **App 后台**（`app/desktop`，常驻程序 `voxd`）：提供上面这些系统能力和实时翻译，运行[本机插件](docs/dev/plugins.md)。启用插件就表示信任它，用户只给它选来源。暂停对外发送时，接收和本机查看照常。播放、虚拟麦克风现在只有 `voxpipe` 能用，屏幕字幕还没做，都要由 App 提供给插件。
+- **App 后台**（`app/desktop`，常驻程序 `voxd`）：提供上面这些系统能力和实时翻译，运行[本机插件](docs/dev/plugins.md)。启用插件就表示信任它，用户只给它选来源。暂停对外发送时，接收和本机查看照常。[屏幕字幕](app/screen)盖在别的窗口上面，鼠标点得穿，要拖动或往回翻时可以切成点得到。播放、虚拟麦克风现在只有 `voxpipe` 能用，以后也由 App 提供给插件。
 
 ---
 
@@ -38,6 +38,7 @@
 | `echo` | 内置调试驱动，不需要密钥 |
 | 整段录音识别（`transcribe`） | **真测过** `qwen-audio-3.1-asr-flash`（2026-12-17，一段系统自带的短英文人声，入口 `TestLiveWAV`，默认跳过）。其他模型只用本地假服务验过 |
 | 边说边出字（`transcribe.Stream`） | 只用本地假模型、本地假的百炼实时识别服务（WebSocket，事件形状照文档）和隔离沙盒验过；**没连过真的实时识别服务**（`qwen3-asr` 系账号欠费） |
+| 屏幕字幕 | 在无头 Sway 里验证了盖住全屏窗口、点得穿、点得到、拖动、没字幕时收起。需要支持 layer-shell 的 Wayland 桌面，GNOME 不行。未验证真实 KDE 桌面、全屏游戏和真实模型的译文 |
 | 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条 |
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
 | [多人协作](docs/dev/collaboration.md) | 用本机网络和模拟厂商，分进程验证了一人给、两人收：中转、直连、服务方代译、用户付费代译，以及改名单后立即断开。未验证跨网络、NAT 穿透和真实厂商 |
@@ -110,7 +111,8 @@ set -a; . ../.env; set +a
 常驻在后台，托管系统能力（模型、麦克风、文字输出、通知、全局热键）和插件进程；具体应用由[插件](app/plugins)提供。需要 Linux，全局热键需要桌面支持 GlobalShortcuts portal（KDE、Hyprland 等）。
 
 ```sh
-cd app && go build -o ~/.local/bin/voxd ./cmd/voxd
+cd app && ./build.sh                  # 编到 app/bin/。屏幕字幕另需 libgtk-3-dev libwebkit2gtk-4.1-dev libgtk-layer-shell-dev
+export PATH=$PWD/bin:$PATH
 voxd                                  # 常驻，以下命令在另一个终端运行
 voxd key                              # 粘贴阿里云百炼的密钥，不会显示
 voxd status                           # voxd help 列出全部命令
@@ -159,13 +161,14 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   ├─ audio/         纯 Go Pulse 协议客户端（按程序抓音、播放、虚拟麦克风）
   ├─ shortcuts/     全局热键（xdg-desktop-portal）
   ├─ pipeline/      流水线与断线重连
+  ├─ screen/        屏幕字幕：盖在别的窗口上面的小程序和它的页面
   ├─ captionfeed/   字幕快照格式 v1（jsonl 录制与回放）
   ├─ desktop/       App 后台：系统能力、实时翻译和运行插件
   ├─ internal/fakeportal/  测试用的 GlobalShortcuts 服务
   ├─ cmd/voxpipe/   命令行流水线
   ├─ cmd/voxd/      常驻程序和命令
   ├─ plugin/        插件清单和 JSON 行协议
-  └─ plugins/       语音输入 dictate、字幕便笺、VRChat 聊天框和协作连接
+  └─ plugins/       任意程序、协作连接、VRChat 聊天框、字幕便笺和语音输入 dictate
 ```
 
 ---

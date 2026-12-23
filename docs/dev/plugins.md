@@ -1,6 +1,6 @@
 # 本机插件
 
-插件可以只声明选项由 Vox 画，可以[自带页面](#自带页面)装进 Vox 窗口，也可以没有界面。对接系统的事由 App 做好给插件用，插件只对接它那个软件或服务。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
+插件可以只声明选项由 Vox 画，可以[自带页面](#自带页面)装进 Vox 窗口，也可以没有界面。对接系统的事由 App 做好给插件用，插件只对接它那个软件或服务。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[任意程序](../../app/plugins/program)、[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
 
 ## 安装和信任范围
 
@@ -28,7 +28,8 @@
 | 文字输出 | `output.copy`、`output.paste` 把 `text` 送剪贴板或当前窗口，返回 `summary` 和 `warning`，不告诉插件用了哪个工具 |
 | 通知 | `notify.show` 发桌面通知；窗口打开时宿主不会重复弹 |
 | 麦克风 | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止，已录到的声音全部推完才回结果 |
-| 屏幕字幕、播放声音、虚拟麦克风 | 归 App 提供，还没有做成接口。插件不要自己开悬浮窗或建虚拟设备 |
+| 屏幕字幕 | 不用调用，在[去向](#带进程的插件)里写 `"to":"screen"`，内容由 Vox 直接显示 |
+| 播放声音、虚拟麦克风 | 归 App 提供，还没有做成接口。插件不要自己开悬浮窗或建虚拟设备 |
 | 全局热键 | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
 
 [`dictate`](../../app/plugins/dictate) 是用到全部这些功能的例子。
@@ -63,6 +64,7 @@
 | `enablePlugin`、`removePlugin` | 都要求 `id`，启停时另传 `enabled` |
 | `workspace` | 获取 `Workspace`。后续 `workspace` 事件提供插件状态、视图版本、流及订阅，正文单独读取 |
 | `setRoute` | 给插件的一项需求选来源。`id` 是插件标识，`port` 和 `revision` 取自当前订阅的 `port.id` 和 `revision`，`source` 是 `microphone`、`program:程序标识`（见 `programs`）或 `stream:流编号`，空串停止。见[选来源和翻译](#选来源和翻译) |
+| `setScreenGrab`、`setScreenHotkey` | `{"on":true}`。前者让屏幕字幕点得到，可以拖动、往回翻，传 false 恢复点得穿；后者开关切换用的全局热键。现状在 `state` 的 `screen` 里 |
 | `routeData` | `id` 和 `port`，读取正在交给这项需求的内容，格式同 `viewData` 的一项 `streams`。字幕给出最近六条，其他类型只有说明，还没有内容时为 null |
 | `programs` | 列出正在出声的程序 |
 | `setPersonalLanguage` | 传 `{"language":"zh"}` 设置个人目标语种，空字符串清除。读取 `workspace.personalLanguage` 查看当前设置 |
@@ -168,6 +170,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
+- 去向写上 `"to":"screen"`，内容就显示在屏幕最上层，不经过插件进程，插件只收到 `attach` 和 `end`。只能用在 `kind` 为 `captions`、`scope` 为 `local` 的去向上。最小的例子是[任意程序](../../app/plugins/program/main.go)。
 - 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
 - 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。不填就用不了的选项写 `"required":true`，没填时插件不会启动，用户点开始时 Vox 当场要。可按需添加 `views`。没有 `entry` 时不能声明输入输出端口。
 

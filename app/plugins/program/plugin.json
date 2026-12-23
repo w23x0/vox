@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "vox.program",
+  "name": "任意程序",
+  "description": "听一个程序的声音，把别人说的话翻成你的语言，显示在屏幕上。",
+  "entry": "voxprogram",
+  "settings": [
+    {"id":"model","label":"翻译模型","kind":"model","models":["qwen3.8-livetranslate-flash-realtime", "qwen3.5-livetranslate-flash-realtime"]}
+  ],
+  "outputs": [
+    {"id":"captions","name":"屏幕","kind":"captions","scope":"local","to":"screen"}
+  ]
+}
