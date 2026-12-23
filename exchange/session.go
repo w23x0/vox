@@ -126,6 +126,8 @@ type flow struct {
 	why    string
 	link   *node.TalkConn // 直连时已经接好的连接
 	opened bool
+	told   bool   // 收的一方已经报过 Started，或者已经接不上了
+	ended  string // 收的一方还没报 Started 就结束了，先记下原因
 	in     *In
 	out    *Out
 	ctx    context.Context
@@ -373,8 +375,20 @@ func (s *Session) handle(m message) error {
 		}
 		s.supply(f, m)
 	case opEnded:
-		s.forget(f.id)
-		s.finish(f, m.Reason)
+		s.mu.Lock()
+		// 很短的内容，数据连接还没接好，对方就已经给完了。内容都在路上，等接好再报结束。
+		// 正在报 Started 时也一样，免得顺序反了。
+		wait := !f.giving && !f.told && (f.in != nil || f.opened && f.road == Relay && m.Reason == Finished)
+		if wait {
+			f.ended = m.Reason
+		} else if !f.giving && f.in == nil && m.Reason == Finished {
+			m.Reason = Offline // 对方给完了，但这边没接上，什么都没收到
+		}
+		s.mu.Unlock()
+		if !wait {
+			s.forget(f.id)
+			s.finish(f, m.Reason)
+		}
 	default:
 		return node.ErrBadRequest
 	}
@@ -478,6 +492,16 @@ func (s *Session) download(f *flow, token string) {
 			return
 		}
 	}
+	s.mu.Lock()
+	f.told = true
+	ended := f.ended != ""
+	s.mu.Unlock()
+	if ended { // 服务那边已经了结，只剩本机要收尾
+		if s.forget(f.id) != nil {
+			s.finish(f, Offline)
+		}
+		return
+	}
 	s.abandon(f)
 }
 
@@ -503,6 +527,13 @@ func (s *Session) arrived(f *flow, conn *node.TalkConn) {
 	e := f.event(Started)
 	s.mu.Unlock()
 	s.emit(e)
+	s.mu.Lock()
+	f.told = true
+	ended := f.ended
+	s.mu.Unlock()
+	if ended != "" && s.forget(f.id) != nil {
+		s.finish(f, ended)
+	}
 }
 
 // Recv 读下一帧。给完时返回 io.EOF，中途停下时返回原因。

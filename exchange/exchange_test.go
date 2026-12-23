@@ -436,6 +436,104 @@ func TestRecheck(t *testing.T) {
 	bob.stops(b2.In)
 }
 
+// lateConn 模拟收的一方网络慢：数据连接的回应晚到，这时“已给完”的通知早就到了。
+type lateConn struct {
+	stream.Conn
+	n int
+}
+
+func (c *lateConn) Recv(ctx context.Context) ([]byte, error) {
+	b, err := c.Conn.Recv(ctx)
+	if c.n++; c.n == 2 { // 第一条是挑战，第二条是接受
+		time.Sleep(200 * time.Millisecond)
+	}
+	return b, err
+}
+
+// 很短的内容，对方还没接好就已经给完，也要完整收到，先 Started 再 Ended。
+func TestShortContentReachesSlowReceiver(t *testing.T) {
+	t.Parallel()
+	s := newService(t)
+	ann := s.guest(`{"login":"安"}`).offers(captions(""))
+	bob := s.guest(`{"login":"鲍勃"}`, func(o *Options) {
+		n, dial := 0, o.Dial
+		o.Dial = func(ctx context.Context) (stream.Conn, error) {
+			c, err := dial(ctx)
+			if n++; n > 1 && err == nil { // 第一条是会话，之后的是内容
+				c = &lateConn{Conn: c}
+			}
+			return c, err
+		}
+	})
+	id, err := bob.s.Want(s.ctx, Want{From: ann.id(), Track: "mic", Info: captions("en")})
+	s.must(err)
+	ann.next(Wanted)
+	s.must(ann.s.Give(id, Source{}))
+	out := ann.next(Started).Out
+	ann.says(out, "就一句")
+	_, err = out.End(s.ctx)
+	s.must(err)
+	ann.ended(id, Finished)
+	in := bob.next(Started).In
+	bob.reads(in, "就一句")
+	if _, err := in.Recv(s.ctx); err != io.EOF {
+		t.Fatal("没有正常读完", err)
+	}
+	bob.ended(id, Finished)
+}
+
+// 数据连接断在接通之前，对方却已经给完：要说断了，不能说收完了，也不能没有下文。
+func TestReceiverLosesConnectionBeforeStart(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		s := newService(t)
+		ann := s.guest(`{"login":"安"}`).offers(captions(""))
+		bob := s.guest(`{"login":"鲍勃"}`, func(o *Options) {
+			n, dial := 0, o.Dial
+			o.Dial = func(ctx context.Context) (stream.Conn, error) {
+				c, err := dial(ctx)
+				if n++; n > 1 && err == nil {
+					c = &brokenConn{Conn: c}
+				}
+				return c, err
+			}
+		})
+		id, err := bob.s.Want(s.ctx, Want{From: ann.id(), Track: "mic", Info: captions("en")})
+		s.must(err)
+		ann.next(Wanted)
+		s.must(ann.s.Give(id, Source{}))
+		go func() {
+			for {
+				e, err := ann.s.Recv(s.ctx)
+				if err != nil {
+					return
+				}
+				if e.Kind == Started {
+					_ = e.Out.Send(s.ctx, line("就一句"))
+					_, _ = e.Out.End(s.ctx)
+				}
+			}
+		}()
+		if e := bob.next(Ended); e.ID != id || e.Reason == Finished {
+			t.Fatalf("没收到内容却说 %s", e.Reason)
+		}
+	}
+}
+
+type brokenConn struct {
+	stream.Conn
+	n int
+}
+
+func (c *brokenConn) Recv(ctx context.Context) ([]byte, error) {
+	b, err := c.Conn.Recv(ctx)
+	if c.n++; c.n == 2 {
+		_ = c.Conn.Close()
+		return nil, stream.ErrConnClosed
+	}
+	return b, err
+}
+
 // 断线后凭同一张会话凭证回来，新的连接接替旧的。对方断线时，正在收的停下并说明原因。
 func TestRejoin(t *testing.T) {
 	t.Parallel()
