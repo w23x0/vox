@@ -220,7 +220,8 @@ func (s *Session) Have(ctx context.Context, have ...Have) error {
 	return s.send(ctx, message{Op: opHave, Have: have})
 }
 
-// Want 要一份内容，返回它的编号。之后收到 Started 或 Ended。换语言就 Drop 旧的再要一份。
+// Want 要一份内容，返回它的编号。先从 Present 看到对方有这份再要，不然会以 Unavailable 结束。
+// 之后收到 Started 或 Ended。换语言就 Drop 旧的再要一份。
 func (s *Session) Want(ctx context.Context, w Want) (string, error) {
 	if !w.valid() || w.From == s.ID() {
 		return "", node.ErrBadRequest

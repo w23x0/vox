@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -186,8 +187,20 @@ func line(text string) contract.Frame {
 
 func (g *guest) offers(info ...routing.Info) *guest {
 	g.Helper()
-	g.must(g.s.Have(g.ctx, Have{Track: "mic", Info: info}))
-	return g
+	have := []Have{{Track: "mic", Info: info}}
+	g.must(g.s.Have(g.ctx, have...))
+	// 等服务记下再继续。真实的使用方是看到 Present 才去要，测试里直接要会赶在前头。
+	for {
+		g.hub.mu.Lock()
+		m := g.hub.members[seat{g.s.Ticket().Session, g.id()}]
+		ok := m != nil && reflect.DeepEqual(m.have, have)
+		g.hub.mu.Unlock()
+		if ok {
+			return g
+		}
+		g.must(g.ctx.Err())
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // ask 走完一次要内容的全过程。
