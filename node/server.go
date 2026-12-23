@@ -92,26 +92,17 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if len(h.Nonce) < 16 || len(h.Nonce) > 64 {
 		return nil, fmt.Errorf("%w：随机数长度不对", ErrBadRequest)
 	}
-	req := Request{Op: h.Op, Params: h.Params, Target: h.Target}
+	req := Request{Op: h.Op, Params: h.Params}
 	var need stream.Rights
 	switch h.Op {
-	case OpTalk:
-		need = stream.RightTalk
-	case OpCaption, OpTranslate, OpPlan, OpSession, OpFlow:
-		need = map[string]stream.Rights{OpCaption: stream.RightCaption, OpTranslate: stream.RightTranslate, OpPlan: stream.RightSession, OpSession: stream.RightSession, OpFlow: stream.RightFlow}[h.Op]
-		if h.Target != "" || len(h.Params) != 0 {
-			return nil, fmt.Errorf("%w：协作的收发范围由凭证指定", ErrBadRequest)
+	case OpSession, OpFlow:
+		need = map[string]stream.Rights{OpSession: stream.RightSession, OpFlow: stream.RightFlow}[h.Op]
+		if len(h.Params) != 0 {
+			return nil, fmt.Errorf("%w：范围由凭证指定", ErrBadRequest)
 		}
 	case OpEnter:
-		if h.Token != "" || h.Target != "" || len(h.Params) == 0 || len(h.Params) > MaxCredential {
+		if h.Token != "" || len(h.Params) == 0 || len(h.Params) > MaxCredential {
 			return nil, fmt.Errorf("%w：进入请求格式不对", ErrBadRequest)
-		}
-	case OpRegister:
-		need = stream.RightSignal
-	case OpConnect:
-		need = stream.RightSignal
-		if _, err := stream.ParseID(h.Target); err != nil {
-			return nil, fmt.Errorf("%w：要连的节点 ID 不对", ErrBadRequest)
 		}
 	default:
 		return nil, fmt.Errorf("%w：未知操作 %q", ErrBadRequest, h.Op)
@@ -131,7 +122,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	if !stream.VerifyHolderProof(pub, addr, transcript(roleCaller, challenge, h.Nonce, binding), h.Proof) {
 		return nil, stream.ErrHolder
 	}
-	if grant != nil && grant.Holder != nil && !grant.Holder.Equal(pub) {
+	if grant != nil && !grant.Holder.Equal(pub) {
 		return nil, fmt.Errorf("%w：凭证绑定的是另一台机器", stream.ErrHolder)
 	}
 	return &ServerConn{
@@ -150,11 +141,8 @@ func verifyGrant(h helloMsg, need stream.Rights, addr stream.Addr, at time.Time,
 	if err != nil {
 		return nil, err
 	}
-	if h.Op == OpTalk {
-		return grant, nil
-	}
-	if scoped(h.Op) && (!tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil) {
-		return nil, fmt.Errorf("%w：协作凭证须由服务端直接签发、绑定机器并封口", stream.ErrForbidden)
+	if !tok.Sealed() || len(grant.IDs) != 1 || grant.Holder == nil {
+		return nil, fmt.Errorf("%w：凭证须由服务端直接签发、绑定设备并封口", stream.ErrForbidden)
 	}
 	// 由本机签发、本机执行，到期即停，无需为另一台机器预留时钟偏差。
 	if !at.Before(grant.NotAfter) {
@@ -172,19 +160,12 @@ func (s *ServerConn) Request() Request { return s.req }
 // Caller 返回验证过的调用方。
 func (s *ServerConn) Caller() Caller { return s.caller }
 
-func scoped(op string) bool {
-	return op == OpCaption || op == OpTranslate || op == OpPlan || op == OpSession || op == OpFlow
-}
-
-// ExpiresAt 是本次连接的截止时间。协作与牵线凭证严格到期，talk 沿用握手的时钟容差。
+// ExpiresAt 是本次连接的截止时间，严格按凭证到期。
 func (s *ServerConn) ExpiresAt() time.Time {
 	if s.caller.Grant == nil {
 		return s.enterBy
 	}
-	if s.req.Op != OpTalk {
-		return s.caller.Grant.NotAfter
-	}
-	return s.caller.Grant.NotAfter.Add(stream.DefaultSkew)
+	return s.caller.Grant.NotAfter
 }
 
 // Welcome 接受请求。NotAfter 和签名由这里填。

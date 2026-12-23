@@ -131,7 +131,7 @@ func (s *Server) ServeEnter(ctx context.Context, sc *node.ServerConn) error {
 // ServeSession 接一位成员的会话连接。同一台设备再连时，新的接替旧的。
 func (s *Server) ServeSession(ctx context.Context, sc *node.ServerConn) error {
 	c := sc.Caller()
-	t, err := ticketOf(c.Grant)
+	t, err := TicketOf(c.Grant)
 	if err != nil {
 		sc.Reject(err)
 		return err

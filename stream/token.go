@@ -18,56 +18,30 @@ import (
 
 // Rights 是凭证授予的权限（位掩码）。
 //
-// 位的数值是已签发凭证的一部分，不能改：不用的位留作保留（rightReserved*），不重新分配，
-// 老凭证里带着这些位也照常解析，只是不授予任何东西。
+// 位的数值是已签发凭证的一部分，不能改，也不能把旧位分给新权限：带着旧位的凭证照常解析，
+// 只是旧位不授予任何东西，新凭证也不能再签。
 type Rights uint8
 
 const (
-	// 保留：旧的「订阅一个流」（1）。
-	rightReservedSubscribe Rights = 1 << iota
-	// RightTalk：两台互相允许的机器之间，对方可以把话推过来（节点协议 talk，地址用 NodeAddr）。
-	// 位的数值从原来的 RightPublish 沿用。
-	RightTalk
-	// 保留：旧的「经这个节点调模型」（4）。
-	rightReservedCall
-	// RightSignal：在这个节点上登记、请它牵线点对点（地址用 NodeAddr）。
-	RightSignal
-	// RightCaption：经这个节点中继特定的一路译文，收发方向由 Scope 和持有者共同限定。
-	RightCaption
-	// RightTranslate：把原声送给本节点，按凭证指定的模型和额度翻译成字幕。
-	RightTranslate
-	// RightSession：只协商信息需求，不授予收发正文或调用模型的权限。
-	RightSession
-	// RightFlow：收发指定来源、方向和信息类型的数据。处理权限必须另行授予。
-	RightFlow
+	// 前六位给过已经删掉的功能，留作保留。
+	rightsReserved Rights = 1<<6 - 1
+	// RightSession：进一个会话，说明自己要什么、有什么。不授予收发正文的权限。
+	RightSession Rights = 1 << 6
+	// RightFlow：收或发一份指定的内容。
+	RightFlow Rights = 1 << 7
 
 	// rightsIssuable 是现在能签发的权限；rightsAll 还包括保留位（解析和叠加时接受）。
-	rightsIssuable = RightTalk | RightSignal | RightCaption | RightTranslate | RightSession | RightFlow
-	rightsAll      = rightsIssuable | rightReservedSubscribe | rightReservedCall
+	rightsIssuable = RightSession | RightFlow
+	rightsAll      = rightsIssuable | rightsReserved
 )
 
 func (r Rights) String() string {
 	var s []string
-	if r&rightReservedSubscribe != 0 {
-		s = append(s, "reserved-1")
-	}
-	if r&RightTalk != 0 {
-		s = append(s, "talk")
-	}
-	if r&rightReservedCall != 0 {
-		s = append(s, "reserved-4")
-	}
-	if r&RightSignal != 0 {
-		s = append(s, "signal")
-	}
-	if r&RightCaption != 0 {
-		s = append(s, "caption")
-	}
-	if r&RightTranslate != 0 {
-		s = append(s, "translate")
+	if old := r & rightsReserved; old != 0 {
+		s = append(s, fmt.Sprintf("reserved-%d", old))
 	}
 	if r&RightSession != 0 {
-		s = append(s, "plan")
+		s = append(s, "session")
 	}
 	if r&RightFlow != 0 {
 		s = append(s, "flow")

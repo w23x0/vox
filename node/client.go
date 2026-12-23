@@ -87,7 +87,7 @@ func open(ctx context.Context, conn stream.Conn, o DialOptions, req Request) (*C
 	h := helloMsg{
 		V: ProtoVersion, Op: req.Op, Token: o.Token, Pub: o.Identity.PublicKey(),
 		Proof:  stream.HolderProof(o.Identity, addr, transcript(roleCaller, challenge, nonce, binding)),
-		Params: req.Params, Nonce: nonce, Target: req.Target,
+		Params: req.Params, Nonce: nonce,
 	}
 	start := time.Now()
 	if err := sendJSON(hctx, conn, msgHello, h); err != nil {

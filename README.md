@@ -19,8 +19,8 @@
 
 - **兼容接口**：OpenAI（`/v1/chat/completions`、`/v1/responses`、`/v1/realtime`、`/v1/realtime/translations`、转写会话 `/v1/realtime?intent=transcription`）与 Anthropic（`/v1/messages`、`/v1/models`）格式，现有 SDK 改 `base_url` 即可接入。
 - **自家流式网关（协议 `0.1`）**：HTTP（Unary / SSE）、WebSocket（二进制音频帧 + JSON 控制帧，可旁听已有会话）、WebRTC（Opus ⇄ PCM16、纯 Go 流式重采样）。
-- **多租户与节点** 支持在配置文件中划分租户、设置会话上限，用 Ed25519 机器身份、能力凭证和撤销名单管理接入。`vox speak` / `vox -node` 支持向获准的个人节点直传文字。
-- **[多人协作与翻译服务](docs/dev/collaboration.md)** 可以只在听者本机翻译游戏语音。协作时按输入来源、可用通道和模型组合路线，核对授权后比较译文到达时间。同一份译文可以经不同通道送达，分别计时。自建服务端可分别启用协商、WebRTC 牵线、字幕中继和指定模型代译。
+- **多租户**：在配置文件中划分租户、设置会话上限。
+- **[多人协作](docs/dev/collaboration.md)**：几台设备进同一个会话，互相要、互相给字幕、文字、声音和图片。内容经服务中转、两台设备直连，或由服务的模型翻译后送达。自带的服务只认一份名单，账号和邀请由具体服务实现。
 - **`voxpipe`**（`app/cmd/voxpipe`）：命令行流水线。按程序抓音或用麦克风 → 调模型 → 字幕打在终端、声音输出到耳机或虚拟麦克风。
 - **桌面服务**（`app/desktop`）供 Go 程序嵌入，提供桌面系统能力、实时翻译、配置和[本机插件](docs/dev/plugins.md)宿主。插件按来源和去向分别授权。暂停对外发送时，本机读取和接收仍可继续。
 
@@ -39,8 +39,7 @@
 | 边说边出字（`transcribe.Stream`） | 只用本地假模型、本地假的百炼实时识别服务（WebSocket，事件形状照文档）和隔离沙盒验过；**没连过真的实时识别服务**（`qwen3-asr` 系账号欠费） |
 | 兼容接口 | 用官方 SDK 打 echo 验过；真上游只走过阿里云那几条 |
 | 自定义渠道地址 | 只用本地假服务和单测验过 |
-| 节点之间（`talk`） | 已用测试模型和本机回环验证发送端自行调用或转发已有文字、接收端拒绝代调与原声。未验证跨设备 NAT 穿透 |
-| [多人协作](docs/dev/collaboration.md) | 同一会话可按来源收发文字、字幕、语音和图片，多个获准听者可共享一次代译。本机验证了听者独立处理、双方协商、回环 WebRTC 直连、授权中继及代译。命令行分进程验证了字幕中继、服务方额度代译和用户临时授权代译。百炼与 Gemini 使用模拟服务，协作连接插件已用本地服务验证字幕中继和三端共享一次服务方代译，尚未验证公网或真实厂商授权 |
+| [多人协作](docs/dev/collaboration.md) | 用本机网络和模拟厂商，分进程验证了一人给、两人收：中转、直连、服务方代译、用户付费代译，以及改名单后立即断开。未验证跨网络、NAT 穿透和真实厂商 |
 | `app/` 音频与 `voxpipe` | 依赖 PipeWire（带 `pipewire-pulse`）或 PulseAudio。音频在无头沙盒里测过 |
 | `app/desktop`、`voxd` | 通过本地模拟设备和模型验证录音、识别、重试、暂停外发、独立撤权和共享翻译。`voxd` 在隔离目录里验证了启动、命令、装插件和退出，并真连过一次阿里云。未验证真实桌面上的热键、粘贴、物理麦克风或第三方应用 |
 
@@ -141,7 +140,9 @@ transcribe/         给客户端用：一段 WAV 录音 → 全文；边录边�
 channel/            给客户端用：渠道（协议、地址、密钥）→ 模型的配置读写（密钥存 0600 文件）
 drivers/            模型驱动：echo、dashscope、openai、gemini
 stream/             机器身份（Ed25519）、能力凭证、撤销名单、Conn 抽象（WS / WebRTC）
-node/               节点握手、操作权限、信令牵线
+node/               两台设备互相连接的握手，验身份和凭证
+exchange/           设备之间交换内容：要、有、路
+  └─ translator/    服务代译：把说话人的原声翻成字幕，带限额
 routing/            按输入、单向通道和模型组合路径，核对授权、比较端到端耗时
 catalog/            模型目录与价格快照（models.dev + LiteLLM 快照 + 补充表）
 gateway/            网关公共层（线上格式、协议版本、鉴权与租户解析）
@@ -149,10 +150,7 @@ gateway/            网关公共层（线上格式、协议版本、鉴权与租
   ├─ httpgw/        HTTP 控制面、/v1/unary、/v1/stream（SSE）
   ├─ wsgw/          WebSocket 流式与旁听
   ├─ rtcgw/         WebRTC（Pion v4）信令、Opus ⇄ PCM16 与重采样
-  ├─ nodegw/        节点入口、放行名单与信令牵线
-  ├─ peergw/        个人节点之间的文字直传（talk）
-  ├─ flowgw/        会话、授权通道匹配、按需求协商与分发信息，名单和许可可由服务当场决定
-  ├─ captiongw/     定向字幕接口适配、字幕中继与受限模型代译
+  ├─ nodegw/        别的设备连进来的入口、放行与撤销
   └─ entry/         本机入口组装（令牌与 Origin 校验）
 media/              音频处理：libopus 封装（cgo，可选）、纯 Go Kaiser 窗 sinc 重采样
 cmd/                命令行入口：vox（底座库作为服务运行）、voxprobe（冒烟探针）
@@ -178,7 +176,7 @@ app/                和系统打交道的能力代码（独立 Go 模块）
   - [兼容接口（OpenAI / Anthropic）](docs/dev/compat.md)
   - [鉴权与令牌](docs/dev/auth.md)
   - [本机插件](docs/dev/plugins.md)
-  - [多人协作与翻译服务](docs/dev/collaboration.md)
+  - [多人协作](docs/dev/collaboration.md)
   - [字幕快照格式（captionfeed v1）](docs/dev/captionfeed.md)
   - [自家网关协议](docs/dev/protocol.md)
   - [编写模型 driver](docs/dev/drivers.md)

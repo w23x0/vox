@@ -23,15 +23,18 @@ func talkPair(t *testing.T, rights stream.Rights) (viewer, speaker *stream.Ident
 	tok, err := stream.Issue(viewer, stream.NodeAddr(viewer.PublicKey()), stream.Caveats{
 		Rights: rights, NotAfter: time.Now().Add(time.Hour), Holder: speaker.PublicKey(),
 	})
+	if err == nil {
+		tok, err = tok.Seal()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	return viewer, speaker, tok.String()
 }
 
-// talk：起点凭终点签的 talk 凭证连进来，之后双方对等地收发控制消息、帧、结束。
+// 对方凭本机签的凭证连进来，之后双方对等地收发控制消息、帧、结束。
 func TestTalk(t *testing.T) {
-	viewer, speaker, token := talkPair(t, stream.RightTalk)
+	viewer, speaker, token := talkPair(t, stream.RightFlow)
 	a, b := stream.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -41,14 +44,14 @@ func TestTalk(t *testing.T) {
 	}
 	op := make(chan opened, 1)
 	go func() {
-		c, err := Open(ctx, b, DialOptions{Identity: speaker, Token: token}, Request{Op: OpTalk, Params: json.RawMessage(`{"x":1}`)})
+		c, err := Open(ctx, b, DialOptions{Identity: speaker, Token: token}, Request{Op: OpFlow})
 		op <- opened{c, err}
 	}()
 	sc, err := Accept(ctx, a, AcceptOptions{Identity: viewer})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sc.Request().Op != OpTalk || string(sc.Request().Params) != `{"x":1}` || sc.Caller().ID != speaker.ID() {
+	if sc.Request().Op != OpFlow || sc.Caller().ID != speaker.ID() {
 		t.Fatalf("request %+v caller %s", sc.Request(), sc.Caller().ID)
 	}
 	if err := sc.Welcome(ctx, Welcome{Talk: json.RawMessage(`{"y":2}`)}); err != nil {
@@ -94,14 +97,14 @@ func TestTalk(t *testing.T) {
 	}
 }
 
-// 只有牵线权限的凭证不能用来 talk：互相允许推话是单独给的。
-func TestTalkNeedsTalkRight(t *testing.T) {
-	viewer, speaker, token := talkPair(t, stream.RightSignal)
+// 能进会话不等于能收发正文，那张凭证要另外给。
+func TestFlowNeedsFlowRight(t *testing.T) {
+	viewer, speaker, token := talkPair(t, stream.RightSession)
 	a, b := stream.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	go func() { _, _ = Accept(ctx, a, AcceptOptions{Identity: viewer}) }()
-	_, err := Open(ctx, b, DialOptions{Identity: speaker, Token: token}, Request{Op: OpTalk})
+	_, err := Open(ctx, b, DialOptions{Identity: speaker, Token: token}, Request{Op: OpFlow})
 	if !errors.Is(err, stream.ErrForbidden) {
 		t.Fatalf("want forbidden, got %v", err)
 	}

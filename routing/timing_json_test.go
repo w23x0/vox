@@ -12,8 +12,6 @@ func TestDelayJSONRejectsIncompleteReports(t *testing.T) {
 		raw string
 		dst any
 	}{
-		{`{"elapsed":{"First":{"Basis":"measured"}}}`, new(LocalCandidates)},
-		{`{"options":[{"elapsed":{"Final":{"Basis":"estimated","Duration":null}}}]}`, new(LocalCandidates)},
 		{`{"Elapsed":{"First":{"Duration":null,"Basis":"measured"}}}`, new(Input)},
 		{`{"Elapsed":{"Final":{"Basis":"estimated"}}}`, new(Model)},
 		{`{"Delay":{"Basis":"estimated"}}`, new(Hop)},

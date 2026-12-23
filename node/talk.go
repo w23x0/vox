@@ -5,32 +5,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/stream"
 )
 
-// talk：握手（op = talk）之后，两边对等地收发三种东西，没有谁只读谁只写：
+// 握手之后，两边对等地收发这几种东西，没有谁只读谁只写：
 //
 //	talk   控制消息（JSON），内容由上层定义
 //	frame  一帧（二进制，同调用）
 //	end    这一方的输入结束
-//	done   这一方结束（附错误和用量）；看字的一方发完就断开
-//
-// 一条连接 = 一次 talk。
+//	done   这一方结束（附错误和用量）
 
-// TalkConn 是 talk 握手之后的连接。Send* 可以并发调用；Recv 不可并发。
+// TalkConn 是握手之后的连接。Send* 可以并发调用；Recv 不可并发。
 type TalkConn struct {
 	conn  stream.Conn
 	sendM sync.Mutex
 	buf   []byte
 }
 
-// Talk 返回握手之后的 talk 连接（服务端在 Welcome 之后调）。
+// Talk 返回握手之后的连接（服务端在 Welcome 之后调）。
 func (s *ServerConn) Talk() *TalkConn { return &TalkConn{conn: s.conn} }
 
-// Talk 返回握手之后的 talk 连接（调用方在 Open 成功之后调）。
+// Talk 返回握手之后的连接（调用方在 Open 成功之后调）。
 func (c *ClientCall) Talk() *TalkConn { return &TalkConn{conn: c.conn} }
 
 // TalkMsg 是收到的一条消息，下面几项恰好有一项有值。
@@ -121,16 +118,6 @@ func (t *TalkConn) Recv(ctx context.Context) (TalkMsg, error) {
 			return TalkMsg{}, fmt.Errorf("%w：talk 里出现未知消息 %d", ErrBadRequest, msg[0])
 		}
 	}
-}
-
-// Reject 以 err 拒绝对方并断开（握手之后、开始之前出错时用）。
-func (t *TalkConn) Reject(err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	t.sendM.Lock()
-	_ = sendJSON(ctx, t.conn, msgError, toWire(err))
-	t.sendM.Unlock()
-	t.conn.Close()
 }
 
 // Close 断开。

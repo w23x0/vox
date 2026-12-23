@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
 	"slices"
@@ -292,9 +293,25 @@ type Ticket struct {
 	Name    string
 }
 
+// Check 核对会话名、名字和设备编号的写法。
+func (t Ticket) Check(device string) error {
+	switch {
+	case !name.MatchString(t.Session):
+		return errors.New("会话名应为 1 到 96 个字母、数字、点、横线或下划线")
+	case !validLabel(t.Name):
+		return errors.New("名字过长或带有控制字符")
+	case !machine(device):
+		return errors.New("设备编号不完整")
+	}
+	return nil
+}
+
 // Issue 签一张会话凭证。服务有自己的登录接口时可以直接用它，不经过 Server.Enter。
 func (t Ticket) Issue(server *stream.Identity, device string, until time.Time) (string, error) {
-	if !name.MatchString(t.Session) || !validLabel(t.Name) || server == nil || server.ID() == device {
+	if err := t.Check(device); err != nil {
+		return "", err
+	}
+	if server == nil || server.ID() == device {
 		return "", stream.ErrForbidden
 	}
 	scope := []string{"session/" + t.Session}
@@ -304,7 +321,8 @@ func (t Ticket) Issue(server *stream.Identity, device string, until time.Time) (
 	return issue(server, device, until, stream.RightSession, scope...)
 }
 
-func ticketOf(g *stream.Grant) (Ticket, error) {
+// TicketOf 读出一张已经验过的会话凭证，供服务的 Admit 判断。
+func TicketOf(g *stream.Grant) (Ticket, error) {
 	var t Ticket
 	if g == nil {
 		return t, stream.ErrForbidden

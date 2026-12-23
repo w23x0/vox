@@ -57,60 +57,17 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 
 令牌只回答「能不能用这个实例」，不决定租户。租户由 `X-Vox-Tenant` 头选，缺省是 `-tenant`（默认 `local`）；指向不存在的租户回 401。多租户配置见 [README.md](README.md#配置)。目前各租户没有各自的令牌。
 
-## 别的机器：机器身份 + 凭证
+## 别的设备：设备身份 + 凭证
 
-别的 Vox 节点连本机走节点入口 `/v1/node`，不用本机令牌（令牌只给本机程序），鉴权在节点协议里：对方出示本机签给它的凭证，并证明自己就是凭证绑定的那台机器。凭证过期、被撤销、绑定的不是它都会被拒；撤销对进行中的连接也生效（一秒内断开）。机器身份和凭证的格式见 `stream` 包，节点协议见 `node` 包。
+`vox -sessions` 会在同一个端口打开 `/v1/node`，给别的设备连进来交换内容。这里不用本机令牌，令牌只给本机程序。每台设备有一份 Ed25519 身份（`vox id` 打印编号），连接时签名证明自己，同时也核对服务的身份。
 
-权限位的数值固定。2 是 `talk`（向个人节点发送文字），8 是 `signal`（牵线），16 是 `caption`（指定收发方的译文字幕），32 是 `translate`（指定模型和额度的原声代译），64 是 `plan`（协商），128 是 `flow`（收发指定信息）。1 和 4 是保留位，带保留位的老凭证照常解析，不再授予相应权限。
+凭证由服务当场签发，绑定设备、封口，不能转交或再往下分：
 
-- **内核命令行**：`vox -node` 开 `/v1/node`（和其余入口同一个端口）。签发 / 撤销：`vox token issue -rights talk -holder <对方 vox id> …`、`vox token revoke <凭证>`。
+| 凭证 | 怎么来 | 能做什么 |
+|---|---|---|
+| `session` | 进会话时，服务认人后发 | 进这一个会话，说明要什么、有什么 |
+| `flow` | 每份内容接通时发；直连时由收的一方发 | 收或发这一份内容 |
 
-明文 WebSocket 没有通道绑定，跨机连接请使用 TLS。WebRTC 点对点另有通道绑定。
+凭证过期、绑定的不是这台设备，或者人已经不在名单里，都会被拒，进行中的连接也会断开。权限位的数值固定，`session` 是 64，`flow` 是 128。更小的位给过已经删掉的功能，留作保留位：旧凭证照常解析，但不授予任何权限。
 
-`plan`、`caption`、`translate` 分开签发并绑定机器。服务端对这三类凭证以及牵线凭证按签发的到期时间停止使用。详见[多人协作与翻译服务](collaboration.md)。
-
-用 `session` 签发带会话与成员名单的 `plan` 权限。定向字幕凭证则指定单向的收发双方。两类凭证使用同一套会话协商消息，各自的授权范围不能互换。`flow` 凭证分别绑定发布者和每个接收者，指定来源、通道、信息类型和语言。代译时上行还需 `translate` 权限、模型和费用归属。每张凭证的范围最多 32 项，成员名单和受众均占用此限额。
-
-## 译文字幕中继
-
-同一台中继服务器 S 上，A 发给 B 的字幕由会话名、目标语言、A 和 B 的机器 ID 共同限定。S 分别给两端签发绑定机器且已封口的凭证。同服的其他设备即使知道会话名也无法订阅。A 在本机调用自己配置的模型，S 只转发译文快照，能看到内容，不在日志中记录正文。跨机部署时在前面配置 TLS，客户端使用 `wss://`。`vox captions` 和 `vox translate` 只对回环地址接受 `ws://`。
-
-以下命令用三个独立身份在回环地址上验证。先运行 `go build -o vox ./cmd/vox`，在同一个临时工作目录下操作，命令中的 `./vox` 指向编译出的程序。
-
-```sh
-umask 077
-A=$(./vox id -identity a/identity)
-B=$(./vox id -identity b/identity)
-./vox token issue -identity s/identity -rights caption -session game-1 -lang en -holder "$A" -to "$B" >send.token
-./vox token issue -identity s/identity -rights caption -session game-1 -lang en -holder "$B" -from "$A" >receive.token
-./vox -relay -identity s/identity -token-file s/local.token -addr 127.0.0.1:8787
-```
-
-另开终端让 B 先订阅，等到 stderr 显示「已订阅译文字幕」。
-
-```sh
-./vox captions -identity b/identity -token-file receive.token -url ws://127.0.0.1:8787/v1/node
-```
-
-在第三个终端由 A 发出已有译文。收发格式均为每行一个 `contract.Caption`，同一 ID 的定稿覆盖预览。接收端离线时发送方会收到错误，服务器不积压、不补发。
-
-```sh
-./vox captions -identity a/identity -token-file send.token -url ws://127.0.0.1:8787/v1/node <<'EOF'
-{"role":"target","id":"1","ref":"s1","text":"See","final":false}
-{"role":"target","id":"1","ref":"s1","text":"See you.","final":true}
-EOF
-```
-
-输入结束后两端退出。要在传输中撤销 B 的权限，在 S 执行 `./vox token revoke -identity s/identity -token-file receive.token`。运行中的服务每半秒检查一次名单，到期也会断开。中继默认关闭，`-relay` 可独立于 `-node`、`-signal` 使用。
-
-Go 客户端用 `captiongw.Open` 连接。发送端可在本机模型启动前创建独立的 `session.Subscribe(queue.Reliable, 64, contract.KindText)`，启动后调用 `link.Forward(ctx, sub)`。它只向中继发送译文，保留语句 ID 和原文引用。结束时调用 `link.End`，两端用 `link.Recv` 读到 `io.EOF` 或错误，并调用 `link.Close`。接收方以 `link.Route()` 中的 From 识别发送端，字幕里的 speaker 只供显示。
-
-## 节点之间说话（talk）
-
-接收端 A 执行 `vox token issue -rights talk -holder <B 的机器 ID>`，将凭证私下交给发送端 B。A 用 `vox -node -peer-lang zh` 指定目标语种。B 用 `vox speak -url wss://A/v1/node -token-file a.token -profile <模型> [-source en] [-in voice.pcm]` 连接，也可以通过已授权的牵线服务连接。
-
-B 用自己选定的模型处理输入。两台设备之间只发送文字帧和必要的会话消息。A 收不到原声或模型令牌，也不能替 B 调用模型。已有结果可用 Go 接口 `peergw.SpeakOptions{Relay: true}` 转发，语种沿用现有结果。需要委托服务器处理时，必须另行取得[受限代译权限](collaboration.md#使用用户临时授权)。
-
-升级时请移除 `-peer-token`、`-peer-own`、`vox speak -text` 和 `-force`。这些参数现在会报错。`vox speak` 必须指定 `-profile`。旧版仅转发文字的起点可以继续连接，握手中携带代调或令牌字段的版本需要升级。Go 调用方请移除旧的 `Viewer.Policy`、`SpeakOptions.Text`、`Force` 和 `Latency` 设置，以及对 `Speaker.Decision` 的读取。缺少本机模型时返回 `peergw.ErrNoModel`。
-
-本节仅用测试模型和本机回环验证过。没有跨真机，未调用真实厂商模型。
+明文 WebSocket 防不了中间人，跨机请用 TLS。直连的握手绑定了加密通道，转交连接信息的服务换不掉对方。身份和凭证的格式见 `stream` 包，握手见 `node` 包，怎么开服务见[多人协作](collaboration.md)。

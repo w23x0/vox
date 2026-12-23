@@ -3,22 +3,19 @@ package nodegw
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/node"
 	"github.com/w23x0/Vox/stream"
 )
 
 type fixture struct {
-	srv       *Server
-	b, a, c   *stream.Identity
-	revokeLog string
-	tampered  string
+	srv      *Server
+	b, a, c  *stream.Identity
+	revoked  *stream.Revocations
+	tampered string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -31,19 +28,12 @@ func newFixture(t *testing.T) *fixture {
 		}
 		ids[i] = id
 	}
-	e := engine.New(nil)
-	t.Cleanup(func() { e.Shutdown(context.Background()) })
-	ten, err := e.AddTenant(engine.TenantConfig{ID: "local"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "revoked")
 	f := &fixture{
-		srv: &Server{Tenant: ten, Identity: ids[0], Revoked: NewRevocationFile(path).Revoked},
-		b:   ids[0], a: ids[1], c: ids[2], revokeLog: path,
+		b: ids[0], a: ids[1], c: ids[2], revoked: stream.NewRevocations(),
 	}
-	// 上层的 talk：握手通过后就等着，被断开时把原因告诉对方。
-	f.srv.Talk = func(ctx context.Context, sc *node.ServerConn, _ *engine.Tenant) error {
+	f.srv = &Server{Identity: f.b, Revoked: f.revoked.Revoked}
+	// 上层：握手通过后就等着，被断开时把原因告诉对方。
+	f.srv.Flow = func(ctx context.Context, sc *node.ServerConn) error {
 		if err := sc.Welcome(ctx, node.Welcome{}); err != nil {
 			sc.Close()
 			return err
@@ -61,12 +51,18 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) issue(t *testing.T, c stream.Caveats) *stream.Token {
 	t.Helper()
 	if c.Rights == 0 {
-		c.Rights = stream.RightTalk
+		c.Rights = stream.RightFlow
 	}
 	if c.NotAfter.IsZero() {
 		c.NotAfter = time.Now().Add(time.Hour)
 	}
+	if c.Holder == nil {
+		c.Holder = f.a.PublicKey()
+	}
 	tok, err := stream.Issue(f.b, stream.NodeAddr(f.b.PublicKey()), c)
+	if err == nil {
+		tok, err = tok.Seal()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,12 +83,12 @@ func (f *fixture) open(t *testing.T, who *stream.Identity, tok *stream.Token, re
 	return node.Open(ctx, cc, node.DialOptions{Identity: who, Token: s}, req)
 }
 
-var talk = node.Request{Op: node.OpTalk}
+var flow = node.Request{Op: node.OpFlow}
 
 func TestRejections(t *testing.T) {
 	f := newFixture(t)
 	other, _ := stream.NewIdentity()
-	foreign, _ := stream.Issue(other, stream.NodeAddr(other.PublicKey()), stream.Caveats{Rights: stream.RightTalk, NotAfter: time.Now().Add(time.Hour)})
+	foreign, _ := stream.Issue(other, stream.NodeAddr(other.PublicKey()), stream.Caveats{Rights: stream.RightFlow, NotAfter: time.Now().Add(time.Hour)})
 	// 改动凭证里的一个字节：签名对不上（或干脆解析不了），都是 ErrBadToken。
 	raw := []byte(f.issue(t, stream.Caveats{}).String())
 	raw[len(raw)/2] ^= 1
@@ -102,9 +98,7 @@ func TestRejections(t *testing.T) {
 	f.tampered = string(raw)
 	revoked := f.issue(t, stream.Caveats{Holder: f.a.PublicKey()})
 	ids := revoked.IDs()
-	if err := AppendRevocation(f.revokeLog, ids[len(ids)-1], "测试"); err != nil {
-		t.Fatal(err)
-	}
+	f.revoked.Revoke(ids[len(ids)-1], time.Now().Add(time.Hour))
 	for _, tc := range []struct {
 		name string
 		who  *stream.Identity
@@ -112,62 +106,30 @@ func TestRejections(t *testing.T) {
 		req  node.Request
 		want error
 	}{
-		{"signal-only token", f.a, f.issue(t, stream.Caveats{Rights: stream.RightSignal}), talk, stream.ErrForbidden},
-		{"signed by another node", f.a, foreign, talk, stream.ErrWrongStream},
-		{"tampered token", f.a, nil, talk, stream.ErrBadToken},
-		{"expired", f.a, f.issue(t, stream.Caveats{NotBefore: time.Now().Add(-3 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}), talk, stream.ErrExpired},
-		{"revoked", f.a, revoked, talk, stream.ErrRevoked},
-		{"wrong holder", f.c, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), talk, stream.ErrHolder},
-		// 牵线归常开节点，这个入口不接：凭证再对也是坏请求。
-		{"register is not served here", f.a, f.issue(t, stream.Caveats{Rights: stream.RightSignal}), node.Request{Op: node.OpRegister}, node.ErrBadRequest},
+		{"session-only token", f.a, f.issue(t, stream.Caveats{Rights: stream.RightSession}), flow, stream.ErrForbidden},
+		{"signed by another node", f.a, foreign, flow, stream.ErrWrongStream},
+		{"tampered token", f.a, nil, flow, stream.ErrBadToken},
+		{"expired", f.a, f.issue(t, stream.Caveats{NotBefore: time.Now().Add(-3 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}), flow, stream.ErrExpired},
+		{"revoked", f.a, revoked, flow, stream.ErrRevoked},
+		{"wrong holder", f.c, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), flow, stream.ErrHolder},
+		{"unknown op", f.a, f.issue(t, stream.Caveats{}), node.Request{Op: "talk"}, node.ErrBadRequest},
 	} {
 		_, err := f.open(t, tc.who, tc.tok, tc.req)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
-	// 上层没接 talk：入口什么都不接。
-	f.srv.Talk = nil
-	if _, err := f.open(t, f.a, f.issue(t, stream.Caveats{}), talk); !errors.Is(err, node.ErrBadRequest) {
-		t.Errorf("no talk handler: err = %v", err)
-	}
-}
-
-func TestRevocationFileReload(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "r")
-	r := NewRevocationFile(path)
-	var id stream.TokenID
-	id[0] = 7
-	if r.Revoked(id) {
-		t.Fatal("empty list revoked something")
-	}
-	if err := AppendRevocation(path, id, "x"); err != nil {
-		t.Fatal(err)
-	}
-	r.Refresh() // 上次握手刚读过空名单，下一次 Recheck 也应立即看到撤销。
-	if !r.Revoked(id) {
-		t.Fatal("not reloaded")
-	}
-	// 文件写坏了：保留旧名单。
-	os.WriteFile(path, []byte("zz\n"), 0o600)
-	future := time.Now().Add(time.Minute)
-	os.Chtimes(path, future, future)
-	r.Refresh()
-	if !r.Revoked(id) {
-		t.Fatal("bad file cleared the list")
-	}
-	if _, err := ReadRevocations(path); err == nil {
-		t.Fatal("bad line accepted")
+	// 上层没接这种操作：入口什么都不接。
+	f.srv.Flow = nil
+	if _, err := f.open(t, f.a, f.issue(t, stream.Caveats{}), flow); !errors.Is(err, node.ErrBadRequest) {
+		t.Errorf("no handler: err = %v", err)
 	}
 }
 
 // 进行中的长连接：撤销凭证或 Admit 改口后，Recheck 立即断开它，对方从 done 里看到原因；
-// Admit 不放行的新连接以 ErrDenied 拒绝；Active 列出进行中的对方；TenantFunc 每次现取租户。
+// Admit 不放行的新连接以 ErrDenied 拒绝；Active 列出进行中的对方。
 func TestRecheckCutsLiveCalls(t *testing.T) {
 	f := newFixture(t)
-	ten := f.srv.Tenant
-	f.srv.Tenant = nil
-	f.srv.TenantFunc = func() (*engine.Tenant, error) { return ten, nil }
 	var mu sync.Mutex
 	allowed := map[string]bool{f.a.ID(): true}
 	f.srv.Admit = func(c node.Caller, _ node.Request) error {
@@ -180,12 +142,12 @@ func TestRecheckCutsLiveCalls(t *testing.T) {
 	}
 
 	// 不在名单里的机器：凭证本身没问题，也被拒。
-	if _, err := f.open(t, f.c, f.issue(t, stream.Caveats{Holder: f.c.PublicKey()}), talk); !errors.Is(err, node.ErrDenied) {
+	if _, err := f.open(t, f.c, f.issue(t, stream.Caveats{Holder: f.c.PublicKey()}), flow); !errors.Is(err, node.ErrDenied) {
 		t.Fatalf("unlisted: %v", err)
 	}
 
 	open := func(tok *stream.Token) *node.ClientCall {
-		call, err := f.open(t, f.a, tok, talk)
+		call, err := f.open(t, f.a, tok, flow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,10 +194,7 @@ func TestRecheckCutsLiveCalls(t *testing.T) {
 	tok := f.issue(t, stream.Caveats{Holder: f.a.PublicKey()})
 	call = open(tok)
 	ids := tok.IDs()
-	if err := AppendRevocation(f.revokeLog, ids[len(ids)-1], ""); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(1100 * time.Millisecond) // 撤销名单每秒最多重读一次
+	f.revoked.Revoke(ids[len(ids)-1], time.Now().Add(time.Hour))
 	if n := f.srv.Recheck(); n != 1 {
 		t.Fatalf("cut %d, want 1", n)
 	}
@@ -248,11 +207,5 @@ func TestRecheckCutsLiveCalls(t *testing.T) {
 	}
 	if act := f.srv.Active(); len(act) != 0 {
 		t.Fatalf("still active: %+v", act)
-	}
-
-	// 3) 租户暂时没有（App 一把密钥都没填）：以「没有路线」拒绝。
-	f.srv.TenantFunc = func() (*engine.Tenant, error) { return nil, errors.New("还没填密钥") }
-	if _, err := f.open(t, f.a, f.issue(t, stream.Caveats{Holder: f.a.PublicKey()}), talk); !errors.Is(err, node.ErrNoRoute) {
-		t.Fatalf("no tenant: %v", err)
 	}
 }

@@ -19,7 +19,7 @@ import (
 type Route struct {
 	Method, Path string
 	Handler      http.Handler
-	// Public 表示不要本机令牌：节点入口、牵线入口的鉴权在节点协议里（凭证 + 机器身份证明）；
+	// Public 表示不要本机令牌：节点入口的鉴权在节点协议里（凭证 + 机器身份证明）；
 	// 本机字幕页的静态文件不含任何秘密。Path 以 "/" 结尾时整个前缀都不要令牌。
 	Public bool
 }

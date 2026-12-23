@@ -22,20 +22,13 @@
 //
 // WebRTC 音频需要 cgo + libopus 构建（CGO_ENABLED=0 或 -tags noopus 的构建里只有 DataChannel 可用）。
 //
-// 节点之间互通（起点说话、终点看字），见 docs/dev/：
+// 设备之间交换内容（字幕、文字、声音、图片），见 docs/dev/collaboration.md：
 //
-//	vox -addr 0.0.0.0:8787 -node                   # 开 /v1/node：持本机签的 talk 凭证的节点可以连进来（见下面的 -peer-lang）
-//	vox -addr 0.0.0.0:8787 -signal                 # 当常开节点：开 /v1/node/signal，替别的节点牵线
-//	vox -plan                                     # 单开只协商，不提供数据通道
-//	vox -flow                                     # 开会话协商和多人信息流转发
-//	vox -translate-config translate.json          # 指定代译模型、额度来源和限额
-//	vox -relay                                    # 开 /v1/node 的字幕中继，仅限持相应凭证的两端
-//	vox -node -register wss://常开节点/v1/node/signal -register-token-file sig.token
-//	                                               # 挂到常开节点上，别人经它牵线后点对点连进来
-//	vox id / vox token issue|revoke|show           # 机器 ID 和凭证，见 nodecmd.go
-//	vox -node -peer-lang zh                        # 对方节点说话、本机看字（talk，凭 -rights talk 凭证）；说话的一方用 vox speak，见 speakcmd.go
+//	vox -addr 127.0.0.1:8787 -sessions sessions.json                      # 开 /v1/node，名单见 sessions.go
+//	vox -sessions sessions.json -translate-config translate.json          # 再加服务代译
+//	vox id / vox flow                                                     # 客户端命令，见 flow.go
 //
-// /v1/node 和 /v1/node/signal 不要本机令牌：鉴权在节点协议里（凭证 + 机器身份证明）。
+// /v1/node 不要本机令牌：鉴权在节点协议里（设备身份 + 当场签发的凭证）。
 package main
 
 import (
@@ -49,24 +42,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
-
-	"github.com/pion/webrtc/v4"
 
 	"github.com/w23x0/Vox/contract"
 	"github.com/w23x0/Vox/engine"
 	"github.com/w23x0/Vox/gateway"
-	"github.com/w23x0/Vox/gateway/captiongw"
 	"github.com/w23x0/Vox/gateway/entry"
-	"github.com/w23x0/Vox/gateway/flowgw"
 	"github.com/w23x0/Vox/gateway/nodegw"
-	"github.com/w23x0/Vox/gateway/peergw"
 	"github.com/w23x0/Vox/gateway/rtcgw"
-	"github.com/w23x0/Vox/node"
-	"github.com/w23x0/Vox/queue"
-	"github.com/w23x0/Vox/stream/streamrtc"
 
 	// 编进哪些 driver，就在这里空白 import——它们在 init() 里自行注册。
 	_ "github.com/w23x0/Vox/drivers/dashscope"
@@ -80,12 +64,7 @@ type options struct {
 	addr, cfgPath, defTenant, tokenFile string
 	origins, iceURLs                    []string
 
-	identity, revocations           string
-	node, signal, relay, plan, flow bool
-	translateConfig                 string
-	register, registerTok           string
-
-	peerLang string
+	identity, sessions, translateConfig string
 }
 
 func main() {
@@ -111,20 +90,14 @@ func main() {
 		iceURLs = append(iceURLs, v)
 		return nil
 	})
-	flag.StringVar(&o.identity, "identity", "", "机器身份文件；缺省 $XDG_CONFIG_HOME/vox/identity")
-	flag.StringVar(&o.revocations, "revocations", "", "撤销名单文件（vox token revoke 写的）；缺省和身份文件同目录的 revoked")
-	flag.BoolVar(&o.node, "node", false, "开节点入口 /v1/node：对方节点凭本机签的 talk 凭证把字幕发进来，不替对方调模型；会话记在 -tenant 租户名下")
-	flag.BoolVar(&o.signal, "signal", false, "当常开节点：开 /v1/node/signal，凭本机签的牵线凭证替别的节点交换连接信息")
-	flag.StringVar(&o.translateConfig, "translate-config", "", "代译专用的模型和限额配置 JSON。未指定时关闭代译")
-	flag.BoolVar(&o.plan, "plan", false, "开启会话协商，兼容定向字幕凭证。单独开启时不传内容")
-	flag.BoolVar(&o.flow, "flow", false, "开启多人协商和按来源授权的信息流转发，需 session 与 flow 凭证")
-	flag.BoolVar(&o.relay, "relay", false, "开 /v1/node 的译文字幕中继，凭本机签发的 caption 凭证收发")
-	flag.StringVar(&o.register, "register", "", "挂到这个常开节点（ws(s)://…/v1/node/signal）上等对方节点点对点连进来；需要 -node")
-	flag.StringVar(&o.registerTok, "register-token-file", "", "常开节点主人签给本机的牵线凭证文件")
-	flag.StringVar(&o.peerLang, "peer-lang", "", "对方节点说话给本机看字时译成的语种（target_language）；空 = 模型默认")
-	removedFlag(flag.CommandLine, "peer-token", true)
-	removedFlag(flag.CommandLine, "peer-own", false)
+	flag.StringVar(&o.identity, "identity", "", "设备身份文件；缺省 $XDG_CONFIG_HOME/vox/identity")
+	flag.StringVar(&o.sessions, "sessions", "", "会话名单 JSON，开启 /v1/node，让名单上的设备互相交换内容")
+	flag.StringVar(&o.translateConfig, "translate-config", "", "服务代译的模型和限额 JSON，需要 -sessions。未指定时关闭代译")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, "vox: 没有命令 %q，可用的是 id 和 flow\n", flag.Arg(0))
+		os.Exit(2)
+	}
 	o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs = *addr, *cfgPath, *defTenant, *tokenFile, origins, iceURLs
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -136,8 +109,8 @@ func main() {
 
 func run(log *slog.Logger, o options) error {
 	addr, cfgPath, defTenant, tokenFile, origins, iceURLs := o.addr, o.cfgPath, o.defTenant, o.tokenFile, o.origins, o.iceURLs
-	if o.register != "" && !o.node {
-		return errors.New("-register 需要同时开 -node（挂上常开节点是为了让对方节点连进本机）")
+	if o.translateConfig != "" && o.sessions == "" {
+		return errors.New("-translate-config 需要同时指定 -sessions")
 	}
 	if tokenFile == "" {
 		p, err := gateway.DefaultTokenPath()
@@ -180,87 +153,31 @@ func run(log *slog.Logger, o options) error {
 	}
 
 	var extra []entry.Route
-	var nodeSrv *nodegw.Server
-	var rv *node.Rendezvous
-	var revocations *nodegw.RevocationFile
+	var share *sessionService
 	var translationEngine *engine.Engine
-	if o.node || o.signal || o.relay || o.plan || o.flow || o.translateConfig != "" {
-		id, idPath, err := loadIdentity(o.identity)
+	if o.sessions != "" {
+		id, err := loadIdentity(o.identity)
 		if err != nil {
 			return err
 		}
-		if o.revocations == "" {
-			o.revocations = defaultRevocations(idPath)
+		if share, err = newSessionService(o.sessions, id, log); err != nil {
+			return err
 		}
-		revocations = nodegw.NewRevocationFile(o.revocations)
-		revoked := revocations.Revoked
-		log.Info("node identity", "id", id.ID(), "revocations", o.revocations)
-		if o.node || o.relay || o.plan || o.flow || o.translateConfig != "" {
-			nodeSrv = &nodegw.Server{Identity: id, Revoked: revoked}
-			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(nodeSrv), Public: true})
-		}
-		relay := new(captiongw.Server)
-		var translator *captiongw.Translator
 		if o.translateConfig != "" {
-			translator, translationEngine, err = loadTranslation(o.translateConfig, relay, log)
+			t, e, err := loadTranslation(o.translateConfig, log)
 			if err != nil {
 				return err
 			}
+			share.hub.Processor, translationEngine = t, e
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
-				_ = translationEngine.Shutdown(ctx)
+				_ = e.Shutdown(ctx)
 			}()
-			nodeSrv.Translate = translator.Serve
-			nodeSrv.Caption = relay.Receive
 		}
-		if o.relay {
-			nodeSrv.Caption = relay.Serve
-		}
-		if o.plan || o.flow {
-			var flows *flowgw.Server
-			if o.plan {
-				planner := captiongw.NewPlanner(relay, o.relay, translator, nodeSrv.Check)
-				nodeSrv.Plan = planner.Serve
-				flows = &planner.Sessions
-			} else {
-				flows = new(flowgw.Server)
-			}
-			flows.Relay = o.flow
-			flows.Check = nodeSrv.Check
-			nodeSrv.Session = flows.ServeSession
-			if translator != nil {
-				flows.Processor = translator
-			}
-			if o.flow || translator != nil {
-				nodeSrv.Flow = flows.ServeFlow
-			}
-		}
-		if o.node {
-			t, ok := eng.Tenant(defTenant)
-			if !ok {
-				return fmt.Errorf("-node：没有租户 %q", defTenant)
-			}
-			nodeSrv.Tenant = t
-			viewer := &peergw.Viewer{
-				Target: o.peerLang, Log: log,
-				OnTalk: func(tk *peergw.Talk) {
-					sub := tk.Session.Subscribe(queue.Reliable, 512, contract.KindText)
-					go func() {
-						for f := range sub.C() {
-							if line, ok := captionLine(f); ok {
-								log.Info("peer caption", "from", tk.Caller, "text", line)
-							}
-						}
-					}()
-				},
-			}
-			nodeSrv.Talk = viewer.Serve
-		}
-		if o.signal {
-			rv = node.NewRendezvous(node.AcceptOptions{Identity: id, Revoked: revoked})
-			extra = append(extra, entry.Route{Method: "GET", Path: nodegw.SignalPath, Handler: nodegw.SignalHandler(rv), Public: true})
-		}
+		// 交给成员的地址是对外的 wss 地址加上 # 和这个编号。
+		log.Info("sessions", "file", o.sessions, "path", nodegw.Path, "server_id", id.ID())
+		extra = append(extra, entry.Route{Method: "GET", Path: nodegw.Path, Handler: nodegw.Handler(share.node), Public: true})
 	}
 	handler, err := entry.New(entry.Config{
 		Engine: eng, DefaultTenant: defTenant, Token: token, Origins: origins, RTC: rtcCfg, Extra: extra,
@@ -293,50 +210,8 @@ func run(log *slog.Logger, o options) error {
 		_ = srv.Shutdown(sctx)
 	}()
 
-	if nodeSrv != nil || rv != nil {
-		// 撤销名单改了（vox token revoke）之后，进行中的会话也要断开，不只拦新连接。
-		go func() {
-			t := time.NewTicker(500 * time.Millisecond)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					revocations.Refresh()
-					n := 0
-					if nodeSrv != nil {
-						n += nodeSrv.Recheck()
-					}
-					if rv != nil {
-						n += rv.Recheck()
-					}
-					if n > 0 {
-						log.Info("node", "cut_revoked_calls", n)
-					}
-				}
-			}
-		}()
-	}
-
-	if o.register != "" {
-		b, err := os.ReadFile(o.registerTok)
-		if err != nil {
-			return fmt.Errorf("-register-token-file：%w", err)
-		}
-		var rtc streamrtc.Config
-		for _, u := range iceURLs {
-			rtc.ICEServers = append(rtc.ICEServers, webrtcICE(u))
-		}
-		go func() {
-			err := nodeSrv.Register(ctx, nodegw.RegisterOptions{
-				URL: o.register, Token: strings.TrimSpace(string(b)), RTC: rtc,
-				OnState: func(ok bool, err error) { log.Info("rendezvous", "url", o.register, "registered", ok, "err", err) },
-			})
-			if err != nil && ctx.Err() == nil {
-				log.Error("rendezvous", "url", o.register, "err", err)
-			}
-		}()
+	if share != nil {
+		go share.watch(ctx)
 	}
 
 	listener, err := net.Listen("tcp", addr)
@@ -414,5 +289,3 @@ func (h logHooks) SessionEnd(s engine.SessionInfo, st engine.Stats, err error) {
 	}
 	h.log.Info("session end", attrs...)
 }
-
-func webrtcICE(u string) webrtc.ICEServer { return webrtc.ICEServer{URLs: []string{u}} }

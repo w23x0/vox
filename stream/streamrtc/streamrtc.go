@@ -1,6 +1,6 @@
 // Package streamrtc 把 WebRTC DataChannel 适配成 stream.Conn，供两个节点点对点复用连接（Link）。
 //
-// 信令由上层（如 node.Rendezvous）交换完整的 offer / answer（不做 trickle）。
+// 信令由上层（exchange）交换完整的 offer / answer（不做 trickle）。
 package streamrtc
 
 import (

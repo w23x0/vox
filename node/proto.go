@@ -1,12 +1,13 @@
-// Package node 是节点（Vox 之间的机器）互相连接的协议：握手验凭证和机器身份，然后按操作分流：
+// Package node 是两台设备互相连接的协议：握手互相证明身份、验凭证，然后按操作分流：
 //
-//   - talk：两个互相允许的节点之间「起点说话、终点看字」（见 talk.go，上层在 gateway/peergw）；
-//   - session / plan：通用会话协商，分别用成员凭证或定向字幕凭证接入（gateway/flowgw）；
-//   - flow / caption / translate：按独立数据凭证传送信息、传送译文或委托服务翻译；
-//   - 牵线：常开节点替两台机器交换 WebRTC 连接信息，之后点对点直连（见 signal.go）。
+//   - enter：还没有凭证，用服务认得的东西换一张；
+//   - session：进一个会话；
+//   - flow：收或发一份内容。
 //
-// 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket 直连，
-// 也能走牵线之后的 WebRTC 点对点。鉴权沿用「流与凭证」：调用方出示节点主人签的凭证
+// 之后传什么由上层（exchange）定义。
+//
+// 协议跑在 stream.Conn 上（有序、可靠、按消息分界），所以同一套握手既能走 WebSocket，
+// 也能走两台设备直连的 WebRTC。鉴权沿用「流与凭证」：调用方出示节点主人签的凭证
 // （地址 stream.NodeAddr），并用自己的机器身份签服务端的挑战。
 // 签挑战而不是在请求头里放令牌，是因为一次握手的证明挪不到别的连接上用（防重放），点对点连上之后也没有
 // HTTP 头可放。
@@ -16,11 +17,6 @@
 //	服务端 → 调用方  challenge  32 字节随机数
 //	调用方 → 服务端  hello      op、凭证、机器公钥 + 对挑战的签名、params
 //	服务端 → 调用方  welcome    凭证到期时间 + 服务端的身份证明；或 error 后断开
-//
-// op 为 "talk" 时，凭证要的权限是 RightTalk（终点允许起点发来文字），hello 的 params、
-// welcome 的 talk 由上层（gateway/peergw）定义，之后只允许起点发 start 和文字帧，双方均可结束。
-// op 为 "register"（被连的节点挂上常开节点等人连）或 "connect"（要连某个节点）时，
-// 凭证要的权限是 RightSignal，由常开节点的主人签。
 //
 // 属于自家协议，版本见 ProtoVersion。
 package node
@@ -36,7 +32,7 @@ import (
 )
 
 // ProtoVersion 是节点协议的版本。
-const ProtoVersion = 1
+const ProtoVersion = 2
 
 const (
 	msgChallenge byte = 1
@@ -46,20 +42,13 @@ const (
 	msgFrame     byte = 5
 	msgEnd       byte = 6
 	msgDone      byte = 7
-	msgSignal    byte = 8 // 牵线消息（JSON），见 signal.go
-	msgTalk      byte = 9 // talk 的控制消息（JSON），见 talk.go
+	msgTalk      byte = 9 // 上层的控制消息（JSON），见 talk.go。8 给过已删掉的功能，不再用
 )
 
 // 操作。
 const (
-	OpRegister  = "register"
-	OpConnect   = "connect"
-	OpTalk      = "talk"
-	OpCaption   = "caption"
-	OpTranslate = "translate"
-	OpPlan      = "plan"
-	OpSession   = "session"
-	OpFlow      = "flow"
+	OpSession = "session"
+	OpFlow    = "flow"
 	// OpEnter 用服务自己认得的东西换一张凭证。这时还没有凭证，只证明是哪台设备。
 	OpEnter = "enter"
 )
@@ -73,8 +62,6 @@ const MaxCredential = 4 << 10
 type Request struct {
 	Op     string          `json:"op"`
 	Params json.RawMessage `json:"params,omitempty"`
-	// Target 是 connect 要连的节点（机器 ID）。
-	Target string `json:"target,omitempty"`
 }
 
 type helloMsg struct {
@@ -85,7 +72,6 @@ type helloMsg struct {
 	Proof  []byte          `json:"proof"`
 	Params json.RawMessage `json:"params,omitempty"`
 	Nonce  []byte          `json:"nonce"` // 调用方的随机数，服务端签它来证明自己是这个节点
-	Target string          `json:"target,omitempty"`
 }
 
 // Welcome 是服务端接受请求后的回复。
@@ -98,7 +84,7 @@ type Welcome struct {
 }
 
 // Binder 是 stream.Conn 的可选接口：返回这条底层连接的「通道绑定」值，两端看到的必须一样。
-// WebRTC 用双方 DTLS 证书指纹：牵线的节点要是偷换了 SDP 想夹在中间，两端算出的绑定值就不一样，
+// WebRTC 用双方 DTLS 证书指纹：转交 SDP 的服务要是偷换了 SDP 想夹在中间，两端算出的绑定值就不一样，
 // 握手签名对不上。WebSocket 直连没有（明文 ws 本来就防不了中间人，跨公网请放在 wss 后面）。
 type Binder interface {
 	Binding() []byte

@@ -19,11 +19,10 @@ import (
 
 // Link 是两台机器之间一条长期的 PeerConnection，上面每条 DataChannel 是一条 stream.Conn。
 //
-// 节点之间调模型时，一次调用一条连接；如果每次调用都重新走一遍信令和 ICE，首字延迟里就多了
-// 几百毫秒（跨 NAT 时更多）。所以两台机器之间只建一次 PeerConnection，之后每次调用只开一条新的
-// DataChannel（SCTP 上开新流，不用重新协商）。
+// 每份内容一条连接。如果每次都重新走一遍信令和 ICE，开头就多了几百毫秒（跨 NAT 时更多），
+// 所以两台机器之间只建一次 PeerConnection，之后每次只开一条新的 DataChannel（SCTP 上开新流，不用重新协商）。
 //
-// 信令交给调用方（DialLink 的 signal 函数）：可以是 HTTP POST、也可以经常开节点转交（node.Connect）。
+// 信令交给调用方（DialLink 的 signal 函数）：exchange 经会话转交。
 // 不做 trickle，候选收齐再交换。
 type Link struct {
 	pc   *webrtc.PeerConnection
@@ -217,7 +216,7 @@ func (l *Link) Close() {
 }
 
 // Binding 是这条链路的通道绑定值：双方 DTLS 证书指纹（两边各自的本端 + 对端，排序后）的哈希。
-// 两端算出来一样；牵线的人偷换了 SDP 里的指纹想夹在中间时，两端就不一样了。
+// 两端算出来一样；转交的人偷换了 SDP 里的指纹想夹在中间时，两端就不一样了。
 func (l *Link) Binding() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()

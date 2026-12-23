@@ -90,10 +90,10 @@ func issue(t *testing.T, owner *Identity, addr Addr, c Caveats) *Token {
 func TestTokenBasics(t *testing.T) {
 	owner := mustIdentity(t)
 	addr := mustAddr(t, owner)
-	tok := issue(t, owner, addr, Caveats{Rights: RightSignal | RightTalk, NotAfter: t0.Add(time.Hour)})
+	tok := issue(t, owner, addr, Caveats{Rights: RightSession | RightFlow, NotAfter: t0.Add(time.Hour)})
 
-	g, err := tok.Verify(addr, RightTalk, at(0))
-	if err != nil || g.Rights != RightSignal|RightTalk || !g.AllowsKind(contract.KindAudio) || g.Kinds() != nil {
+	g, err := tok.Verify(addr, RightFlow, at(0))
+	if err != nil || g.Rights != RightSession|RightFlow || !g.AllowsKind(contract.KindAudio) || g.Kinds() != nil {
 		t.Fatalf("根凭证验证失败：%+v %v", g, err)
 	}
 	// 文本往返后仍然有效。
@@ -101,7 +101,7 @@ func TestTokenBasics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := back.Verify(addr, RightSignal, at(0)); err != nil {
+	if _, err := back.Verify(addr, RightSession, at(0)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,20 +118,20 @@ func TestTokenBasics(t *testing.T) {
 		{"撤销", addr, VerifyOptions{Now: t0, Revoked: func(id TokenID) bool { return id == tok.IDs()[0] }}, ErrRevoked},
 	}
 	for _, c := range cases {
-		_, err := tok.Verify(c.addr, RightSignal, c.opt)
+		_, err := tok.Verify(c.addr, RightSession, c.opt)
 		if !errors.Is(err, c.want) {
 			t.Errorf("%s：得到 %v，应为 %v", c.name, err, c.want)
 		}
 	}
 
-	if _, err := Issue(mustIdentity(t), addr, Caveats{Rights: RightSignal, NotAfter: t0}); err == nil {
+	if _, err := Issue(mustIdentity(t), addr, Caveats{Rights: RightSession, NotAfter: t0}); err == nil {
 		t.Error("别人不能给这个流签根凭证")
 	}
-	if _, err := Issue(owner, addr, Caveats{Rights: RightSignal}); err == nil {
+	if _, err := Issue(owner, addr, Caveats{Rights: RightSession}); err == nil {
 		t.Error("根凭证必须带过期时间")
 	}
-	nb := issue(t, owner, addr, Caveats{Rights: RightSignal, NotBefore: t0.Add(time.Hour), NotAfter: t0.Add(2 * time.Hour)})
-	if _, err := nb.Verify(addr, RightSignal, at(0)); !errors.Is(err, ErrNotYetValid) {
+	nb := issue(t, owner, addr, Caveats{Rights: RightSession, NotBefore: t0.Add(time.Hour), NotAfter: t0.Add(2 * time.Hour)})
+	if _, err := nb.Verify(addr, RightSession, at(0)); !errors.Is(err, ErrNotYetValid) {
 		t.Errorf("未生效：%v", err)
 	}
 }
@@ -139,14 +139,14 @@ func TestTokenBasics(t *testing.T) {
 func TestTokenAttenuate(t *testing.T) {
 	owner := mustIdentity(t)
 	addr := mustAddr(t, owner)
-	root := issue(t, owner, addr, Caveats{Rights: RightSignal | RightTalk, NotAfter: t0.Add(24 * time.Hour)})
+	root := issue(t, owner, addr, Caveats{Rights: RightSession | RightFlow, NotAfter: t0.Add(24 * time.Hour)})
 
 	// 房主 → 成员（沿用权限，2 小时）→ 只读字幕链接（1 小时，封口）。
 	member, err := root.Attenuate(Caveats{NotAfter: t0.Add(2 * time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	link, err := member.Attenuate(Caveats{Rights: RightSignal, Kinds: []contract.Kind{contract.KindText}, NotAfter: t0.Add(time.Hour)})
+	link, err := member.Attenuate(Caveats{Rights: RightSession, Kinds: []contract.Kind{contract.KindText}, NotAfter: t0.Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,35 +158,35 @@ func TestTokenAttenuate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := link.Verify(addr, RightSignal, at(0))
+	g, err := link.Verify(addr, RightSession, at(0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Rights != RightSignal || !g.AllowsKind(contract.KindText) || g.AllowsKind(contract.KindAudio) || !g.NotAfter.Equal(t0.Add(time.Hour)) {
+	if g.Rights != RightSession || !g.AllowsKind(contract.KindText) || g.AllowsKind(contract.KindAudio) || !g.NotAfter.Equal(t0.Add(time.Hour)) {
 		t.Fatalf("收窄不对：%+v", g)
 	}
-	if _, err := link.Verify(addr, RightTalk, at(0)); !errors.Is(err, ErrForbidden) {
+	if _, err := link.Verify(addr, RightFlow, at(0)); !errors.Is(err, ErrForbidden) {
 		t.Errorf("只读链接不能发布：%v", err)
 	}
 	if _, err := link.Attenuate(Caveats{}); !errors.Is(err, ErrSealed) {
 		t.Errorf("封口后不能再分：%v", err)
 	}
-	if _, err := link.Verify(addr, RightSignal, at(90*time.Minute)); !errors.Is(err, ErrExpired) {
+	if _, err := link.Verify(addr, RightSession, at(90*time.Minute)); !errors.Is(err, ErrExpired) {
 		t.Errorf("子凭证按更早的过期时间算：%v", err)
 	}
 	// 撤销中间那层，下面的链接一起失效。
 	rev := NewRevocations()
 	rev.Revoke(member.IDs()[1], t0.Add(2*time.Hour))
-	if _, err := link.Verify(addr, RightSignal, VerifyOptions{Now: t0, Revoked: rev.Revoked}); !errors.Is(err, ErrRevoked) {
+	if _, err := link.Verify(addr, RightSession, VerifyOptions{Now: t0, Revoked: rev.Revoked}); !errors.Is(err, ErrRevoked) {
 		t.Errorf("撤销上层应连带下层：%v", err)
 	}
-	if _, err := root.Verify(addr, RightSignal, VerifyOptions{Now: t0, Revoked: rev.Revoked}); err != nil {
+	if _, err := root.Verify(addr, RightSession, VerifyOptions{Now: t0, Revoked: rev.Revoked}); err != nil {
 		t.Errorf("撤销下层不影响上层：%v", err)
 	}
 
-	ro, _ := root.Attenuate(Caveats{Rights: RightSignal, Kinds: []contract.Kind{contract.KindText}})
+	ro, _ := root.Attenuate(Caveats{Rights: RightSession, Kinds: []contract.Kind{contract.KindText}})
 	for name, c := range map[string]Caveats{
-		"加权限":    {Rights: RightTalk},
+		"加权限":    {Rights: RightFlow},
 		"加 Kind": {Kinds: []contract.Kind{contract.KindAudio}},
 		"延长有效期":  {NotAfter: t0.Add(48 * time.Hour)},
 	} {
@@ -199,12 +199,12 @@ func TestTokenAttenuate(t *testing.T) {
 func TestTokenTamper(t *testing.T) {
 	owner := mustIdentity(t)
 	addr := mustAddr(t, owner)
-	root := issue(t, owner, addr, Caveats{Rights: RightSignal | RightTalk, NotAfter: t0.Add(time.Hour)})
-	child, _ := root.Attenuate(Caveats{Rights: RightSignal})
+	root := issue(t, owner, addr, Caveats{Rights: RightSession | RightFlow, NotAfter: t0.Add(time.Hour)})
+	child, _ := root.Attenuate(Caveats{Rights: RightSession})
 
 	// 截断：拿着子凭证的人去掉末层、留着自己的私钥，想拿回发布权限。
 	trunc := &Token{blocks: child.blocks[:1], nextSeed: child.nextSeed}
-	if _, err := trunc.Verify(addr, RightTalk, at(0)); !errors.Is(err, ErrBadToken) {
+	if _, err := trunc.Verify(addr, RightFlow, at(0)); !errors.Is(err, ErrBadToken) {
 		t.Errorf("截断应被识破：%v", err)
 	}
 
@@ -217,17 +217,17 @@ func TestTokenTamper(t *testing.T) {
 		if err != nil {
 			continue
 		}
-		if _, err := tk.Verify(addr, RightSignal, at(0)); err == nil {
+		if _, err := tk.Verify(addr, RightSession, at(0)); err == nil {
 			// 只有翻到 proof 私钥本身时才可能「换一把私钥」，那也会因公钥不匹配失败；任何一位都不该通过。
 			t.Fatalf("改第 %d 字节后仍然通过验证", i)
 		}
 	}
 
 	// 拼接：把另一张凭证的层接到这条链上。
-	other := issue(t, owner, addr, Caveats{Rights: RightSignal | RightTalk, NotAfter: t0.Add(time.Hour)})
+	other := issue(t, owner, addr, Caveats{Rights: RightSession | RightFlow, NotAfter: t0.Add(time.Hour)})
 	otherChild, _ := other.Attenuate(Caveats{})
 	splice := &Token{blocks: []block{root.blocks[0], otherChild.blocks[1]}, nextSeed: otherChild.nextSeed}
-	if _, err := splice.Verify(addr, RightSignal, at(0)); !errors.Is(err, ErrBadToken) {
+	if _, err := splice.Verify(addr, RightSession, at(0)); !errors.Is(err, ErrBadToken) {
 		t.Errorf("拼接应被识破：%v", err)
 	}
 
@@ -242,7 +242,7 @@ func TestTokenTamper(t *testing.T) {
 	if _, err := tk.Attenuate(Caveats{}); err == nil {
 		t.Error("超过层数上限应报错")
 	}
-	if _, err := tk.Verify(addr, RightSignal, at(0)); err != nil {
+	if _, err := tk.Verify(addr, RightSession, at(0)); err != nil {
 		t.Errorf("上限内的长链应能验证：%v", err)
 	}
 }
@@ -250,8 +250,8 @@ func TestTokenTamper(t *testing.T) {
 func TestTokenHolder(t *testing.T) {
 	owner, alice, bob := mustIdentity(t), mustIdentity(t), mustIdentity(t)
 	addr := mustAddr(t, owner)
-	tok := issue(t, owner, addr, Caveats{Rights: RightSignal, NotAfter: t0.Add(time.Hour), Holder: alice.PublicKey()})
-	g, err := tok.Verify(addr, RightSignal, at(0))
+	tok := issue(t, owner, addr, Caveats{Rights: RightSession, NotAfter: t0.Add(time.Hour), Holder: alice.PublicKey()})
+	g, err := tok.Verify(addr, RightSession, at(0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,13 +270,13 @@ func TestTokenHolder(t *testing.T) {
 	}
 	// Alice 转交给 Bob：改绑。
 	toBob, _ := tok.Attenuate(Caveats{Holder: bob.PublicKey()})
-	g, _ = toBob.Verify(addr, RightSignal, at(0))
+	g, _ = toBob.Verify(addr, RightSession, at(0))
 	if err := g.CheckHolder(ch, HolderProof(bob, addr, ch)); err != nil {
 		t.Errorf("改绑后 Bob 的证明：%v", err)
 	}
 	// 不写 Holder 的下层沿用绑定，不会变成谁都能用。
 	inherit, _ := tok.Attenuate(Caveats{})
-	g, _ = inherit.Verify(addr, RightSignal, at(0))
+	g, _ = inherit.Verify(addr, RightSession, at(0))
 	if !g.Holder.Equal(alice.PublicKey()) {
 		t.Error("下层应沿用持有者绑定")
 	}

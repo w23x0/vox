@@ -32,7 +32,7 @@ func (a Addr) String() string {
 	return addrPrefix + b64.EncodeToString(a.Owner) + "/" + b64.EncodeToString(a.ID[:])
 }
 
-// NodeAddr 是「这台机器作为节点」的地址：ID 全零，给 talk（RightTalk）和牵线（RightSignal）的凭证用。
+// NodeAddr 是「这台机器作为节点」的地址：ID 全零。
 func NodeAddr(owner ed25519.PublicKey) Addr { return Addr{Owner: owner} }
 
 // Equal 报告两个地址是否相同。

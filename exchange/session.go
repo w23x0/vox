@@ -154,7 +154,7 @@ func Join(ctx context.Context, o Options) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := ticketOf(g)
+	t, err := TicketOf(g)
 	if err != nil {
 		return nil, err
 	}

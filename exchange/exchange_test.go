@@ -812,7 +812,7 @@ func TestValidation(t *testing.T) {
 	}
 	parsed, _ := stream.ParseToken(tok)
 	g, err := parsed.Verify(parsed.Addr(), stream.RightSession, stream.VerifyOptions{})
-	if got, terr := ticketOf(g); err != nil || terr != nil || got != (Ticket{"s", "鲍/勃"}) {
+	if got, terr := TicketOf(g); err != nil || terr != nil || got != (Ticket{"s", "鲍/勃"}) {
 		t.Fatal(got, err, terr)
 	}
 	if !slices.Equal([]error{reasonError(Finished)}, []error{nil}) {
