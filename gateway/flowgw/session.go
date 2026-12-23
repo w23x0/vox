@@ -135,7 +135,7 @@ type Session struct {
 
 // Join 只建立协商连接，不发送内容、不授予任何模型调用权限。
 func Join(ctx context.Context, c stream.Conn, o node.DialOptions) (*Session, error) {
-	g, err := verify(o, stream.RightPlan)
+	g, err := verify(o, stream.RightSession)
 	if err != nil {
 		c.Close()
 		return nil, err

@@ -48,7 +48,7 @@ type Authorize func(node.DialOptions, routing.Demand, Channel) (Permit, error)
 // JoinScoped 将已核验的单向凭证接入会话。发声端在回应需求时补齐来源。
 // 只有此种凭证允许接收端先请求一种信息，再由指定来源声明音轨。
 func JoinScoped(ctx context.Context, c stream.Conn, o node.DialOptions, scope Scope, authorize Authorize) (*Session, error) {
-	g, err := verify(o, stream.RightPlan)
+	g, err := verify(o, stream.RightSession)
 	if err != nil {
 		c.Close()
 		return nil, err

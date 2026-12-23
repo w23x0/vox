@@ -98,7 +98,7 @@ func accept(ctx context.Context, conn stream.Conn, o AcceptOptions) (*ServerConn
 	case OpTalk:
 		need = stream.RightTalk
 	case OpCaption, OpTranslate, OpPlan, OpSession, OpFlow:
-		need = map[string]stream.Rights{OpCaption: stream.RightCaption, OpTranslate: stream.RightTranslate, OpPlan: stream.RightPlan, OpSession: stream.RightPlan, OpFlow: stream.RightFlow}[h.Op]
+		need = map[string]stream.Rights{OpCaption: stream.RightCaption, OpTranslate: stream.RightTranslate, OpPlan: stream.RightSession, OpSession: stream.RightSession, OpFlow: stream.RightFlow}[h.Op]
 		if h.Target != "" || len(h.Params) != 0 {
 			return nil, fmt.Errorf("%w：协作的收发范围由凭证指定", ErrBadRequest)
 		}

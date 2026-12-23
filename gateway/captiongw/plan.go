@@ -26,12 +26,12 @@ func (p Pair) route(lang string) Route {
 // Issue 只签协商权限，两端各一张。不能拿它牵线、传输音频或字幕。
 func (p Pair) Issue(server *stream.Identity, holder string, expires time.Time) (*stream.Token, error) {
 	// 协商范围中的 und 表示尚未指定目标语种。
-	return p.route("und").issue(server, holder, expires, stream.RightPlan, contract.KindControl, "")
+	return p.route("und").issue(server, holder, expires, stream.RightSession, contract.KindControl, "")
 }
 
 func planFor(g *stream.Grant, id string) (Pair, error) {
 	scope := g.Scope()
-	if len(scope) != 1 || g.Rights != stream.RightPlan || stream.EncodeID(g.Holder) != id || !g.AllowsKind(contract.KindControl) {
+	if len(scope) != 1 || g.Rights != stream.RightSession || stream.EncodeID(g.Holder) != id || !g.AllowsKind(contract.KindControl) {
 		return Pair{}, stream.ErrForbidden
 	}
 	r, err := parseRoute(scope[0], id)
@@ -167,7 +167,7 @@ func Negotiate(ctx context.Context, conn stream.Conn, o node.DialOptions, who Pa
 		conn.Close()
 		return nil, err
 	}
-	g, err := tok.Verify(tok.Addr(), stream.RightPlan, stream.VerifyOptions{})
+	g, err := tok.Verify(tok.Addr(), stream.RightSession, stream.VerifyOptions{})
 	if err != nil {
 		conn.Close()
 		return nil, err

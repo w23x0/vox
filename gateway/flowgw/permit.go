@@ -86,12 +86,12 @@ func (m Membership) Issue(server *stream.Identity, holder string, until time.Tim
 	for _, peer := range m.Peers {
 		scope = append(scope, "peer/"+peer)
 	}
-	return issue(server, holder, until, stream.RightPlan, contract.KindControl, scope)
+	return issue(server, holder, until, stream.RightSession, contract.KindControl, scope)
 }
 
 func membership(g *stream.Grant) (Membership, error) {
 	var m Membership
-	if !bound(g, stream.RightPlan, contract.KindControl) {
+	if !bound(g, stream.RightSession, contract.KindControl) {
 		return m, stream.ErrForbidden
 	}
 	for _, s := range g.Scope() {

@@ -142,7 +142,7 @@ func Enter(ctx context.Context, c stream.Conn, id *stream.Identity, server strin
 	if json.Unmarshal(call.Welcome.Talk, &o.Token) != nil {
 		return node.DialOptions{}, node.ErrBadRequest
 	}
-	g, err := verify(o, stream.RightPlan)
+	g, err := verify(o, stream.RightSession)
 	if err != nil {
 		return node.DialOptions{}, err
 	}
