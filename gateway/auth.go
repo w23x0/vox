@@ -22,14 +22,7 @@ import (
 // 而非浏览器客户端不带 Origin，只看令牌。
 //
 // 令牌目前是整个本机实例一枚，不区分租户（租户仍由 Resolver 按 X-Vox-Tenant 选）。
-// 多租户各自的令牌等部署成服务器上的节点时再说。
-
-// DefaultOrigins 是默认放行的浏览器来源：Vencord 插件跑在 Discord 网页（及其测试通道）里。
-var DefaultOrigins = []string{
-	"https://discord.com",
-	"https://ptb.discord.com",
-	"https://canary.discord.com",
-}
+// 多租户各自的令牌还没做。
 
 // DefaultTokenPath 返回令牌文件的默认位置：$XDG_CONFIG_HOME/vox/token，缺省 ~/.config/vox/token。
 func DefaultTokenPath() (string, error) {
@@ -143,7 +136,7 @@ func Guard(next http.Handler, cfg GuardConfig) http.Handler {
 					h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key, X-Vox-Protocol, X-Vox-Tenant")
 				}
 				h.Set("Access-Control-Max-Age", "600")
-				// Chromium（Discord 桌面版即是）从公网页面访问 127.0.0.1 时会额外要求这个头，
+				// Chromium 从公网页面访问 127.0.0.1 时会额外要求这个头，
 				// 否则预检通过了请求也发不出去。
 				if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
 					h.Set("Access-Control-Allow-Private-Network", "true")

@@ -38,7 +38,6 @@ type AppStateValue = {
   viewBundle: (ref: ViewRef) => Promise<ViewBundle>;
   viewData: (ref: ViewRef) => Promise<ViewData>;
   viewEvent: (ref: ViewRef, value: unknown) => Promise<void>;
-  viewSource: (ref: ViewRef, stream: number, enabled: boolean) => Promise<void>;
   routeData: (id: string, port: string) => Promise<ViewStream | null>;
 };
 
@@ -140,9 +139,6 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const viewEvent = useCallback(async (ref: ViewRef, value: unknown) => {
     await callWorkspace("viewEvent", { ...ref, value });
   }, [callWorkspace]);
-  const viewSource = useCallback(async (ref: ViewRef, stream: number, enabled: boolean) => {
-    await callWorkspace("viewSource", { ...ref, stream, enabled });
-  }, [callWorkspace]);
   const routeData = useCallback(async (id: string, port: string) => call<ViewStream | null>("routeData", { id, port }), [call]);
 
   useEffect(() => {
@@ -213,7 +209,6 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       viewBundle,
       viewData,
       viewEvent,
-      viewSource,
       routeData,
     }),
     [
@@ -233,7 +228,6 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       viewBundle,
       viewData,
       viewEvent,
-      viewSource,
       routeData,
     ],
   );

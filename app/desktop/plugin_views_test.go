@@ -14,32 +14,18 @@ import (
 	"github.com/w23x0/Vox/routing"
 )
 
-// 只用清单测试本地读取授权，无需安装界面或启动子进程。
-func installReader(t *testing.T, h *pluginHost) string {
-	t.Helper()
-	dir := t.TempDir()
-	m := plugin.Manifest{
-		ID: "test.reader", Version: plugin.Version, Name: "本机接收端",
-		Views:    []plugin.View{{ID: "read", Name: "字幕", Accepts: []string{"captions"}}},
-		Settings: []plugin.Setting{{ID: "label", Label: "备注"}},
-	}
-	b, err := json.Marshal(m)
-	mustPlugin(t, err)
-	mustPlugin(t, os.WriteFile(filepath.Join(dir, "plugin.json"), b, 0600))
-	mustPlugin(t, os.WriteFile(filepath.Join(dir, "ignored"), []byte("private"), 0600))
-	return installExample(t, h, dir)
-}
-
 func TestViewPackageAndRestart(t *testing.T) {
 	h := testHost(t, t.TempDir())
 	pkg := t.TempDir()
+	mustPlugin(t, os.WriteFile(filepath.Join(pkg, "body.html"), []byte("<main></main>"), 0600))
 	for _, views := range []string{
 		`[{"id":"read","name":"空"}]`,
-		`[{"id":"read","name":"旧字段","accepts":["text"],"overlay":true}]`,
+		`[{"id":"read","name":"旧字段","html":"body.html","overlay":true}]`,
+		`[{"id":"read","name":"旧字段","html":"body.html","accepts":["text"]}]`,
 		`[{"id":"read","name":"缺文件","html":"index.html"}]`,
 		`[{"id":"read","name":"目录外","html":"../index.html"}]`,
-		`[{"id":"read","name":"只有脚本","accepts":["text"],"script":"app.js"}]`,
-		`[{"id":"read","name":"甲","accepts":["text"]},{"id":"read","name":"乙","accepts":["voice"]}]`,
+		`[{"id":"read","name":"只有脚本","script":"app.js"}]`,
+		`[{"id":"read","name":"甲","html":"body.html"},{"id":"read","name":"乙","html":"body.html"}]`,
 	} {
 		raw := `{"version":1,"id":"invalid","name":"无效声明","views":` + views + `}`
 		mustPlugin(t, os.WriteFile(filepath.Join(pkg, "plugin.json"), []byte(raw), 0600))
@@ -47,10 +33,9 @@ func TestViewPackageAndRestart(t *testing.T) {
 			t.Fatalf("接受了无效声明 %s", views)
 		}
 	}
-	id := installReader(t, h)
-	if _, err := os.Stat(filepath.Join(h.dir(id), "ignored")); !os.IsNotExist(err) {
-		t.Fatal("复制了未声明文件")
-	}
+	raw := `{"version":1,"id":"test.static","name":"静态页","views":[{"id":"read","name":"页","html":"body.html"}]}`
+	mustPlugin(t, os.WriteFile(filepath.Join(pkg, "plugin.json"), []byte(raw), 0600))
+	id := installExample(t, h, pkg)
 	enabledPlugin(t, h, id, true)
 	r := testView(t, h, id)
 	if h.viewEvent(r, json.RawMessage(`"command"`)) == nil {
@@ -96,20 +81,16 @@ func TestViewBundle(t *testing.T) {
 	if _, err := h.viewBundle(ref); err == nil {
 		t.Fatal("仍在给旧实例提供页面")
 	}
-	reader := installReader(t, h)
-	enabledPlugin(t, h, reader, true)
-	if _, err := h.viewBundle(testView(t, h, reader)); err == nil {
-		t.Fatal("只有数据的视图给出了空页面")
-	}
 }
 
-func TestViewSourcesAndRevocation(t *testing.T) {
+// 预览原位更新，定稿后迟到的预览不算数。两场里编号相同的句子互不影响，结束后不再给出。
+func TestCaptionLines(t *testing.T) {
 	h := testHost(t, t.TempDir())
-	h.mu.Lock()
-	a := h.openStream(StreamInfo{Kind: "captions", Session: "a", Source: "one"}, routing.Source{Session: "a", Origin: "one", Speaker: "甲"})
-	b := h.openStream(StreamInfo{Kind: "captions", Session: "b", Source: "two", Received: true}, routing.Source{Session: "b", Origin: "two", Speaker: "乙"})
-	c := h.openStream(StreamInfo{Kind: "voice", Rate: 16000}, routing.Source{})
-	h.mu.Unlock()
+	open := func(session, speaker string) *liveStream {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.openStream(StreamInfo{Kind: "captions", Session: session}, routing.Source{Session: session, Speaker: speaker})
+	}
 	emit := func(s *liveStream, text string, final bool) {
 		b, _ := json.Marshal(contract.Caption{ID: "same", Role: contract.CaptionTarget, Text: text, Final: final})
 		f, err := plugin.Frame("captions", b)
@@ -118,39 +99,24 @@ func TestViewSourcesAndRevocation(t *testing.T) {
 		h.publish(s, f)
 		h.mu.Unlock()
 	}
+	a, b := open("a", "甲"), open("b", "乙")
+	one, two := displayTest{h, a.ID}, displayTest{h, b.ID}
 	emit(a, "第一句预览", false)
 	emit(b, "另一场", true)
-	display := selectDisplay(t, h, a.ID)
-	data := func() ViewData { t.Helper(); d, err := h.viewData(display.ref); mustPlugin(t, err); return d }
-	if len(data().Streams) != 1 || !display.has("第一句预览") {
-		t.Fatal("未经选择的会话被混入")
+	if !one.has("第一句预览") {
+		t.Fatal("没有收到预览")
 	}
-	if h.viewSource(display.ref, c.ID, true) == nil {
-		t.Fatal("视图取得未声明类型")
-	}
-	mustPlugin(t, h.viewSource(display.ref, b.ID, true))
 	mustPlugin(t, h.pause(true))
 	emit(a, "第一句定稿", true)
 	emit(a, "迟到", false)
-	d := data()
-	if !display.has("第一句定稿") || len(d.Streams) != 2 || len(d.Streams[0].Samples) != 1 || len(d.Streams[1].Samples) != 1 ||
-		d.Streams[0].Samples[0].Order >= d.Streams[1].Samples[0].Order || d.Streams[0].Speaker != "甲" || !d.Streams[1].Received ||
-		!strings.Contains(string(d.Streams[1].Samples[0].Value), "另一场") {
-		t.Fatal("多来源同编号内容冲突或顺序改变", d)
+	if !one.has("第一句定稿") || len(one.lines()) != 1 || !two.has("另一场") || len(two.lines()) != 1 {
+		t.Fatal("同编号内容冲突，或迟到的预览盖掉了定稿", one.lines(), two.lines())
 	}
-	settings := d.Settings
-	settings["label"] = "本机"
-	mustPlugin(t, h.configure(display.ref.ID, nil, settings, false))
-	if d := data(); len(d.Streams) != 2 || d.Settings["label"] != "本机" {
-		t.Fatal("修改备注导致订阅丢失")
-	}
-	mustPlugin(t, h.viewSource(display.ref, a.ID, false))
 	h.mu.Lock()
 	h.closeStream(b)
-	h.openStream(StreamInfo{Kind: "captions", Session: "b", Source: "two", Received: true}, routing.Source{Session: "b", Origin: "two"})
 	h.mu.Unlock()
-	if len(data().Streams) != 0 || h.viewSource(display.ref, b.ID, true) == nil {
-		t.Fatal("关闭或撤回时没有清除授权")
+	if len(two.lines()) != 0 {
+		t.Fatal("结束以后还给出内容")
 	}
 }
 
@@ -184,7 +150,7 @@ func TestViewEventBoundToOwner(t *testing.T) {
 	}
 }
 
-// Go 宿主直接取得返回值，修改自己的副本不能改变授权规则或其他订阅者的内容。
+// Go 宿主直接取得返回值，修改自己的副本不能改变 Vox 内部的清单和内容。
 func TestEmbeddedPluginSnapshots(t *testing.T) {
 	noPortal(t)
 	dir := t.TempDir()
@@ -212,73 +178,17 @@ func TestEmbeddedPluginSnapshots(t *testing.T) {
 	})
 	book := getPlugin(w, id)
 	ref := book.Views[0].ViewRef
-	reader := selectDisplay(t, core.plugins, w.Streams[0].ID)
+	screen := displayTest{core.plugins, w.Streams[0].ID}
 	call("viewEvent", map[string]any{"id": id, "instance": ref.Instance, "view": ref.View, "value": map[string]string{"write": "第一句"}})
 	awaitWorkspace(t, core.plugins, func(w Workspace) bool {
-		return reader.has("第一句") && len(readBook(core.plugins, w, id)) == 1
+		return screen.has("第一句") && len(readBook(core.plugins, w, id)) == 1
 	})
 
 	book.Manifest.Outputs[0].Scope = plugin.Public
-	getPlugin(call("workspace", nil).(Workspace), reader.ref.ID).Manifest.Views[0].Accepts[0] = "voice"
 	call("viewData", ref).(ViewData).Value[0] = '!'
-	call("viewData", reader.ref).(ViewData).Streams[0].Samples[0].Value[0] = '!'
 	w = call("workspace", nil).(Workspace)
 	if getPlugin(w, id).Manifest.Outputs[0].Scope != plugin.Local ||
-		getPlugin(w, reader.ref.ID).Manifest.Views[0].Accepts[0] != "captions" ||
-		len(readBook(core.plugins, w, id)) != 1 || !reader.has("第一句") {
+		len(readBook(core.plugins, w, id)) != 1 || !screen.has("第一句") {
 		t.Fatal("修改快照影响了宿主内部的清单或内容")
-	}
-}
-
-// 非文字内容以原编码送入用户选定的视图。未授予显示权时不保留这类帧。
-func TestViewMedia(t *testing.T) {
-	h := testHost(t, t.TempDir())
-	dir := t.TempDir()
-	m := plugin.Manifest{ID: "media", Version: 1, Name: "Media", Views: []plugin.View{
-		{ID: "monitor", Name: "Monitor", Accepts: []string{"voice", "image", "text"}},
-		{ID: "other", Name: "Other", Accepts: []string{"image"}},
-	}}
-	manifest, err := json.Marshal(m)
-	mustPlugin(t, err)
-	mustPlugin(t, os.WriteFile(filepath.Join(dir, "plugin.json"), manifest, 0600))
-	id := installExample(t, h, dir)
-	enabledPlugin(t, h, id, true)
-	ref := testView(t, h, id)
-	for _, item := range []struct {
-		kind  string
-		rate  int
-		value string
-	}{
-		{"voice", 16000, `"AQI="`}, {"image", 0, `"iVBORw0KGgo="`}, {"text", 0, `"hello"`},
-	} {
-		f, e := plugin.Frame(item.kind, json.RawMessage(item.value))
-		mustPlugin(t, e)
-		h.mu.Lock()
-		s := h.openStream(StreamInfo{Kind: item.kind, Rate: item.rate}, routing.Source{})
-		h.publish(s, f)
-		h.mu.Unlock()
-		mustPlugin(t, h.viewSource(ref, s.ID, true))
-		d, e := h.viewData(ref)
-		mustPlugin(t, e)
-		if len(d.Streams) != 1 || len(d.Streams[0].Samples) != 0 {
-			t.Fatal("授权前的帧被回放")
-		}
-		h.mu.Lock()
-		h.publish(s, f)
-		h.mu.Unlock()
-		d, e = h.viewData(ref)
-		mustPlugin(t, e)
-		stream := d.Streams[0]
-		if stream.Kind != item.kind || stream.Rate != item.rate || len(stream.Samples) != 1 || string(stream.Samples[0].Value) != item.value {
-			t.Fatal("媒体帧失真", stream)
-		}
-		other := ref
-		other.View = "other"
-		d, e = h.viewData(other)
-		mustPlugin(t, e)
-		if len(d.Streams) != 0 {
-			t.Fatal("同插件的其他视图读到了未经允许的来源")
-		}
-		mustPlugin(t, h.viewSource(ref, s.ID, false))
 	}
 }

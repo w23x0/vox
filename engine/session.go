@@ -121,10 +121,10 @@ func (t *Tenant) validateOpen(o OpenOptions) error {
 	return nil
 }
 
-// AdHocModel 是不在 profile 表里、由调用方临时交来的模型（比如拿别的机器给的短期令牌打开的模型、
-// 转发别的机器字幕的模型）。它照样走会话、钩子、计费和延迟统计，只是不进按 profile 名的选路统计。
+// AdHocModel 是不在 profile 表里、由调用方临时交来的模型，比如拿用户给的短期令牌打开的模型。
+// 它照样走会话、钩子、计费和延迟统计，只是不进按 profile 名的选路统计。
 type AdHocModel struct {
-	// Name 记进 SessionInfo.Profile，给人看（比如 "peer/<对方机器 ID>"），不必是 profile 名。
+	// Name 记进 SessionInfo.Profile，给人看，不必是 profile 名。
 	Name   string
 	Driver string // 记进 SessionInfo.Driver
 	Model  contract.Model

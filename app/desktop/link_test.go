@@ -140,14 +140,7 @@ func (u *linkUser) hears(t *testing.T, from, language string) displayTest {
 	w := awaitWorkspace(t, u.h, func(w Workspace) bool {
 		return len(w.Streams) == 1 && w.Streams[0].Received && w.Streams[0].Speaker == from && w.Streams[0].Language == language
 	})
-	for _, p := range w.Plugins {
-		if p.Manifest.ID != linkID && len(p.Views) == 1 {
-			d := displayTest{u.h, p.Views[0].ViewRef, w.Streams[0].ID}
-			mustPlugin(t, u.h.viewSource(d.ref, d.stream, true))
-			return d
-		}
-	}
-	return selectDisplay(t, u.h, w.Streams[0].ID)
+	return displayTest{u.h, w.Streams[0].ID}
 }
 
 // hearsAfter 一直让对方说话，直到这边收到。接通之前说的可能赶不上。
@@ -273,7 +266,7 @@ func TestLinkPause(t *testing.T) {
 	local := awaitWorkspace(t, ann.h, func(w Workspace) bool { return len(w.Streams) == 1 }).Streams[0].ID
 	ann.give(t, ann.request(t, "鲍勃", "zh", nil), "stream:"+strconv.FormatUint(local, 10))
 	bindPlugin(t, ann.h, osc, local)
-	mirror := selectDisplay(t, ann.h, local)
+	mirror := displayTest{ann.h, local}
 	write := func(text string) {
 		t.Helper()
 		pluginEvent(t, ann.h, book, map[string]string{"write": text})

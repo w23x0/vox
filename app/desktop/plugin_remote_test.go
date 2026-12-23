@@ -31,12 +31,12 @@ func makePluginZip(t *testing.T, id, name string, settings []map[string]any, ext
 		"version": 1,
 		"id":      id,
 		"name":    name,
-		"views":   []map[string]any{{"id": "main", "name": "页", "accepts": []string{"text"}}},
+		"views":   []map[string]any{{"id": "main", "name": "页", "html": "main.html"}},
 	}
 	if settings != nil {
 		manifest["settings"] = settings
 	}
-	files := map[string][]byte{"plugin.json": mustJSONBytes(manifest)}
+	files := map[string][]byte{"plugin.json": mustJSONBytes(manifest), "main.html": []byte("<main></main>")}
 	for k, v := range extra {
 		files[k] = v
 	}
@@ -300,9 +300,10 @@ func TestPluginReleaseInstallAndUpdate(t *testing.T) {
 	}
 	// 无标记本地目录安装仍是单独入口。
 	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "v.html"), []byte("<main></main>"), 0o600)
 	os.WriteFile(filepath.Join(dir, "plugin.json"), mustJSONBytes(map[string]any{
 		"version": 1, "id": "test.local", "name": "本地",
-		"views": []map[string]any{{"id": "v", "name": "页", "accepts": []string{"text"}}},
+		"views": []map[string]any{{"id": "v", "name": "页", "html": "v.html"}},
 	}), 0o600)
 	if err := callJSON(t, c2, "installPlugin", map[string]string{"path": dir}, nil); err != nil {
 		t.Fatal(err)

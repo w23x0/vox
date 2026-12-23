@@ -33,7 +33,7 @@ type Input struct {
 }
 
 // Frames 绑定调用方已经选定的一路声音。通道归调用方所有，允许背压。
-// 插件宿主应在原流关闭或撤权时取消 StartPlan 的 ctx，不要按名字重新找流。
+// 插件宿主应在原流关闭或用户换来源时取消 StartPlan 的 ctx，不要按名字重新找流。
 func Frames(rate int, frames <-chan contract.Frame) Input {
 	return Input{Open: func(_ context.Context, want int) (<-chan contract.Frame, Device, error) {
 		if rate != want {

@@ -26,7 +26,6 @@ export type ViewSpec = {
   html?: string;
   css?: string;
   script?: string;
-  accepts?: string[];
 };
 
 export type Manifest = {
@@ -58,7 +57,6 @@ export type ViewRef = {
 
 export type ViewInfo = ViewRef & {
   revision: number;
-  streams: number[];
 };
 
 export type StreamInfo = {
@@ -143,7 +141,6 @@ export type ViewData = {
   revision: number;
   value: unknown;
   settings: Record<string, string>;
-  streams: ViewStream[];
 };
 
 export type PluginReleaseAsset = {

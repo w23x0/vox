@@ -1,21 +1,12 @@
-# Vox 本机服务
+# Vox App 后台
 
-`app` 单独编译。根模块的模型、选路和网关可以独立部署。这里有 `voxpipe`、音频、全局热键和可嵌入的 `desktop.Core`。前端在 [`ui/`](ui/README.md)，按需打开、关掉即退出，只向 `voxd` 要数据。[`voxd`](cmd/voxd/main.go) 把 `desktop.Core` 跑成常驻后台宿主；具体应用在 [`plugins/`](plugins) 里，由宿主加载。
+`app` 是独立的 Go 模块，对接系统的事都在这里：音频、全局热键、文字输出、渠道和密钥，以及运行插件。常驻程序是 [`voxd`](cmd/voxd/main.go)，主体在 [`desktop`](desktop)。前端在 [`ui/`](ui/README.md)，按需打开、关掉即退出，只向 `voxd` 要数据。具体用途在 [`plugins/`](plugins) 里，对接某个软件或服务。
 
-## 桌面原型撤下记录
+系统的东西由 App 做好给所有插件用，插件不各做一份。播放和虚拟麦克风现在只有命令行工具 `voxpipe` 能用，屏幕字幕还没做，都还没开放给插件。
 
-2026-12-15 撤下的版本在 Git 提交 `85d1928`。更早的 Linux 原型在标签 `app-prototype-final`。
+## 系统能力
 
-- 只用便笺收发文字时，也要到「翻译」页查找内容。界面把通用的信息收发绑在了单一功能上。
-- 插件的常用操作混在安装、授权和卸载设置里。默认窗口中已有标签断行，语种代码和内部流编号直接露给用户。
-- 便笺连发三句，插件页能看三句，悬浮层只留最后两句。多人抢话时读者可能错过还没读完的发言。显示条数不应决定底座交付哪些内容。
-- 大量测试集中在开窗、关窗和穿透。它们能验证窗口行为，无法说明日常操作是否顺手、字幕是否读得完。维护两套外壳还分散了底座开发的精力。
-
-当时只在隔离 Wayland 桌面试过。悬浮层依赖合成器支持 layer-shell，X11 路径未实测。Electron 复用测试虚拟键盘时曾崩溃，换键盘后通过，根因未确认。
-
-## 保留的系统能力
-
-- [音频](audio)使用 PulseAudio 或提供 `pipewire-pulse` 的 PipeWire。全局热键使用 [GlobalShortcuts portal](shortcuts)。宿主只有在写入自启项或生成热键注册文件时才需要提供启动命令。
+- [音频](audio)使用 PulseAudio 或提供 `pipewire-pulse` 的 PipeWire。全局热键使用 [GlobalShortcuts portal](shortcuts)。
 - 文字输出送到剪贴板或当前窗口。Wayland 剪贴板用 `wl-copy`，自动粘贴还需要 `ydotool` 或 `wtype`。X11 使用 `xclip` 或 `xsel` 和 `xdotool`。
 - 渠道、密钥和插件配置默认在 `~/.config/vox/`。插件自己的数据由插件保存，不放在这里。插件设置只放普通选项或凭证路径，启用插件就表示信任它，详见[本机插件接口](../docs/dev/plugins.md)。
 

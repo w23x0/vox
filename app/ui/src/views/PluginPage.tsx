@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, useAppState } from "@/framework/app-state";
 import { SandboxFrame } from "@/framework/SandboxFrame";
-import { Samples } from "@/views/Feed";
 import type { ViewBundle, ViewData, ViewInfo, ViewSpec } from "@/types";
 
-/** 插件自己的一页，占满右边。没有自带页面的，把它给的数据和接入的内容照样显示。 */
+/** 插件自己的一页，占满右边。没有自带页面的，把它给的数据照样显示。 */
 export function PluginPage({ spec, view }: { spec: ViewSpec; view: ViewInfo }) {
   const { viewBundle, viewData, viewEvent } = useAppState();
   const ref = useRef({ id: view.id, instance: view.instance, view: view.view }).current;
@@ -57,9 +56,6 @@ export function PluginPage({ spec, view }: { spec: ViewSpec; view: ViewInfo }) {
                 {typeof data.value === "string" ? data.value : JSON.stringify(data.value, null, 2)}
               </pre>
             )}
-            {data.streams.map((s) => (
-              <Samples key={s.id} stream={s} />
-            ))}
           </div>
         </div>
       ) : null}

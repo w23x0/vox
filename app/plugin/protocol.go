@@ -1,5 +1,5 @@
 // Package plugin 定义桌面插件的清单和进程间的 JSON 行。插件只看得到自己声明的
-// 输入、输出和获准的内容，协议里没有查找或调用其他插件的操作。
+// 输入、输出和用户接给它的内容，协议里没有查找或调用其他插件的操作。
 package plugin
 
 import (
@@ -139,14 +139,13 @@ type Message struct {
 
 // View 声明一个本机视图。HTML、CSS、Script 是插件目录内的文件，有 HTML 时由 Vox 窗口装载成
 // 插件自己的页面，布局和交互都归插件。没有 HTML 时只提供数据。
-// Accepts 限制可授权的流类型，视图本身不授予收发权限。
+// 要内容就用 outputs 提需求，由用户选来源，视图本身不收内容。
 type View struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	HTML    string   `json:"html,omitempty"`
-	CSS     string   `json:"css,omitempty"`
-	Script  string   `json:"script,omitempty"`
-	Accepts []string `json:"accepts,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	HTML   string `json:"html,omitempty"`
+	CSS    string `json:"css,omitempty"`
+	Script string `json:"script,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$`)
@@ -252,15 +251,8 @@ func (m Manifest) Validate() error {
 				return errors.New("页面文件必须是插件目录内的独立文件")
 			}
 		}
-		if m.Entry == "" && v.HTML == "" && len(v.Accepts) == 0 {
-			return errors.New("既没有进程也没有页面的视图需要声明接收类型")
-		}
-		types := map[string]bool{}
-		for _, kind := range v.Accepts {
-			if Kind(kind) == 0 || types[kind] {
-				return errors.New("视图接收类型重复或无效")
-			}
-			types[kind] = true
+		if m.Entry == "" && v.HTML == "" {
+			return errors.New("没有进程的视图要自带页面")
 		}
 	}
 	return nil

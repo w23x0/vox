@@ -122,32 +122,24 @@ func readBook(h *pluginHost, w Workspace, id string) []contract.Caption {
 	return book.Items
 }
 
+// displayTest 看一路字幕现在有哪几句。
 type displayTest struct {
 	h      *pluginHost
-	ref    ViewRef
 	stream uint64
 }
 
-func selectDisplay(t *testing.T, h *pluginHost, stream uint64) displayTest {
-	t.Helper()
-	id := installReader(t, h)
-	enabledPlugin(t, h, id, true)
-	ref := testView(t, h, id)
-	mustPlugin(t, h.viewSource(ref, stream, true))
-	return displayTest{h, ref, stream}
-}
 func (d displayTest) lines() []contract.Caption {
-	v, _ := d.h.viewData(d.ref)
+	d.h.mu.Lock()
+	defer d.h.mu.Unlock()
+	s := d.h.streams[d.stream]
+	if s == nil {
+		return nil
+	}
 	var out []contract.Caption
-	for _, s := range v.Streams {
-		if s.ID != d.stream {
-			continue
-		}
-		for _, sample := range s.Samples {
-			var c contract.Caption
-			if json.Unmarshal(sample.Value, &c) == nil {
-				out = append(out, c)
-			}
+	for _, sample := range s.view().Samples {
+		var c contract.Caption
+		if json.Unmarshal(sample.Value, &c) == nil {
+			out = append(out, c)
 		}
 	}
 	return out
@@ -167,7 +159,7 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 	enabledPlugin(t, h, id, true)
 	w := awaitWorkspace(t, h, func(w Workspace) bool { return len(getPlugin(w, id).Requests) == 1 && len(w.Streams) == 1 })
 	s := w.Streams[0].ID
-	display := selectDisplay(t, h, s)
+	display := displayTest{h, s}
 	req := bindPlugin(t, h, id, s)
 	pluginEvent(t, h, id, map[string]string{"write": "第一句"})
 	awaitWorkspace(t, h, func(w Workspace) bool {
@@ -179,16 +171,14 @@ func TestInstalledPluginLifecycle(t *testing.T) {
 		return len(w.Streams) == 1 && w.Streams[0].ID != s && len(display.lines()) == 0 && getPlugin(w, id).Requests[0].Stream == 0
 	})
 	if bindStream(h, id, req.Port.ID, req.Revision, s) == nil {
-		t.Fatal("复用了上一场的授权")
+		t.Fatal("复用了上一场选的来源")
 	}
 	mustPlugin(t, h.pause(true))
 	h.close()
 	h2 := testHost(t, root)
 	awaitWorkspace(t, h2, func(w Workspace) bool {
 		book := getPlugin(w, id)
-		reader := getPlugin(w, display.ref.ID)
-		return w.Paused && len(book.Requests) == 1 && book.Requests[0].Stream == 0 &&
-			len(reader.Views) == 1 && len(reader.Views[0].Streams) == 0
+		return w.Paused && len(book.Requests) == 1 && book.Requests[0].Stream == 0
 	})
 	mustPlugin(t, h2.configure(id, nil, nil, true))
 	if len(h2.snapshot().Streams) != 0 {
@@ -219,9 +209,10 @@ func TestPluginExitReason(t *testing.T) {
 func TestRequiredSettings(t *testing.T) {
 	h := testHost(t, t.TempDir())
 	pkg := t.TempDir()
-	raw := `{"version":1,"id":"test.required","name":"要填地址","views":[{"id":"v","name":"页","accepts":["text"]}],
+	raw := `{"version":1,"id":"test.required","name":"要填地址","views":[{"id":"v","name":"页","html":"v.html"}],
 		"settings":[{"id":"url","label":"地址","required":true},{"id":"note","label":"备注"}]}`
 	mustPlugin(t, os.WriteFile(filepath.Join(pkg, "plugin.json"), []byte(raw), 0600))
+	mustPlugin(t, os.WriteFile(filepath.Join(pkg, "v.html"), []byte("<main></main>"), 0600))
 	id := installExample(t, h, pkg)
 	on := true
 	if err := h.configure(id, &on, nil, false); err == nil || !strings.Contains(err.Error(), "地址") {

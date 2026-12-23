@@ -284,7 +284,7 @@ func (h *pluginHost) stagePlugin(dir string, m plugin.Manifest) (string, error) 
 	return temp, nil
 }
 
-// 外发授权、会话、实时字幕和视图内容均不写入配置。
+// 用户选的来源、会话和内容都不写入配置。
 func (h *pluginHost) configure(id string, enabled *bool, settings map[string]string, remove bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -338,7 +338,7 @@ func (h *pluginHost) configure(id string, enabled *bool, settings map[string]str
 			p.kept = p.keepRoutes()
 			h.stopLocked(p)
 		} else if p.run != nil {
-			// 无进程的视图更新设置时保留已授权的来源。
+			// 没有进程的页面不用重启，告诉它设置变了就行。
 			for _, v := range p.run.views {
 				v.revision++
 			}

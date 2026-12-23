@@ -1,6 +1,6 @@
 # 本机插件
 
-插件可以只声明选项由 Vox 画，也可以[自带页面](#自带页面)装进 Vox 窗口，或者完全在外部显示。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
+插件可以只声明选项由 Vox 画，可以[自带页面](#自带页面)装进 Vox 窗口，也可以没有界面。对接系统的事由 App 做好给插件用，插件只对接它那个软件或服务。Go 程序通过 [desktop.Core](../../app/desktop/desktop.go) 管理独立进程和本机视图。插件只能向宿主声明来源和需求，彼此没有发现或调用接口。可参考[字幕便笺](../../app/plugins/notebook)、[VRChat 聊天框](../../app/plugins/osc)和[协作连接](../../app/plugins/link)。
 
 ## 安装和信任范围
 
@@ -12,9 +12,9 @@
 - 安装成功后记录来源仓库、tag、提交（能查到就记）和附件摘要（`PluginState.source`）。更新由用户再次选择 Release 触发：同一仓库的新版本会保留原有设置，补上新设置的默认值，不自动追 HEAD 或默认分支。
 - 每个插件占一个标识；从别的仓库或本地目录装同标识插件会要求先移除。`plugin.json` 的 `version` 仍是插件协议版本，Release tag 是插件发布版本，不要把两者混用。
 
-把包含 `plugin.json` 的本机目录绝对路径交给 `installPlugin` 只是**开发时从本地目录加载**，不作为普通用户的安装入口。只复制清单、可选的入口程序和各页声明的文件，都要是目录根部的普通文件。清单上限 64 KiB，程序上限 256 MiB，页面文件用 UTF-8，每个最多 2 MiB，共计最多 4 MiB。文件名使用英文字母或数字开头，后续允许字母、数字、点、下划线、连字符，最多 80 个字符。带旧版 `width`、`height` 或 `overlay` 字段的清单会被拒绝，Vox 现在不开独立窗口和悬浮层，需要时由插件进程自己开。
+把包含 `plugin.json` 的本机目录绝对路径交给 `installPlugin` 只是**开发时从本地目录加载**，不作为普通用户的安装入口。只复制清单、可选的入口程序和各页声明的文件，都要是目录根部的普通文件。清单上限 64 KiB，程序上限 256 MiB，页面文件用 UTF-8，每个最多 2 MiB，共计最多 4 MiB。文件名使用英文字母或数字开头，后续允许字母、数字、点、下划线、连字符，最多 80 个字符。清单里有不认识的字段会被拒绝。
 
-安装后默认停用。启用状态、普通设置和暂停状态会保存。内容授权和会话在重启后失效。改变进程插件的设置会重启进程。重启后，或撤回需求后，10 秒内又提出同一编号、同一 `target` 的需求时，Vox 接回用户原来选的来源；换了 `target` 就要由用户重新选，页面读取授权也要重新给。
+安装后默认停用。启用状态、普通设置和暂停状态会保存。用户选的来源和会话不写进配置，重新打开 Vox 后要重新选。改变进程插件的设置会重启进程。重启后，或撤回需求后，10 秒内又提出同一编号、同一 `target` 的需求时，Vox 接回用户原来选的来源；换了 `target` 就要由用户重新选。
 
 **只启用可信插件。** 启用就表示信任它：它可以直接用你配置的模型（会产生费用）、麦克风、热键、剪贴板和通知，不再逐项授权。停用插件会停掉它正在用的麦克风、热键和模型调用。可执行程序以当前系统用户身份运行，可以访问该用户的文件和网络，脚本需要系统有相应的解释器。Vox 不通过接口提供模型密钥。设置以明文保存并回显，只填普通选项或私有凭证路径。暂停控制的是 Vox 交给外发去向的内容。已经交付的数据、游戏自身的语音和插件独立发出的网络请求不受它控制。
 
@@ -28,6 +28,7 @@
 | 文字输出 | `output.copy`、`output.paste` 把 `text` 送剪贴板或当前窗口，返回 `summary` 和 `warning`，不告诉插件用了哪个工具 |
 | 通知 | `notify.show` 发桌面通知；窗口打开时宿主不会重复弹 |
 | 麦克风 | `microphone.list` 列输入设备；`microphone.start`（`device`、`rate`）由宿主录音并推 `{"op":"audio","id":"microphone","value":base64PCM}`；`microphone.stop` 停止，已录到的声音全部推完才回结果 |
+| 屏幕字幕、播放声音、虚拟麦克风 | 归 App 提供，还没有做成接口。插件不要自己开悬浮窗或建虚拟设备 |
 | 全局热键 | `hotkey.subscribe`（`action`、`description`）声明本插件的一个动作；`hotkey.status`、`hotkey.enable`、`hotkey.configure` 查询、启用（桌面弹选键窗口）或改键。事件用 `{"op":"hotkey","id":动作名,"pressed":bool}` 推来。动作按插件标识隔离，多个插件可各自启用；一个插件进程只订阅一个动作，停用插件会撤销它的按键绑定 |
 
 [`dictate`](../../app/plugins/dictate) 是用到全部这些功能的例子。
@@ -68,7 +69,6 @@
 | `pauseSending` | `{"paused":true}` 暂停对外发送，传 false 恢复 |
 | `viewBundle` | 传入本次的 `id`、`instance`、`view`，读取该页的文件内容 |
 | `viewData` | 参数同上，读取该视图的快照 |
-| `viewSource` | 在这三个字段外传 `stream` 和 `enabled`，授权或撤销本机读取 |
 | `viewEvent` | 在这三个字段外传 `value`，只把事件交给视图所属的进程 |
 
 ### 按个人目标语种请求结果
@@ -79,9 +79,9 @@
 {"op":"subscribe","id":"reader","stream":71,"usePersonalLanguage":true,"target":"本机阅读"}
 ```
 
-- `usePersonalLanguage` 只能用于订阅，不能再指定 `language` 或使用已限定语种的端口。原有固定语种、未指定语种的请求行为不变。该选项需要新版宿主。
+- `usePersonalLanguage` 只能用于订阅，不能再指定 `language` 或使用已限定语种的端口。
 - 未设置时，需求仍可见，选来源时会提示先设置。改动偏好会刷新还没选来源的请求的 `language` 和 `revision`。请从工作区重新读取版本。单独设置语种不会开始翻译、连接服务器或发送内容。
-- 已授权的需求保持获准的语种，撤回后再按当前偏好选择。
+- 已经在用的需求保持原来的语种，重新选来源时才按当前偏好。
 
 ### 选来源和翻译
 
@@ -107,41 +107,29 @@
 
 重新发送同一 `id` 的 `subscribe` 会撤回旧的需求；`target` 不变时接回原来的来源，比如只是换了语言。用 `unsubscribe` 取消需求。限定了输入的订阅随该输入关闭而取消，重新打开同名输入要重新订阅。渠道或密钥改动后，已经在用的翻译会继续，之后新选的来源用新配置。完整示例见[真实插件进程测试](../../app/desktop/plugin_demand_integration_test.go)。
 
-### 数据视图
+### 视图
 
-`views` 只描述可读取的数据，每个插件最多 12 个。没有 `entry` 时可以只声明视图，视图要么自带页面，要么列出可接收的类型。下面的清单可用于本机读取文字及字幕。
+`views` 是插件给 Vox 窗口看的内容，每个插件最多 12 个。视图可以[自带页面](#自带页面)；没有 `html` 时，Vox 直接显示进程用 `view` 提交的 `value`。没有 `entry` 的插件只能放自带页面。
 
-```json
-{
-  "version": 1,
-  "id": "example.reader",
-  "name": "本机接收端",
-  "views": [{"id":"read","name":"记录","accepts":["text","captions"]}]
-}
-```
+启用后从 `Workspace.Plugins` 找到对应插件，等 `ready` 为真，从 `views` 取当前的 `id`、`instance`、`view`。停用或重启后要重新获取。`viewData` 返回 `{revision, value, settings}`，`value` 是进程最近一次提交的 JSON，初始为 null。
 
-启用后从 `Workspace.Plugins` 找到对应插件，等 `ready` 为真，从 `views` 取当前的 `id`、`instance`、`view`。停用或重启后要重新获取。`accepts` 限制可选类型，每个视图最多逐路授权 32 路。撤销授权或结束来源后，下一份快照就移除该路。同名来源重新出现也要重新授权。
-
-`viewData` 返回 `{revision, value, settings, streams}`。`value` 为进程最近一次通过 `view` 提交的 JSON，初始为 null。`streams` 按来源提供流编号、类型、说话人、语种等信息和 `samples`。样本带跨来源排序的 `order` 和下表所列的 `value`。字幕缓存本次流最近六条，修订沿用原顺序。其他类型只保留获准后最新一帧。要逐帧处理或接收完整事件序列，请使用进程端口。
-
-没有 `html` 的视图由 Vox 窗口画出插件提交的 `value` 和各路快照，来源由用户逐路接入或移除。
+视图不直接收内容。插件要内容就用 `outputs` 提需求，由用户选来源，进程收到后自己决定页面上显示什么。
 
 ## 自带页面
 
 给视图加上 `html`，它就成为 Vox 窗口里的一页，布局和交互由插件决定。页面大小随窗口变化，请让布局适应。`css` 和 `script` 可省略。
 
 ```json
-{"id":"board","name":"看板","html":"board.html","css":"board.css","script":"board.js","accepts":["text","image"]}
+{"id":"board","name":"看板","html":"board.html","css":"board.css","script":"board.js"}
 ```
 
-`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)、[协作连接](../../app/plugins/link)和 [dictate 页面](../../app/plugins/dictate/dictate.html)。视图声明了 `accepts` 时，由用户在 Vox 窗口里逐路接入或移除来源，插件不能替用户确认。
+`html` 是正文片段，脚本在正文之后执行。前端依赖请预先打包进这三个文件，图片可用 data URL。可参考[字幕便笺](../../app/plugins/notebook)、[协作连接](../../app/plugins/link)和 [dictate 页面](../../app/plugins/dictate/dictate.html)。
 
 | 接口 | 用途 |
 | --- | --- |
 | `window.vox.onUpdate(listener)` | 得到当前快照和之后的每次更新，返回取消监听的函数。内容同 `viewData` |
 | `window.vox.send(value)` | 把一个 JSON 值发给自己的进程，编码后最多 64 KiB。进程收到 `event` |
 | `window.vox.interactive` | 有没有进程能接收 `send`。没有时调用 `send` 会抛错 |
-| `window.vox.mode` | 现在总是 `inline`，表示装在 Vox 窗口里 |
 
 - 页面装在沙盒里，和 Vox 窗口、其他插件页面都不同源，不在同一个进程。没有网络、本机文件、浏览器存储、剪贴板和麦克风，要这些请交给自己的进程。表单的默认提交会被拦下，请自己处理回车，并留意输入法的 `isComposing`。
 - 页面关掉或切走就卸载，状态要留在进程里。窗口关掉后进程继续运行，再打开时从 `onUpdate` 拿到最新状态。
@@ -181,7 +169,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 - `inputs` 是插件向 Vox 提供的来源。来自外部的内容标 `"received":true`，和本机取得的原始内容分开。
 - `outputs` 是插件能显示或转发的去向。每个去向都要写明 `scope`。值为 `local` 时仅本人可见，`private` 发给明确的接收者，`public` 发到公共区域。
 - 每个端口有 `id`、`name`、`kind`。可用 `language` 限定语种。语言用小写代码，如 `zh`、`en`。没有语言信息的输入不能满足指定语言的请求。声音端口可用 `rate` 固定 8000 到 192000 Hz 的整数采样率。实例省略时沿用声明，显式指定时必须一致。未固定的声音输入在 `open` 时必须指定采样率。
-- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。不填就用不了的选项写 `"required":true`，没填时插件不会启动，用户点开始时 Vox 当场要。可按需添加 `views`。没有 `entry` 时只能使用数据视图，不能声明进程输入输出端口。
+- 可选 `settings` 是一组含 `id`、`label`、可选 `default` 和 `hint` 的字符串选项。`kind` 写 `language` 时由 Vox 画成语言选择，值是语种代码。写 `model` 时用 `models` 列出插件支持的模型名，第一个是缺省，用户在 Vox 里从中选一个，例如 `{"id":"model","label":"识别模型","kind":"model","models":["qwen-audio-3.1-asr-flash"]}`。不填就用不了的选项写 `"required":true`，没填时插件不会启动，用户点开始时 Vox 当场要。可按需添加 `views`。没有 `entry` 时不能声明输入输出端口。
 
 ## 消息
 
@@ -209,7 +197,7 @@ Vox 在页面上提供下面的 CSS 变量，深浅色切换时实时更新，`<
 
 一个端口可以同时用于多个来源或接收者。此时 `open`、`subscribe`、`unsubscribe` 用 `port` 引用清单里的端口名，`id` 区分各个实例。当前每个进程最多同时有 128 路输入和 128 项订阅。
 
-用户选好来源后，Vox 先发 `attach`，带输出 `id`、`stream`、语言、采样率和已知耗时 `elapsed`，这时还没有内容，要先接通对方的插件可以从这时开始。之后Vox 通过 `deliver` 交付获准的结果，附带输出 `id`、Vox 编的 `stream`、语言或采样率及 `value`。显示端按 `stream`、角色和字幕 ID 更新原行。收到 `end` 时清空该路。暂停时 Vox 发 `pause`，其 `paused` 省略时表示恢复。暂停前尚未交付的外发队列及暂停期间的内容不会补发。本机显示仍可接收最新字幕。宿主调用 `viewEvent` 时，进程收到 `{"op":"event","id":"视图标识","value":...}`。`value` 最多 64 KiB，业务字段由插件自己定义。
+用户选好来源后，Vox 先发 `attach`，带输出 `id`、`stream`、语言、采样率和已知耗时 `elapsed`，这时还没有内容，要先接通对方的插件可以从这时开始。之后 Vox 通过 `deliver` 交付结果，附带输出 `id`、Vox 编的 `stream`、语言或采样率及 `value`。显示端按 `stream`、角色和字幕 ID 更新原行。收到 `end` 时清空该路。暂停时 Vox 发 `pause`，其 `paused` 省略时表示恢复。暂停前尚未交付的外发队列及暂停期间的内容不会补发。本机显示仍可接收最新字幕。宿主调用 `viewEvent` 时，进程收到 `{"op":"event","id":"视图标识","value":...}`。`value` 最多 64 KiB，业务字段由插件自己定义。
 
 | 信息类型 | `value` |
 | --- | --- |

@@ -130,7 +130,7 @@ func New(o Options) (*Core, error) {
 // OnEvent 设置推送给宿主的事件（在核心的协程里调用，要立即返回）：
 //
 //	"changed"    nil              配置、热键等变了，宿主重新取 state
-//	"workspace"  Workspace        插件状态、来源或授权发生变化
+//	"workspace"  Workspace        插件状态、来源或需求发生变化
 func (c *Core) OnEvent(fn func(name string, data any)) {
 	c.evMu.Lock()
 	c.onEvent = fn
@@ -221,7 +221,7 @@ func (c *Core) Call(method string, params json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return c.Programs()
-	case "viewBundle", "viewData", "viewEvent", "viewSource":
+	case "viewBundle", "viewData", "viewEvent":
 		return c.plugins.viewCall(method, params)
 	case "setRoute":
 		return c.routeCall(params)

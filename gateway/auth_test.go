@@ -42,7 +42,7 @@ func TestGuard(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	h := Guard(ok, GuardConfig{
 		Token:   tok,
-		Origins: DefaultOrigins,
+		Origins: []string{"https://app.example"},
 		Public:  func(r *http.Request) bool { return r.URL.Path == "/healthz" },
 	})
 	do := func(method, target string, hdr map[string]string) *httptest.ResponseRecorder {
@@ -74,9 +74,9 @@ func TestGuard(t *testing.T) {
 		{"subprotocol token elsewhere", "GET", "/v1/ws", map[string]string{"Sec-WebSocket-Protocol": RealtimeKeyProtocol + tok}, http.StatusUnauthorized},
 		{"foreign origin", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok, "Origin": "https://evil.example"}, http.StatusForbidden},
 		{"foreign origin on healthz", "GET", "/healthz", map[string]string{"Origin": "https://evil.example"}, http.StatusForbidden},
-		{"allowed origin", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok, "Origin": "https://discord.com"}, http.StatusTeapot},
-		{"allowed origin without token", "GET", "/v1/models", map[string]string{"Origin": "https://ptb.discord.com"}, http.StatusUnauthorized},
-		{"preflight", "OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://canary.discord.com", "Access-Control-Request-Method": "POST"}, http.StatusNoContent},
+		{"allowed origin", "GET", "/v1/models", map[string]string{"Authorization": "Bearer " + tok, "Origin": "https://app.example"}, http.StatusTeapot},
+		{"allowed origin without token", "GET", "/v1/models", map[string]string{"Origin": "https://app.example"}, http.StatusUnauthorized},
+		{"preflight", "OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://app.example", "Access-Control-Request-Method": "POST"}, http.StatusNoContent},
 		{"foreign preflight", "OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"}, http.StatusForbidden},
 	}
 	for _, c := range cases {
@@ -90,13 +90,13 @@ func TestGuard(t *testing.T) {
 			}
 		}
 	}
-	w := do("OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://discord.com", "Access-Control-Request-Method": "POST"})
+	w := do("OPTIONS", "/v1/chat/completions", map[string]string{"Origin": "https://app.example", "Access-Control-Request-Method": "POST"})
 	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Authorization, Content-Type, X-Api-Key, X-Vox-Protocol, X-Vox-Tenant" {
 		t.Errorf("preflight Allow-Headers %q", got)
 	}
 	// Anthropic / OpenAI 的 JS SDK 预检时要带的头原样放行（来源已过白名单，真正的请求还要验令牌）。
 	sdk := "anthropic-version, content-type, x-api-key, x-stainless-lang, x-stainless-retry-count"
-	w = do("OPTIONS", "/v1/messages", map[string]string{"Origin": "https://discord.com", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": sdk})
+	w = do("OPTIONS", "/v1/messages", map[string]string{"Origin": "https://app.example", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": sdk})
 	if got := w.Header().Get("Access-Control-Allow-Headers"); got != sdk {
 		t.Errorf("SDK preflight Allow-Headers %q, want %q", got, sdk)
 	}
@@ -107,11 +107,11 @@ func TestGuard(t *testing.T) {
 	}
 }
 
-// 本机网关自己发的页面（本机字幕页）：Origin = http://<Host>，且 Host 是字面回环地址才放行；令牌照样要。
+// 本机网关自己发的页面：Origin = http://<Host>，且 Host 是字面回环地址才放行；令牌照样要。
 func TestGuardLoopbackSameOrigin(t *testing.T) {
 	const tok = "secret-token"
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	h := Guard(ok, GuardConfig{Token: tok, Origins: DefaultOrigins})
+	h := Guard(ok, GuardConfig{Token: tok, Origins: []string{"https://app.example"}})
 	cases := []struct {
 		host, origin string
 		want         int

@@ -255,11 +255,6 @@ func (h *pluginHost) usedStreams() map[*liveStream]bool {
 				use(sub.result.stream)
 			}
 		}
-		for _, v := range p.run.views {
-			for id := range v.sources {
-				use(h.streams[id])
-			}
-		}
 	}
 	return used
 }

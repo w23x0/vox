@@ -66,7 +66,6 @@ function bridgeScript(token: string, interactive: boolean): string {
     document.documentElement.classList.toggle("dark", Boolean(dark));
   }
   window.vox = {
-    mode: "inline",
     interactive: INTERACTIVE,
     onUpdate: function (listener) {
       if (typeof listener !== "function") throw new TypeError("onUpdate 需要一个函数");

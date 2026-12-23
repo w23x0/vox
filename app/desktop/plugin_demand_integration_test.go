@@ -232,7 +232,7 @@ func TestPluginDemandIntegration(t *testing.T) {
 	}
 	// 模拟模型每帧复用字幕 ID。用本机视图确认暂停期间确实产生了定稿，
 	// 再恢复外发并检查进程的收件记录。下一份需求使用新的字幕流。
-	display := selectDisplay(t, h, first.Stream)
+	display := displayTest{h, first.Stream}
 	pause(true)
 	pluginEvent(t, h, id, "left")
 	d.wait(t, func(PluginState) bool { return display.has("下一句") })
@@ -248,10 +248,10 @@ func TestPluginDemandIntegration(t *testing.T) {
 	}
 	next := p.Requests[0]
 	if next.Stream != 0 || next.Input != 0 || next.Revision == first.Revision {
-		t.Fatalf("更新需求沿用了旧授权 %+v", next)
+		t.Fatalf("更新需求沿用了旧来源 %+v", next)
 	}
 	if _, err := bind(first, left); err == nil {
-		t.Fatal("旧版本仍能授权")
+		t.Fatal("旧版本仍能选来源")
 	}
 
 	// 新订阅省略 stream，由宿主选择另一路原声。恢复后同一绑定应能交付新内容。
@@ -273,7 +273,7 @@ func TestPluginDemandIntegration(t *testing.T) {
 			t.Fatalf("译文交付错误 %+v %+v，期望 %+v", m, line, want)
 		}
 	}
-	// 宿主只撤销授权时，需求仍在，重新选择原声仍需明确许可。
+	// 用户撤掉来源后需求仍在，要重新选才会再给。
 	w, err := bind(second, 0)
 	mustPlugin(t, err)
 	released(session, inputs)
@@ -338,7 +338,7 @@ func TestPersonalLanguageSubscription(t *testing.T) {
 	}
 	after := set("en")
 	if after.Stream != bound.Stream || after.Revision != bound.Revision || after.Language != "zh" {
-		t.Fatal("已有处理应继续使用原授权", after)
+		t.Fatal("已有处理应继续用原来的来源", after)
 	}
 	mustPlugin(t, h.revoke(requestRef{d.id, req.Port.ID, after.Revision}))
 	free := getPlugin(h.snapshot(), d.id).Requests[0]

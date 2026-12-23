@@ -1,20 +1,18 @@
 import { ArrowRightIcon, ChevronDownIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
-import { toastManager } from "@/components/ui/toast";
-import { errorMessage, useAppState } from "@/framework/app-state";
-import { sourceLabel, sourceValue, streamSource, type Source } from "@/framework/sources";
+import { useAppState } from "@/framework/app-state";
+import { sourceValue, streamSource, type Source } from "@/framework/sources";
 import { isFixed, usePluginUse, type PluginUse } from "@/framework/use";
 import { cn } from "@/lib/utils";
-import { KindIcon, quietControl, SourceSelect } from "@/views/controls";
+import { quietControl, SourceSelect } from "@/views/controls";
 import { Feed } from "@/views/Feed";
 import { PluginMenu } from "@/views/PluginMenu";
 import { PluginPage } from "@/views/PluginPage";
 import { canSkip, StartCard, Target } from "@/views/StartCard";
-import type { PluginState, RequestInfo, ViewInfo, ViewSpec } from "@/types";
+import type { PluginState, RequestInfo } from "@/types";
 
 /** 右边只有两种样子：没在用时是开始，在用时是插件自己的内容。 */
 export function PluginPane({ plugin }: { plugin: PluginState }) {
@@ -63,7 +61,6 @@ export function PluginPane({ plugin }: { plugin: PluginState }) {
           ) : null}
         </div>
         <div className="vox-no-drag ms-auto flex min-w-0 shrink-0 items-center gap-2">
-          {spec?.accepts?.length && view ? <ViewSources spec={spec} view={view} /> : null}
           {specs.length ? <Sources plugin={plugin} use={use} /> : null}
           <Button onClick={() => void stop(id)} size="sm" variant="destructive-outline">
             停止
@@ -161,38 +158,4 @@ function actual(r: RequestInfo, remembered: Source | null, streams: Parameters<t
   }
   const stream = streams.find((s) => `stream:${s.id}` === r.source);
   return stream ? streamSource(stream) : null;
-}
-
-/** 能同时看好几路的页面，逐路勾选。只在本机看，点了就接。 */
-function ViewSources({ spec, view }: { spec: ViewSpec; view: ViewInfo }) {
-  const { workspace, viewSource } = useAppState();
-  const choices = (workspace?.streams ?? []).filter((s) => spec.accepts?.includes(s.kind));
-  const on = choices.filter((s) => view.streams.includes(s.id));
-  return (
-    <Menu>
-      <MenuTrigger className={cn(quietControl, "max-w-60")}>
-        <span className="truncate">{on.length > 1 ? `${on.length} 份内容` : on.length ? sourceLabel(streamSource(on[0])) : "选择内容"}</span>
-        <ChevronDownIcon className="size-3.5!" />
-      </MenuTrigger>
-      <MenuPopup align="end" className="min-w-56">
-        {choices.length ? null : <p className="px-2 py-1.5 text-muted-foreground text-sm">现在没有能接的内容</p>}
-        {choices.map((s) => (
-          <MenuCheckboxItem
-            checked={view.streams.includes(s.id)}
-            key={s.id}
-            onCheckedChange={(checked) => {
-              viewSource({ id: view.id, instance: view.instance, view: view.view }, s.id, checked).catch((err) =>
-                toastManager.add({ type: "error", title: errorMessage(err) }),
-              );
-            }}
-          >
-            <span className="flex items-center gap-2 [&_svg]:text-muted-foreground">
-              <KindIcon kind={s.kind} />
-              {sourceLabel(streamSource(s))}
-            </span>
-          </MenuCheckboxItem>
-        ))}
-      </MenuPopup>
-    </Menu>
-  );
 }

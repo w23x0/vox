@@ -9,8 +9,8 @@ import (
 
 var errNoPersonalLanguage = errors.New("请先设置个人目标语种")
 
-// 偏好属于宿主，不改写插件设置或已授权的处理。待选需求的原版本必须失效，
-// 否则按旧语种预检的授权可能在确认时启动另一种处理。
+// 偏好属于 Vox，不改写插件设置，也不动正在进行的翻译。还没选来源的需求换一个新版本，
+// 免得用户按旧语种做的选择落到新语种上。
 func (h *pluginHost) setPersonalLanguage(language string) error {
 	language = strings.ToLower(strings.TrimSpace(language))
 	if !plugin.Language(language) {

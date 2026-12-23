@@ -80,8 +80,8 @@ func main() {
 	cfgPath := flag.String("config", "", "租户配置 JSON；不给则使用内置单租户 local")
 	defTenant := flag.String("tenant", "local", "请求未带 X-Vox-Tenant 头时使用的租户")
 	tokenFile := flag.String("token-file", "", "本机令牌文件；缺省 $XDG_CONFIG_HOME/vox/token，不存在就生成")
-	origins := append([]string(nil), gateway.DefaultOrigins...)
-	flag.Func("allow-origin", "额外放行的浏览器 Origin（scheme://host[:port]，可重复）", func(v string) error {
+	var origins []string
+	flag.Func("allow-origin", "放行的浏览器 Origin（scheme://host[:port]，可重复）", func(v string) error {
 		origins = append(origins, v)
 		return nil
 	})

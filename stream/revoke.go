@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Revocations 是签发方（或它托付的服务器上的节点）手里的撤销名单。
+// Revocations 是签发方手里的撤销名单。
 //
 // 每条记到被撤销凭证本来的过期时间为止：过期后凭证本来就用不了，名单不用再记，
 // 所以名单大小只和「有效期内被撤销的凭证」有关，不会无限增长。
@@ -51,15 +51,4 @@ func (r *Revocations) Len() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.m)
-}
-
-// entries 返回名单的快照（转发链路建立时，把已有的撤销一次性告诉负责转发的节点）。
-func (r *Revocations) entries() map[TokenID]time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[TokenID]time.Time, len(r.m))
-	for id, until := range r.m {
-		out[id] = until
-	}
-	return out
 }

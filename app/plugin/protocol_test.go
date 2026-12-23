@@ -37,7 +37,7 @@ func TestPortFormats(t *testing.T) {
 }
 
 func TestModelSetting(t *testing.T) {
-	m := Manifest{Version: Version, ID: "x", Name: "测试", Views: []View{{ID: "v", Name: "页", Accepts: []string{"text"}}}}
+	m := Manifest{Version: Version, ID: "x", Name: "测试", Views: []View{{ID: "v", Name: "页", HTML: "v.html"}}}
 	check := func(s Setting, ok bool) {
 		t.Helper()
 		m.Settings = []Setting{s}

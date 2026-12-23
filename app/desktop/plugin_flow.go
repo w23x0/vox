@@ -313,12 +313,6 @@ func (h *pluginHost) conceal(s *liveStream) {
 	delete(h.streams, s.ID)
 	for _, p := range h.plugins {
 		if r := p.run; r != nil {
-			for _, v := range r.views {
-				if _, exists := v.sources[s.ID]; exists {
-					delete(v.sources, s.ID)
-					v.revision++
-				}
-			}
 			for key, sub := range r.requests {
 				if sub.required == s {
 					h.unbind(r, sub)
@@ -406,7 +400,7 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 	if h.streams[s.ID] != s {
 		return
 	}
-	// 同一帧只编码一次，只有用户选择的视图或进程能收到。
+	// 同一帧只编码一次，只有用户把这个来源接过去的插件能收到。
 	data := func() bool {
 		if sample.Value == nil {
 			b, err := plugin.Value(f)
@@ -419,15 +413,6 @@ func (h *pluginHost) publish(s *liveStream, f contract.Frame) {
 	}
 	for _, p := range h.plugins {
 		if r := p.run; r != nil {
-			for _, v := range r.views {
-				if _, ok := v.sources[s.ID]; ok && data() {
-					if s.Kind != "captions" {
-						v.sources[s.ID] = sample
-					}
-					v.revision++
-					h.signal()
-				}
-			}
 			for _, sub := range r.requests {
 				if sub.stream == s.ID && data() {
 					h.deliver(r, sub, s, sample.Value)

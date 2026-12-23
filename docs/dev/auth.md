@@ -43,10 +43,10 @@ ws.onmessage = (e) => { console.log(ws.protocol, JSON.parse(e.data).type); ws.cl
 浏览器会自动带 `Origin`，网页伪造不了；非浏览器客户端不带，只看令牌。
 
 - 带 `Origin` 的请求必须精确命中白名单（`scheme://host[:port]`，大小写不敏感，结尾斜杠忽略，不支持通配），否则 403 `origin not allowed`。
-- 例外：网关自己发的页面——`Origin` 等于 `http://` + 请求的 `Host`，且 `Host` 是字面回环地址（`127.0.0.1`、`[::1]`、`localhost`）时放过这一关，令牌照样要。只认字面回环地址是为了挡 DNS 重绑定。
-- 默认白名单：`https://discord.com`、`https://ptb.discord.com`、`https://canary.discord.com`（Vencord 插件跑在 Discord 网页里）。`-allow-origin <origin>` 可重复追加。
+- 例外：和网关同一地址的页面——`Origin` 等于 `http://` + 请求的 `Host`，且 `Host` 是字面回环地址（`127.0.0.1`、`[::1]`、`localhost`）时放过这一关，令牌照样要。只认字面回环地址是为了挡 DNS 重绑定。
+- 缺省一个网页都不放行。要从网页里调用时用 `-allow-origin <origin>` 加上，可重复。
 - 命中后回 `Access-Control-Allow-Origin: <origin>`，并暴露 `X-Vox-Protocol`、`X-Vox-Session` 两个响应头。
-- 预检（`OPTIONS` + `Access-Control-Request-Method`）在令牌检查**之前**应答：允许 `GET, POST, DELETE, OPTIONS` 和请求头 `Authorization, Content-Type, X-Vox-Protocol`；Chromium 要求的 `Access-Control-Allow-Private-Network` 也会回。所以**浏览器里只能用 `Authorization` 带令牌**（`x-api-key`、`X-Vox-Tenant` 不在允许列表里）。
+- 预检（`OPTIONS` + `Access-Control-Request-Method`）在令牌检查**之前**应答：允许 `GET, POST, DELETE, OPTIONS`，浏览器要带什么请求头就放什么头；Chromium 要求的 `Access-Control-Allow-Private-Network` 也会回。真正的请求照样要令牌。
 - WebSocket 升级（`/v1/ws`、`/v1/realtime*`）另外按同一份白名单检查 Origin（同源也放行）。
 
 ```sh

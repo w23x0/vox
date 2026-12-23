@@ -19,17 +19,14 @@ type ViewRef struct {
 // Workspace 只广播元数据。内容按视图读取，避免把私有内容混入状态通知。
 type ViewInfo struct {
 	ViewRef
-	Revision uint64   `json:"revision"`
-	Streams  []uint64 `json:"streams"`
+	Revision uint64 `json:"revision"`
 }
 
 type viewRun struct {
-	ref   ViewRef
-	spec  plugin.View
-	page  ViewBundle
-	value json.RawMessage
-	// 只有明确选中的流才有条目。关闭流即撤销授权，重开的同名流有新编号。
-	sources  map[uint64]ViewSample
+	ref      ViewRef
+	spec     plugin.View
+	page     ViewBundle
+	value    json.RawMessage
 	revision uint64
 }
 
@@ -41,12 +38,11 @@ type ViewBundle struct {
 	Interactive bool   `json:"interactive"`
 }
 
-// ViewData 是一次快照。需要逐帧处理或接收完整事件序列时使用进程端口。
+// ViewData 是一次快照：插件进程最近交来的状态和当前设置。
 type ViewData struct {
 	Revision uint64            `json:"revision"`
 	Value    json.RawMessage   `json:"value"`
 	Settings map[string]string `json:"settings"`
-	Streams  []ViewStream      `json:"streams"`
 }
 type ViewStream struct {
 	ID       uint64       `json:"id"`
@@ -69,20 +65,16 @@ func (r *process) initViews(assets map[string]string) {
 	r.views = map[string]*viewRun{}
 	for _, v := range r.p.manifest.Views {
 		r.views[v.ID] = &viewRun{
-			ref:     ViewRef{r.p.manifest.ID, r.instance, v.ID},
-			spec:    v,
-			page:    ViewBundle{assets[v.HTML], assets[v.CSS], assets[v.Script], r.p.manifest.Entry != ""},
-			sources: map[uint64]ViewSample{}, revision: 1,
+			ref:      ViewRef{r.p.manifest.ID, r.instance, v.ID},
+			spec:     v,
+			page:     ViewBundle{assets[v.HTML], assets[v.CSS], assets[v.Script], r.p.manifest.Entry != ""},
+			revision: 1,
 		}
 	}
 }
 
 func (v *viewRun) info() ViewInfo {
-	info := ViewInfo{ViewRef: v.ref, Revision: v.revision, Streams: sortedKeys(v.sources)}
-	if info.Streams == nil {
-		info.Streams = []uint64{}
-	}
-	return info
+	return ViewInfo{ViewRef: v.ref, Revision: v.revision}
 }
 
 func (h *pluginHost) findView(ref ViewRef) (*process, *viewRun, error) {
@@ -122,19 +114,7 @@ func (h *pluginHost) routeData(id, port string) (*ViewStream, error) {
 }
 
 func (h *pluginHost) viewDataLocked(r *process, v *viewRun) ViewData {
-	out := ViewData{Revision: v.revision, Value: slices.Clone(v.value), Settings: maps.Clone(r.p.config.Values), Streams: []ViewStream{}}
-	for _, id := range sortedKeys(v.sources) {
-		s := h.streams[id]
-		if s == nil {
-			continue
-		}
-		part := s.view()
-		if frame := v.sources[id]; frame.Order != 0 {
-			part.Samples = append(part.Samples, ViewSample{frame.Order, slices.Clone(frame.Value)})
-		}
-		out.Streams = append(out.Streams, part)
-	}
-	return out
+	return ViewData{Revision: v.revision, Value: slices.Clone(v.value), Settings: maps.Clone(r.p.config.Values)}
 }
 func (h *pluginHost) viewData(ref ViewRef) (ViewData, error) {
 	h.mu.Lock()
@@ -174,33 +154,6 @@ func (h *pluginHost) viewEvent(ref ViewRef, value json.RawMessage) error {
 	return nil
 }
 
-func (h *pluginHost) viewSource(ref ViewRef, stream uint64, on bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, v, err := h.findView(ref)
-	if err != nil {
-		return err
-	}
-	s := h.streams[stream]
-	if s == nil || !slices.Contains(v.spec.Accepts, s.Kind) {
-		return errors.New("来源已结束或视图不接收这种内容")
-	}
-	if _, exists := v.sources[stream]; exists == on {
-		return nil
-	}
-	if on {
-		if len(v.sources) >= 32 {
-			return errors.New("单个视图最多同时接入 32 路内容")
-		}
-		v.sources[stream] = ViewSample{}
-	} else {
-		delete(v.sources, stream)
-	}
-	v.revision++
-	h.signal()
-	return nil
-}
-
 func (h *pluginHost) viewCall(method string, params json.RawMessage) (any, error) {
 	var err error
 	switch method {
@@ -222,18 +175,6 @@ func (h *pluginHost) viewCall(method string, params json.RawMessage) (any, error
 			err = h.viewEvent(p.ViewRef, p.Value)
 		}
 		return nil, err
-	case "viewSource":
-		var p struct {
-			ViewRef
-			Stream  uint64
-			Enabled *bool
-		}
-		if err = decode(params, &p); err == nil {
-			if p.Enabled == nil {
-				return nil, errors.New("缺少来源授权状态")
-			}
-			err = h.viewSource(p.ViewRef, p.Stream, *p.Enabled)
-		}
 	}
 	if err != nil {
 		return nil, err

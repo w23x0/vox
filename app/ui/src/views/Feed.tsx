@@ -32,7 +32,7 @@ export function Feed({ id, port, stream }: { id: string; port: string; stream: n
 
 type Line = { role?: string; id?: string; text?: string; speaker?: string; final?: boolean };
 
-export function Samples({ stream }: { stream: ViewStream }) {
+function Samples({ stream }: { stream: ViewStream }) {
   if (!stream.samples.length) return null;
   return (
     <div className="flex flex-col gap-2 text-sm leading-relaxed">

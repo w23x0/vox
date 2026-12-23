@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// 短期令牌：起点用自己的长期密钥向厂商换一张短期令牌，交给替它调模型的那个节点（起点付费）。
+// 短期令牌：用户用自己的长期密钥向厂商换一张短期令牌，交给替他调模型的服务（用户付费）。
 // 长期密钥不离开本机；对方拿到的只是令牌和「怎么连」（模型名、地址），用它连一次厂商。
 //
 // 两个可选接口，各管一头：
@@ -16,7 +16,7 @@ import (
 //	TokenIssuer  Model 实现：持有长期密钥的一方，签一张短期令牌（ShortToken）。
 //	TokenOpener  Driver 实现：拿到令牌的一方，用 ShortToken.Config 打开一个模型。
 //
-// 接口只定义厂商令牌的签发与打开。Vox 用它授权服务端代译，个人节点直传不交换令牌。
+// 接口只定义厂商令牌的签发与打开，服务代译用它（exchange/translator）。
 
 // TokenOptions 是签令牌的参数。
 type TokenOptions struct {
@@ -28,7 +28,7 @@ type TokenOptions struct {
 // DefaultTokenTTL：令牌拿到就用（下一步就是连厂商），一分钟足够；短一点，漏出去也很快作废。
 const DefaultTokenTTL = time.Minute
 
-// ShortToken 是签好的短期令牌，经节点连接交给调用方。
+// ShortToken 是签好的短期令牌，经设备之间的连接交给调用方。
 //
 // Config 是 driver 自己定义的 JSON（模型、地址、令牌本身），交给同名 driver 的 TokenOpener.OpenToken。
 // 里面绝不能有长期密钥；它和令牌一样要保密（令牌在有效期内能用来调厂商）。
