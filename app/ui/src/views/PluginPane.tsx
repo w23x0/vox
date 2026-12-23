@@ -152,7 +152,6 @@ function LiveSource({
 
 /** 正接着的来源以后台说的为准，记下的只用来补上名字。 */
 function actual(r: RequestInfo, remembered: Source | null, streams: Parameters<typeof sourceValue>[1]): Source | null {
-  if (r.pending) return remembered;
   if (!r.source) return null;
   if (remembered && sourceValue(remembered, streams) === r.source) return remembered;
   if (r.source === "microphone") return { type: "microphone" };

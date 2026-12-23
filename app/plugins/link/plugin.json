@@ -3,15 +3,12 @@
   "id": "vox.link",
   "name": "协作连接",
   "entry": "voxlink",
-  "description": "接入指定的 Vox 服务。连接后按凭证分别接收或共享内容，发送前仍需在 Vox 选择来源。",
-  "views": [{"id":"connection","name":"连接状态","html":"link.html","css":"link.css","script":"link.js"}],
+  "description": "连到一个 Vox 服务，和会话里的人互相收发字幕、声音、文字和图片。",
+  "views": [{"id":"people","name":"成员","html":"link.html","css":"link.css","script":"link.js"}],
   "settings": [
-    {"id":"url","label":"节点地址","required":true,"hint":"wss://主机/v1/node"},
-    {"id":"identity","label":"设备身份文件","hint":"留空使用本机 Vox 身份"},
-    {"id":"session","label":"会话凭证文件","required":true,"hint":"服务方签发的 .session 文件路径"},
-    {"id":"flows","label":"收发凭证目录","required":true,"hint":"只载入当前会话的 .flow 文件"},
-    {"id":"model","label":"翻译模型","kind":"model","models":["qwen3.8-livetranslate-flash-realtime", "qwen3.5-livetranslate-flash-realtime"],"hint":"共享译文而来源是声音时，在本机用它翻译"},
-    {"id":"rate","label":"原声采样率","default":"16000","hint":"仅用于 PCM16 声音传输，收发两端保持一致"}
+    {"id":"address","label":"服务地址","required":true,"hint":"wss://…#…"},
+    {"id":"session","label":"会话","required":true},
+    {"id":"model","label":"翻译模型","kind":"model","models":["qwen3.8-livetranslate-flash-realtime", "qwen3.5-livetranslate-flash-realtime"]}
   ],
   "inputs": [
     {"id":"captions","name":"收到的字幕","kind":"captions","received":true},
@@ -20,9 +17,9 @@
     {"id":"image","name":"收到的图片","kind":"image","received":true}
   ],
   "outputs": [
-    {"id":"captions","name":"共享字幕","kind":"captions","scope":"private"},
-    {"id":"text","name":"共享文字","kind":"text","scope":"private"},
-    {"id":"voice","name":"共享原声","kind":"voice","scope":"private"},
-    {"id":"image","name":"共享图片","kind":"image","scope":"private"}
+    {"id":"captions","name":"字幕","kind":"captions","scope":"private"},
+    {"id":"text","name":"文字","kind":"text","scope":"private"},
+    {"id":"voice","name":"声音","kind":"voice","scope":"private"},
+    {"id":"image","name":"图片","kind":"image","scope":"private"}
   ]
 }

@@ -98,7 +98,6 @@ export function Target({ want, detailed }: { want: Want & Partial<RequestInfo>; 
         {want.target}
       </span>
       {detailed ? <span className="shrink-0 opacity-72">{kindLabel(want, state)}</span> : null}
-      {want.pending ? <span className="shrink-0 opacity-72">等对方确认</span> : null}
     </span>
   );
 }

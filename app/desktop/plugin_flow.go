@@ -49,8 +49,6 @@ type subscription struct {
 	required         *liveStream // 进程只可引用自己 open 的输入
 	result           *localResult
 	problem          string
-	negotiation      string
-	pending          *pendingOutput
 	model            string // 需要翻译时用的模型，由插件写明
 	source           string // 用户选的来源
 }
@@ -80,7 +78,6 @@ type RequestInfo struct {
 	Stream              uint64      `json:"stream"`
 	Input               uint64      `json:"input,omitempty"`
 	Rate                int         `json:"rate,omitempty"`
-	Pending             bool        `json:"pending,omitempty"`
 	Source              string      `json:"source,omitempty"`    // 用户选的来源
 	Model               string      `json:"model,omitempty"`     // 正在用的翻译模型，空 = 原样交付
 	Translate           string      `json:"translate,omitempty"` // 插件写明的翻译模型，来源不能原样交付时用它
@@ -169,14 +166,13 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 		}
 		v.value = m.Value
 		v.revision++
-	case "activate":
-		return h.activateOutput(r, m)
 	case "subscribe", "unsubscribe":
 		p, ok := portByID(manifest.Outputs, m)
 		if !ok || len(r.requests) >= 128 && r.requests[m.ID] == nil {
 			return errors.New("插件使用了未声明的输出或订阅过多")
 		}
 		if old := r.requests[m.ID]; old != nil {
+			r.p.keepRoute(m.ID, old)
 			h.unbind(r, old)
 			delete(r.requests, m.ID)
 		}
@@ -202,10 +198,7 @@ func (h *pluginHost) receive(r *process, m plugin.Message) error {
 			if err != nil {
 				return err
 			}
-			if m.Negotiation != "" && !plugin.ID(m.Negotiation) {
-				return errors.New("无效的协商标识")
-			}
-			sub := &subscription{port: p, personal: m.UsePersonalLanguage, language: lang, target: target, revision: h.number(), rate: rate, negotiation: m.Negotiation, model: m.Model}
+			sub := &subscription{port: p, personal: m.UsePersonalLanguage, language: lang, target: target, revision: h.number(), rate: rate, model: m.Model}
 			if m.Stream != 0 {
 				for _, src := range r.inputs {
 					if src.serial == m.Stream {
@@ -330,7 +323,7 @@ func (h *pluginHost) conceal(s *liveStream) {
 				if sub.required == s {
 					h.unbind(r, sub)
 					delete(r.requests, key)
-				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s || sub.pending != nil && sub.pending.input == s {
+				} else if sub.stream == s.ID || sub.result != nil && sub.result.input == s {
 					// 翻译自己断掉时告诉用户原因。用户主动停止或只是来源结束不算出错。
 					failed := s.cause != nil && !errors.Is(s.cause, context.Canceled) && sub.result != nil && sub.result.output != nil
 					h.unbind(r, sub)

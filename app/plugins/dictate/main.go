@@ -1363,7 +1363,7 @@ func run(input io.Reader, output io.Writer) error {
 			}
 		case "pause":
 			// 暂停只停对外发送；插件自己的录音、识别和本机历史继续。
-		case "status", "view", "deliver", "end", "candidates", "ready":
+		case "status", "view", "attach", "deliver", "end", "language", "ready":
 			// 主机发来的其他通知这里不需要。
 		case "":
 			// 忽略空操作。

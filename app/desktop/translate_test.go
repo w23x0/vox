@@ -392,7 +392,7 @@ func TestTranslationRejectsWrongOutput(t *testing.T) {
 		})
 		mustPlugin(t, h.bind(refOf(h, r), s, echo, ""))
 		speak(h, s)
-		if len(r.out) != 1 || (<-r.out).msg.Op != "end" || r.requests["read"].info().Problem == "" {
+		if len(r.out) != 2 || (<-r.out).msg.Op != "attach" || (<-r.out).msg.Op != "end" || r.requests["read"].info().Problem == "" {
 			t.Fatal("没有拦下类型不符的内容")
 		}
 	})
@@ -424,95 +424,9 @@ func TestSubscriptionInput(t *testing.T) {
 	}
 	mustPlugin(t, h.bind(refOf(h, r), own, nil, ""))
 	open(8)
-	if len(r.requests) != 0 || len(r.out) != 1 || (<-r.out).msg.Op != "end" {
+	if len(r.requests) != 0 || len(r.out) != 2 || (<-r.out).msg.Rate != 16000 || (<-r.out).msg.Op != "end" {
 		t.Fatal("同名来源继承了旧订阅")
 	}
-}
-
-// 需要协商的需求：对方确认前不启动模型，确认只能用一次，模型重建后作废。
-func TestCandidateIsSingleUse(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newTranslate(t)
-		h := f.h
-		r := receiver(t, h, "sender", plugin.Port{Kind: "captions", Language: "zh", Scope: plugin.Private}, plugin.Message{Model: "live"})
-		next := func(op string) plugin.Message {
-			t.Helper()
-			synctest.Wait()
-			select {
-			case d := <-r.out:
-				if d.msg.Op != op {
-					t.Fatalf("等待 %s，收到 %s", op, d.msg.Op)
-				}
-				return d.msg
-			default:
-				t.Fatalf("缺少 %s", op)
-			}
-			return plugin.Message{}
-		}
-		propose := func(scope string) (plugin.Message, plugin.Candidates) {
-			t.Helper()
-			tell(t, h, r, plugin.Message{Op: "subscribe", ID: "read", Negotiation: scope, Model: "live"})
-			mustPlugin(t, f.route(r, f.source))
-			m := next("candidates")
-			var c plugin.Candidates
-			if plugin.Decode(m.Value, &c) != nil || bytes.Contains(m.Value, []byte("live")) || len(c.Options) != 1 {
-				t.Fatalf("候选不对或泄露了模型名 %s", m.Value)
-			}
-			if i := r.requests["read"].info(); i.Input != f.source.ID || i.Stream != 0 || !i.Pending || i.Model != "live" {
-				t.Fatal(i)
-			}
-			return plugin.Message{Op: "activate", ID: "read", Revision: m.Revision, Choice: c.Options[0].ID}, c
-		}
-		stale, prior := propose("scope-1")
-		mustPlugin(t, h.revoke(refOf(h, r)))
-		next("end")
-		forged, offer := propose("scope-2")
-		if prior.Input == offer.Input || prior.Options[0].ID == offer.Options[0].ID {
-			t.Fatal("不同协商沿用了匿名编号")
-		}
-		tell(t, h, r, stale)
-		forged.Choice = stale.Choice
-		tell(t, h, r, forged)
-		next("end")
-		valid, again := propose("scope-2")
-		if again.Options[0].ID != offer.Options[0].ID {
-			t.Fatal("同一协商无法核对相同处理")
-		}
-		f.sessions(0)
-		tell(t, h, r, valid)
-		tell(t, h, r, valid)
-		speak(h, f.source)
-		f.sessions(1)
-		next("deliver")
-		for len(r.out) > 0 {
-			<-r.out
-		}
-		// 同一路来源再次协商时，带上刚才实测的耗时。
-		tell(t, h, r, plugin.Message{Op: "unsubscribe", ID: "read"})
-		f.sessions(0)
-		next("end")
-		old, timed := propose("scope-3")
-		if !timed.Options[0].Elapsed.Final.Known() {
-			t.Fatal("缺少以往的耗时")
-		}
-		useModels(t, f.c, map[string]engine.Profile{"live": {Driver: "desktop-listening-test"}})
-		tell(t, h, r, old)
-		next("end")
-		f.sessions(0)
-		if r.requests["read"].problem == "" {
-			t.Fatal("没有说明模型配置已改变")
-		}
-		last, fresh := propose("scope-3")
-		if last.Choice == old.Choice || fresh.Options[0].Elapsed != (routing.Timing{}) {
-			t.Fatal("同名新模型沿用了旧编号或耗时")
-		}
-		h.mu.Lock()
-		h.closeStream(f.source)
-		h.mu.Unlock()
-		next("end")
-		tell(t, h, r, last)
-		f.sessions(0)
-	})
 }
 
 func timingMS(ms int) routing.Delay {

@@ -1,20 +1,20 @@
 /* 颜色、字体和圆角来自 Vox 给的 --vox- 变量，跟着深浅色走。布局是协作连接自己的。 */
 body {overflow-wrap:anywhere}
-main {max-width:768px; margin:auto; padding:24px}
-header, summary {display:flex; align-items:center; gap:10px}
-strong {flex:1; font-weight:500}
-strong::before {content:""; display:inline-block; border-radius:50%; background:var(--vox-muted-foreground); width:8px; height:8px; margin-right:8px}
+main {min-height:100%; max-width:768px; margin:auto; padding:24px; display:flex; flex-direction:column; gap:12px}
+strong {font-weight:500}
+strong::before {content:""; display:inline-block; border-radius:50%; background:var(--vox-warning); width:8px; height:8px; margin-right:10px}
 [data-phase=connected]::before {background:var(--vox-success)}
-[data-phase=connecting]::before {background:var(--vox-warning)}
 [data-phase=error]::before {background:var(--vox-danger)}
-button {font:inherit; font-weight:500; background:var(--vox-primary); color:var(--vox-primary-foreground); padding:5px 12px; border:0; cursor:pointer; border-radius:var(--vox-radius)}
-#retry {background:none; color:inherit; border:1px solid var(--vox-border)}
+p {margin:0; color:var(--vox-muted-foreground)}
+p:empty, code:empty {display:none}
+code {font:13px/1.6 var(--vox-font-mono); user-select:all}
+section {flex:1}
+section > div {display:flex; align-items:baseline; gap:16px; padding:10px 0; border-top:1px solid var(--vox-border)}
+section > div:first-child {border-top:0}
+section span:first-child {flex:1}
+section span + span {color:var(--vox-muted-foreground); font-size:13px}
+section .on {color:var(--vox-foreground)}
+footer {display:flex; flex-wrap:wrap; gap:8px}
+footer button {font:inherit; font-size:13px; padding:4px 12px; border:1px solid var(--vox-border); border-radius:var(--vox-radius); background:none; color:var(--vox-muted-foreground); cursor:pointer}
+footer button[aria-pressed=true] {background:var(--vox-accent); color:var(--vox-foreground)}
 :focus-visible {outline:2px solid var(--vox-ring); outline-offset:1px}
-#message, small {color:var(--vox-muted-foreground)}
-#message:empty {display:none}
-#endpoint {margin:12px 0}
-code {display:block; font:13px/1.6 var(--vox-font-mono)}
-details {border-top:1px solid var(--vox-border); padding:10px 0}
-summary {justify-content:space-between; cursor:pointer}
-summary small {flex:none}
-details code {margin-top:8px; color:var(--vox-muted-foreground)}

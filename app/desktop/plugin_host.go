@@ -63,7 +63,6 @@ type process struct {
 	inputs     map[string]*liveStream
 	requests   map[string]*subscription
 	lastStream uint64
-	aliasKey   []byte
 
 	micMu      sync.Mutex
 	micStop    func() error
@@ -201,7 +200,7 @@ func (h *pluginHost) startLocked(p *installed) error {
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, p.manifest.Entry))
 	cmd.Dir = dir
-	cmd.Env = pluginEnv()
+	cmd.Env = append(pluginEnv(), "VOX_CONFIG_DIR="+h.root)
 	cmd.WaitDelay = time.Second
 	configurePluginProcess(cmd)
 	fail := func() error {
@@ -231,7 +230,7 @@ func (h *pluginHost) startLocked(p *installed) error {
 	r.out = make(chan delivery, 128)
 	p.run = r
 	p.problem = ""
-	h.queue(r, delivery{msg: plugin.Message{Op: "start", Settings: p.config.Values, Paused: h.paused}})
+	h.queue(r, delivery{msg: plugin.Message{Op: "start", Settings: p.config.Values, Language: h.personalLanguage, Paused: h.paused}})
 	h.workers.Go(func() { h.write(r, in) })
 	h.workers.Go(func() {
 		timer := time.AfterFunc(8*time.Second, func() {

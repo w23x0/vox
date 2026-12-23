@@ -18,6 +18,7 @@ type group struct {
 	id        string
 	a         *member
 	want      Want
+	stream    string // 给的一方起的名字，不同就不是同一份
 	process   *Process
 	hub       *hub.Hub
 	listeners map[*match]bool
@@ -29,20 +30,20 @@ type group struct {
 	delivered bool // 至少一个人完整收完
 }
 
-// running 找正在进行、还能加入的同一份上传。
-func (s *Server) running(a *member, w Want, x Access) *group {
+// running 找正在进行、还能加入的同一份上传。stream 为 nil 时不论是哪一份。
+func (s *Server) running(a *member, w Want, x Access, stream *string) *group {
 	for _, g := range s.groups {
-		if g.a == a && g.want == w && !g.closing && (Access{Process: g.process}).same(Access{Process: x.Process}) {
+		if g.a == a && g.want == w && !g.closing && (stream == nil || g.stream == *stream) && (Access{Process: g.process}).same(Access{Process: x.Process}) {
 			return g
 		}
 	}
 	return nil
 }
 
-func (s *Server) join(r *match) error {
-	g := s.running(r.a, r.want, r.access)
+func (s *Server) join(r *match, label string) error {
+	g := s.running(r.a, r.want, r.access, &label)
 	if g == nil {
-		g = &group{id: newID(), a: r.a, want: r.want, process: r.access.Process, hub: hub.New(), listeners: make(map[*match]bool)}
+		g = &group{id: newID(), a: r.a, want: r.want, stream: label, process: r.access.Process, hub: hub.New(), listeners: make(map[*match]bool)}
 		var err error
 		if g.token, err = issue(s.Identity, r.a.id, r.a.until, stream.RightFlow, "up/"+g.id); err != nil {
 			return err
@@ -154,14 +155,15 @@ func (s *Server) download(ctx context.Context, sc *node.ServerConn, id string) e
 			}
 			wait, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := tc.SendFrame(wait, f)
-			late := wait.Err() != nil && ctx.Err() == nil || sub.Err() != nil
+			// 写超时会连带断开连接，所以先认超时，再看连接为什么断。
+			late := errors.Is(wait.Err(), context.DeadlineExceeded) || sub.Err() != nil
 			cancel()
 			if err != nil {
 				reason := Offline
-				if cause := context.Cause(ctx); cause != nil {
-					err = cause
-				} else if late {
+				if late {
 					reason, err = Limited, node.ErrLimit
+				} else if cause := context.Cause(ctx); cause != nil {
+					err = cause
 				}
 				finish(reason)
 				return done(tc, err, nil)

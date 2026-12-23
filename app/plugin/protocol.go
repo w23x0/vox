@@ -124,26 +124,18 @@ type Message struct {
 	Track               string            `json:"track,omitempty"`
 	Utterance           string            `json:"utterance,omitempty"`
 	Rate                int               `json:"rate,omitempty"`
-	Elapsed             *routing.Timing   `json:"elapsed,omitempty"` // 仅 open 可报告到达本机前的耗时
+	Elapsed             *routing.Timing   `json:"elapsed,omitempty"` // open 可报告到达本机前的耗时，attach 附上到交付时已知的耗时
 	Target              string            `json:"target,omitempty"`
 	Value               json.RawMessage   `json:"value,omitempty"`
 	Settings            map[string]string `json:"settings,omitempty"`
 	Paused              bool              `json:"paused,omitempty"`
 	Status              string            `json:"status,omitempty"`
-	Negotiation         string            `json:"negotiation,omitempty"`
-	Revision            uint64            `json:"revision,omitempty"`
-	Choice              string            `json:"choice,omitempty"`
 	Call                uint64            `json:"call,omitempty"`    // 插件调用宿主的编号，宿主的 result 带同一个
 	Method              string            `json:"method,omitempty"`  // 调用的方法，如 model.open
 	Error               string            `json:"error,omitempty"`   // 宿主回复的失败原因
 	Code                string            `json:"code,omitempty"`    // 模型服务商报错的分类，如 auth、rate_limit，见 contract.ErrorClass
 	Pressed             bool              `json:"pressed,omitempty"` // 全局热键事件：按下 / 松开
 }
-
-// Candidates 是宿主对一次协商订阅给出的匿名候选。没有处理选项时只允许
-// 原样交付，用 Input 作为 Choice。其他情况只能选择列出的完整处理之一。
-type Candidates = routing.LocalCandidates
-type Option = routing.LocalOption
 
 // View 声明一个本机视图。HTML、CSS、Script 是插件目录内的文件，有 HTML 时由 Vox 窗口装载成
 // 插件自己的页面，布局和交互都归插件。没有 HTML 时只提供数据。

@@ -835,3 +835,21 @@ func TestAddress(t *testing.T) {
 		}
 	}
 }
+
+// 给两个人的来源不同，即使他们要的一样也不能串。
+func TestDifferentSources(t *testing.T) {
+	t.Parallel()
+	s := newService(t)
+	ann := s.guest(`{"login":"安"}`).offers(captions(""))
+	bob := s.guest(`{"login":"鲍勃"}`)
+	carl := s.guest(`{"invite":"k7"}`)
+	b, a1 := bob.ask(ann, captions("en"), Source{Stream: "mic"})
+	c, a2 := carl.ask(ann, captions("en"), Source{Stream: "game"})
+	if a1.Out == a2.Out {
+		t.Fatal("两个来源共用了一份")
+	}
+	ann.says(a1.Out, "麦克风")
+	ann.says(a2.Out, "游戏")
+	bob.reads(b.In, "麦克风")
+	carl.reads(c.In, "游戏")
+}

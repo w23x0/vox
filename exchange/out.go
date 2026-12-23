@@ -20,10 +20,11 @@ type outKey struct {
 	want    routing.Info
 	process Process
 	rate    int
+	stream  string
 }
 
 func (f *flow) outKey() outKey {
-	k := outKey{track: f.want.Track, want: f.want.Info, rate: f.source.Rate}
+	k := outKey{track: f.want.Track, want: f.want.Info, rate: f.source.Rate, stream: f.source.Stream}
 	if f.access.Process != nil {
 		k.process = *f.access.Process
 	}

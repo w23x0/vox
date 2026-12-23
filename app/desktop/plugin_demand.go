@@ -4,17 +4,13 @@ import (
 	"errors"
 
 	"github.com/w23x0/Vox/app/plugin"
+	"github.com/w23x0/Vox/routing"
 )
 
 func (s *subscription) info() RequestInfo {
 	i := RequestInfo{UsePersonalLanguage: s.personal, Port: s.port, Language: s.language, Target: s.target,
 		Revision: s.revision, Stream: s.stream, Problem: s.problem, Rate: s.rate, Source: s.source, Translate: s.model}
 	switch {
-	case s.pending != nil:
-		i.Input, i.Pending = s.pending.input.ID, true
-		if s.pending.t != nil {
-			i.Model = s.pending.t.key.model
-		}
 	case s.result != nil:
 		i.Input = s.result.input.ID
 		if s.result.output != nil {
@@ -58,9 +54,6 @@ func (h *pluginHost) bind(ref requestRef, input *liveStream, t *translator, sour
 	if err == nil && sub.required != nil && sub.required != input {
 		err = errors.New("输入与插件本次请求不符")
 	}
-	if err == nil && sub.negotiation != "" && (sub.pending != nil || sub.result != nil) {
-		err = errors.New("这次协商已选择来源，请先撤销原绑定")
-	}
 	var plan deliveryPlan
 	if err == nil {
 		plan, err = sub.plan(input, t)
@@ -68,10 +61,6 @@ func (h *pluginHost) bind(ref requestRef, input *liveStream, t *translator, sour
 	if err != nil {
 		h.mu.Unlock()
 		return err
-	}
-	if sub.negotiation != "" {
-		defer h.mu.Unlock()
-		return h.proposeOutput(r, sub, plan, source)
 	}
 	result, err := h.startDelivery(plan)
 	if err != nil {
@@ -118,12 +107,8 @@ func (h *pluginHost) revoke(ref requestRef) error {
 		h.mu.Unlock()
 		return err
 	}
-	if sub.stream == 0 && sub.pending == nil {
+	if sub.stream == 0 {
 		sub.revision = h.number()
-		if sub.negotiation != "" {
-			// 还没选择来源时也能明确拒绝，不必等对方的协商超时。
-			h.queue(r, delivery{msg: plugin.Message{Op: "end", ID: sub.port.ID}})
-		}
 	}
 	sub.problem = ""
 	done := h.unbind(r, sub)
@@ -136,12 +121,12 @@ func (h *pluginHost) revoke(ref requestRef) error {
 }
 
 func (h *pluginHost) unbind(r *process, sub *subscription) (done <-chan struct{}) {
-	if sub.stream == 0 && sub.pending == nil {
+	if sub.stream == 0 {
 		return nil
 	}
 	result, old := sub.result, sub.stream
 	// 先清除引用。释放最后一份使用权可能递归撤回依赖该结果的其他订阅。
-	sub.pending, sub.result, sub.stream, sub.source = nil, nil, 0, ""
+	sub.result, sub.stream, sub.source = nil, 0, ""
 	if sub.personal {
 		sub.language = h.personalLanguage
 	}
@@ -158,8 +143,14 @@ func (h *pluginHost) attach(r *process, sub *subscription, result *localResult, 
 		// 换来源时 unbind 可能已经读到新偏好，这次仍按实际翻成的语种。
 		sub.language = result.stream.Language
 	}
-	sub.pending, sub.result, sub.stream, sub.source = nil, result, result.stream.ID, source
+	sub.result, sub.stream, sub.source = result, result.stream.ID, source
 	sub.revision, sub.problem = h.number(), ""
+	// 先说一声接上了什么，要连到别处去的插件不用等第一帧才开始接通。
+	on := plugin.Message{Op: "attach", ID: sub.port.ID, Stream: sub.stream, Language: result.stream.Language, Rate: result.stream.Rate}
+	if t := result.stream.elapsed(); t != (routing.Timing{}) {
+		on.Elapsed = &t
+	}
+	h.queue(r, delivery{msg: on})
 	if sub.port.Scope == plugin.Local {
 		for _, line := range result.stream.lines {
 			h.deliver(r, sub, result.stream, line.Value)

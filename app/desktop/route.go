@@ -58,7 +58,8 @@ func (c *Core) runRoutes() {
 	}
 }
 
-// keptRoutes 是改选项重启前用户选的来源。重启后插件又要同一份内容、去向也没变时接回去，不用用户再选一次。
+// keptRoutes 是用户选过、刚刚断开的来源：改选项重启了插件，或插件自己撤回重提（例如对方换了语言）。
+// 插件又要同一份内容、去向也没变时接回去，不用用户再选一次。用户自己停掉的不记。
 type keptRoutes struct {
 	until  time.Time
 	routes map[string]keptRoute // 按输出端口
@@ -70,7 +71,7 @@ type keptRoute struct{ target, source string }
 const keepRoutesFor = 10 * time.Second
 
 // keepRoutes 记下现在的来源，连同上次记下还没来得及接回的：连着改几个选项也不丢。
-// 协商的需求不记，重启后对方要重新确认。调用时持有 h.mu。
+// 调用时持有 h.mu。
 func (p *installed) keepRoutes() keptRoutes {
 	k := keptRoutes{until: time.Now().Add(keepRoutesFor), routes: map[string]keptRoute{}}
 	if time.Now().Before(p.kept.until) {
@@ -78,12 +79,21 @@ func (p *installed) keepRoutes() keptRoutes {
 	}
 	if p.run != nil {
 		for id, sub := range p.run.requests {
-			if sub.source != "" && sub.negotiation == "" {
+			if sub.source != "" {
 				k.routes[id] = keptRoute{sub.target, sub.source}
 			}
 		}
 	}
 	return k
+}
+
+// keepRoute 在插件撤回一份需求时记下它的来源。调用时持有 h.mu。
+func (p *installed) keepRoute(port string, sub *subscription) {
+	if sub.source == "" {
+		return
+	}
+	p.kept = p.keepRoutes()
+	p.kept.routes[port] = keptRoute{sub.target, sub.source}
 }
 
 // restoreRoutes 把记下的来源接给重启后的插件，每份只试一次，接不上时把原因留在需求上。
@@ -105,7 +115,7 @@ func (c *Core) restoreRoutes() {
 				continue
 			}
 			delete(p.kept.routes, port)
-			if sub.target == old.target && sub.source == "" && sub.negotiation == "" {
+			if sub.target == old.target && sub.source == "" {
 				todo = append(todo, routeChoice{id, port, sub.revision, old.source})
 			}
 		}
@@ -243,9 +253,6 @@ func (h *pluginHost) usedStreams() map[*liveStream]bool {
 		for _, sub := range p.run.requests {
 			if sub.result != nil {
 				use(sub.result.stream)
-			}
-			if sub.pending != nil {
-				use(sub.pending.input)
 			}
 		}
 		for _, v := range p.run.views {

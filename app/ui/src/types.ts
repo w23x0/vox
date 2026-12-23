@@ -86,7 +86,6 @@ export type RequestInfo = {
   stream: number;
   input?: number;
   rate?: number;
-  pending?: boolean;
   source?: string;
   model?: string;
   translate?: string;

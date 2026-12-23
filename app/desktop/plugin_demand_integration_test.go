@@ -227,6 +227,9 @@ func TestPluginDemandIntegration(t *testing.T) {
 		t.Fatal("没选好来源就调用了模型")
 	}
 	first, session := approve(req, left)
+	if m := receive("attach"); m.Stream != first.Stream || m.ID != first.Port.ID || m.Language != "zh" {
+		t.Fatalf("没有告诉进程接上了什么 %+v", m)
+	}
 	// 模拟模型每帧复用字幕 ID。用本机视图确认暂停期间确实产生了定稿，
 	// 再恢复外发并检查进程的收件记录。下一份需求使用新的字幕流。
 	display := selectDisplay(t, h, first.Stream)
@@ -253,6 +256,7 @@ func TestPluginDemandIntegration(t *testing.T) {
 
 	// 新订阅省略 stream，由宿主选择另一路原声。恢复后同一绑定应能交付新内容。
 	second, session := approve(next, right)
+	receive("attach")
 	pause(true)
 	pause(false)
 	pluginEvent(t, h, id, "right")
@@ -278,6 +282,7 @@ func TestPluginDemandIntegration(t *testing.T) {
 		t.Fatalf("宿主撤销后仍有旧绑定 %+v", pending)
 	}
 	third, session := approve(pending, right)
+	receive("attach")
 	pluginEvent(t, h, id, "withdraw")
 	d.wait(t, func(p PluginState) bool { return len(p.Requests) == 0 })
 	released(session, inputs)

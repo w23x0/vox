@@ -371,7 +371,7 @@ func (s *Server) allowed(a, b *member, w Want) (x Access, rate int, elapsed rout
 		var err error
 		rate, elapsed, err = s.Processor.Inspect(Job{From: a.id, Process: *x.Process, Output: w.Info})
 		// 已经在处理的同一份可以多一个人收，不再占名额。
-		if err != nil && !(errors.Is(err, node.ErrLimit) && s.running(a, w, x) != nil) {
+		if err != nil && !(errors.Is(err, node.ErrLimit) && s.running(a, w, x, nil) != nil) {
 			if errors.Is(err, node.ErrLimit) {
 				return x, 0, elapsed, Limited
 			}
@@ -385,7 +385,7 @@ func (s *Server) allowed(a, b *member, w Want) (x Access, rate int, elapsed rout
 }
 
 func (s *Server) start(m *member, r *match, msg message) error {
-	if m != r.a || r.road != "" || !r.access.allows(msg.Road) || !msg.Timing.Valid() || !validRate(r.input(), msg.Rate) {
+	if m != r.a || r.road != "" || !r.access.allows(msg.Road) || !msg.Timing.Valid() || !validRate(r.input(), msg.Rate) || msg.Stream != "" && !name.MatchString(msg.Stream) {
 		return node.ErrBadRequest
 	}
 	// 对方考虑期间规则可能变过，以现在的为准。
@@ -406,7 +406,7 @@ func (s *Server) start(m *member, r *match, msg message) error {
 		r.a.emit(message{Op: opGo, ID: r.id, Road: Direct})
 		return nil
 	}
-	if err := s.join(r); err != nil {
+	if err := s.join(r, msg.Stream); err != nil {
 		return err
 	}
 	var err error

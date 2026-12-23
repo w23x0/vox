@@ -1,37 +1,26 @@
-const status = document.querySelector("strong");
-const connect = document.getElementById("switch");
-const retry = document.getElementById("retry");
-const rows = document.querySelector("section");
-const phases = { idle: "未连接", connecting: "连接中", connected: "已连接", error: "连接不可用" };
-const kinds = { voice: "声音", captions: "字幕", text: "文字", image: "图片" };
-const label = (tag, text) => {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  return el;
-};
+const phases = { connecting: "连接中", connected: "已连接", error: "连不上" };
+const sorts = { captions: "字幕", dub: "译音", voice: "原声", text: "文字", image: "图片" };
+const names = new Intl.DisplayNames(["zh"], { type: "language" });
+const [title, message, device, people, receive] = ["strong", "#message", "#device", "section", "footer"].map((s) => document.querySelector(s));
+const el = (tag, text, more) => Object.assign(document.createElement(tag), { textContent: text }, more);
+const items = (arrow, list) => list.map((i) => el("span", `${arrow} ${i.language ? names.of(i.language) : ""}${sorts[i.sort]}`, { className: i.on ? "on" : "" }));
 
 window.vox.onUpdate(({ value }) => {
   if (!value) return;
-  const { phase, transfers = [] } = value;
-  status.textContent = phases[phase];
-  status.dataset.phase = phase;
-  document.getElementById("message").textContent = value.message || "";
-  connect.hidden = phase === "error" || phase === "connecting";
-  connect.textContent = phase === "idle" ? "连接服务" : "断开";
-  connect.onclick = () => window.vox.send(phase === "idle" ? "connect" : "disconnect");
-  retry.hidden = !transfers.some(flow => !flow.sending && !flow.active);
-  retry.onclick = () => window.vox.send("retry");
-  document.getElementById("endpoint").replaceChildren(
-    ...(value.identity ? [label("small", "本机 ID"), label("code", value.identity)] :
-      value.server ? [label("code", value.server)] : []));
-  rows.replaceChildren();
-  for (const flow of transfers) {
-    const row = document.createElement("details");
-    const summary = label("summary", "");
-    const direction = flow.sending ? "提供" : "接收";
-    const state = flow.sending ? (flow.active ? "已协商" : "等待请求") : (flow.active ? "接收中" : "等待来源");
-    summary.append(label("span", [direction, kinds[flow.kind], flow.language, flow.track].filter(Boolean).join(" · ")), label("small", state));
-    row.append(summary, label("code", flow.peer));
-    rows.append(row);
-  }
+  title.textContent = phases[value.phase];
+  title.dataset.phase = value.phase;
+  message.textContent = value.message ?? "";
+  device.textContent = value.message && value.phase !== "connected" ? value.device ?? "" : "";
+  people.replaceChildren(...(value.people ?? []).map((p) => {
+    const row = el("div", "");
+    row.append(el("span", p.name), ...items("↓", p.get), ...items("↑", p.give));
+    return row;
+  }));
+  const chosen = value.receive ?? [];
+  receive.replaceChildren(...(value.phase === "connected" ? Object.entries(sorts) : []).map(([id, label]) => {
+    const on = chosen.includes(id);
+    const button = el("button", label, { onclick: () => window.vox.send({ receive: on ? chosen.filter((s) => s !== id) : [...chosen, id] }) });
+    button.ariaPressed = String(on);
+    return button;
+  }));
 });

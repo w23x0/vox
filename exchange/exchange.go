@@ -113,6 +113,7 @@ type message struct {
 	Rate   int             `json:",omitempty"`
 	Road   Road            `json:",omitempty"`
 	Group  string          `json:",omitempty"`
+	Stream string          `json:",omitempty"`
 	Signal json.RawMessage `json:",omitempty"`
 	Token  string          `json:",omitempty"`
 	Reason string          `json:",omitempty"`

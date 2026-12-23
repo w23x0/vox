@@ -140,7 +140,7 @@ export function UseProvider({ children }: { children: ReactNode }) {
       const kept = from.drafts[id];
       // 对方已经走了，填了一半的也作废。
       const draft = kept && (kept.fresh || requests.some((r) => kept.ports.includes(r.port.id))) ? kept : undefined;
-      const settled = requests.filter((r) => r.source || r.pending || sourceIn(from, plugin, r)?.type === "none");
+      const settled = requests.filter((r) => r.source || sourceIn(from, plugin, r)?.type === "none");
       const open = requests.filter((r) => !settled.includes(r));
       const base = { draft: draft ?? BLANK, settled, starting: Boolean(draft?.busy) };
       const rest = { ...base, live: false, rows: requests.length ? requests : wants };

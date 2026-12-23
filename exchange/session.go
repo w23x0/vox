@@ -82,6 +82,9 @@ type Event struct {
 
 // Source 说明给出的内容。
 type Source struct {
+	// Stream 由给的一方自己起名。几个人要一样的东西时，名字相同才是同一份，共用一个 Out；
+	// 给他们的来源不同就起不同的名字，免得串了。
+	Stream  string
 	Rate    int            // 声音的采样率，其他内容为 0
 	Elapsed routing.Timing // 到给出时已经花的时间，未知时留空
 }
@@ -238,7 +241,7 @@ func (s *Session) Give(id string, src Source) error {
 	if f == nil || !f.giving || f.given {
 		return node.ErrOffline
 	}
-	if !validRate(f.input(), src.Rate) || f.rate != 0 && src.Rate != f.rate || !src.Elapsed.Valid() {
+	if src.Stream != "" && !name.MatchString(src.Stream) || !validRate(f.input(), src.Rate) || f.rate != 0 && src.Rate != f.rate || !src.Elapsed.Valid() {
 		return node.ErrBadRequest
 	}
 	f.given, f.source, f.rate = true, src, src.Rate
@@ -449,7 +452,7 @@ func (s *Session) depart(f *flow) {
 	if unused != nil {
 		_ = unused.Close()
 	}
-	if err := s.send(f.ctx, message{Op: opStart, ID: f.id, Road: road, Timing: best.Timing, Rate: f.source.Rate}); err != nil {
+	if err := s.send(f.ctx, message{Op: opStart, ID: f.id, Road: road, Timing: best.Timing, Rate: f.source.Rate, Stream: f.source.Stream}); err != nil {
 		s.abandon(f)
 	}
 }

@@ -34,8 +34,11 @@ func (h *pluginHost) setPersonalLanguage(language string) error {
 		if p.run == nil {
 			continue
 		}
+		if p.run.out != nil {
+			h.queue(p.run, delivery{msg: plugin.Message{Op: "language", Language: language}})
+		}
 		for _, sub := range p.run.requests {
-			if sub.personal && sub.pending == nil && sub.result == nil {
+			if sub.personal && sub.result == nil {
 				sub.language, sub.revision = language, h.number()
 			}
 		}
